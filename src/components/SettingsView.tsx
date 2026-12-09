@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { KeyRound, LogIn, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 import type { AiProviderStatus } from '../types/domain.ts';
-import { deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
+import { clearLocalStudentCache, deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
 import { getSupabase, isSupabaseConfigured } from '../lib/supabase.ts';
 
 export function SettingsView({
@@ -55,7 +55,8 @@ export function SettingsView({
   const handleLogout = async () => {
     const sb = getSupabase();
     if (sb) await sb.auth.signOut();
-    onToast('로그아웃했습니다.');
+    clearLocalStudentCache();
+    onToast('로그아웃하고 공용 기기의 임시 학생 캐시를 비웠습니다.');
     onRefreshStatus();
   };
 
@@ -131,7 +132,7 @@ export function SettingsView({
               </span>
             </div>
             <div className="hint">모델: {aiStatus.tier1Claude.model}</div>
-            <div className="hint">오늘 사용: {aiStatus.tier1Claude.dailyUsed} / {aiStatus.tier1Claude.dailyLimit}</div>
+            <div className="hint">상태: {aiStatus.tier1Claude.available ? '자동 우선 사용 가능' : '대기 또는 미설정'}</div>
           </div>
 
           <div style={{ padding: 16, borderRadius: 16, border: `1.5px solid ${aiStatus.activeTier === 2 ? 'var(--accent)' : 'var(--line)'}`, background: aiStatus.activeTier === 2 ? '#f0f6ff' : '#fafbfc' }}>
@@ -145,7 +146,7 @@ export function SettingsView({
               모델: {aiStatus.tier2Vertex.model} ({aiStatus.tier2Vertex.thinkingLevel})
             </div>
             <div className="hint">
-              오늘 사용: {aiStatus.tier2Vertex.dailyUsed} / {aiStatus.tier2Vertex.dailyLimit} (hmysclaude SA)
+              자동 전환 풀: {aiStatus.tier2Vertex.available ? '대기 중 (hmysclaude SA)' : '대기 또는 미설정'}
             </div>
           </div>
 

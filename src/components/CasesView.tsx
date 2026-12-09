@@ -73,6 +73,7 @@ export function CasesView({
             <option value="__review__">검토가 필요한 사례만</option>
             <option value="source_unconfirmed">전사 원문 확인 필요</option>
             <option value="followup_due">1주 후 재확인 시점 도래</option>
+            <option value="followup_not_demonstrated">재확인 미숙달 · 보완 필요</option>
             <option value="support_unconfirmed">도움 조건 명시 선택 필요</option>
             <option value="observation_pending">AI 관찰 제안 검토 대기</option>
             <option value="independent_check_needed">도움 후 독립 확인 필요</option>

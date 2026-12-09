@@ -1,69 +1,173 @@
 import type { WorkerEnv } from '../env.ts';
 import { intEnv } from '../env.ts';
-import { hasSupabaseConfig, sbAdminFetch, verifyTeacherAuth } from '../auth.ts';
+import {
+  AuthServiceUnavailableError,
+  hasSupabaseConfig,
+  sbAdminFetch,
+  verifyTeacherAuth,
+} from '../auth.ts';
 import { jsonResponse } from '../securityHeaders.ts';
 
 const PHOTO_BUCKET = 'student-work-photos';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const OBJ_RE = /^[0-9a-f-]{36}\/(?:[0-9a-f-]{36}|scratch)\/[0-9a-f-]{36}\.(?:jpg|png|webp)$/i;
+const MAX_PHOTO_BYTES = 8_388_608; // 8 MiB
+const MAX_PHOTO_B64_CHARS = 11_184_812; // ceil(8 MiB / 3) * 4
+
+/**
+ * Validates that a Storage path strictly matches `{teacher_uuid}/{case_uuid|scratch}/{photo_uuid}.{jpg|png|webp}`
+ * and (when ownerId is provided) belongs to that teacher. Blocks `../`, `?`, and cross-tenant paths.
+ */
+export function safeStoragePath(path: string, ownerId?: string): string | null {
+  if (typeof path !== 'string' || !OBJ_RE.test(path)) return null;
+  if (ownerId && !path.toLowerCase().startsWith(`${ownerId.toLowerCase()}/`)) return null;
+  return path;
+}
+
+/**
+ * Sniffs actual binary magic bytes for JPEG, PNG, or WebP.
+ * Returns null for unrecognized/spoofed payloads.
+ */
+export function detectImageMime(bytes: Uint8Array): { mimeType: 'image/jpeg' | 'image/png' | 'image/webp'; ext: 'jpg' | 'png' | 'webp' } | null {
+  if (bytes.length < 12) return null;
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { mimeType: 'image/jpeg', ext: 'jpg' };
+  }
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return { mimeType: 'image/png', ext: 'png' };
+  }
+  // WebP: RIFF .... WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { mimeType: 'image/webp', ext: 'webp' };
+  }
+  return null;
+}
+
+async function resolveTeacherRetentionDays(env: WorkerEnv, teacherId: string): Promise<number> {
+  const fallback = intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30);
+  const res = await sbAdminFetch(
+    env,
+    `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(teacherId)}&select=photo_retention_days`,
+  );
+  if (!res.ok) return fallback;
+  const rows = (await res.json().catch(() => [])) as Array<{ photo_retention_days?: number }>;
+  const val = Number(rows[0]?.photo_retention_days);
+  if (!Number.isFinite(val)) return fallback;
+  return Math.max(7, Math.min(30, Math.round(val)));
+}
 
 export async function handlePhotosRoute(
   request: Request,
   env: WorkerEnv,
   subpath: string,
 ): Promise<Response> {
-  const user = await verifyTeacherAuth(request, env);
+  let user;
+  try {
+    user = await verifyTeacherAuth(request, env);
+  } catch (err) {
+    if (err instanceof AuthServiceUnavailableError) {
+      return jsonResponse({ error: err.message }, 503);
+    }
+    return jsonResponse({ error: '인증 처리 중 오류가 발생했습니다.' }, 500);
+  }
   if (!user) return jsonResponse({ error: '로그인이 필요합니다.' }, 401);
   if (!hasSupabaseConfig(env)) return jsonResponse({ error: 'Supabase Storage가 연결되지 않았습니다.' }, 503);
 
-  // POST /api/photos — Upload student work photo with 7~30 day TTL
+  // POST /api/photos — Upload student work photo with server-enforced 7~30 day TTL
   if (subpath === '' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as {
-      caseId?: string | null;
-      slot?: 'scan' | 'express';
-      base64?: string;
-      mimeType?: string;
-      retentionDays?: number;
-    } | null;
-    if (!body?.base64 || (body.slot !== 'scan' && body.slot !== 'express')) {
+    const rawBody = await request.text();
+    if (rawBody.length > MAX_PHOTO_B64_CHARS + 10_000) {
+      return jsonResponse({ error: '사진 크기는 최대 8MB까지 지원합니다.' }, 413);
+    }
+    let body: { caseId?: unknown; slot?: unknown; base64?: unknown } | null = null;
+    try {
+      body = JSON.parse(rawBody) as { caseId?: unknown; slot?: unknown; base64?: unknown };
+    } catch {
+      body = null;
+    }
+    if (!body || typeof body.base64 !== 'string' || (body.slot !== 'scan' && body.slot !== 'express')) {
       return jsonResponse({ error: '사진 업로드 요청이 올바르지 않습니다.' }, 400);
     }
-    const mimeType =
-      body.mimeType === 'image/png' || body.mimeType === 'image/webp' ? body.mimeType : 'image/jpeg';
-    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-    const bin = atob(body.base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-    if (bytes.byteLength > 8_388_608) {
+
+    const cleanedB64 = body.base64.replace(/\s+/g, '');
+    if (!cleanedB64 || cleanedB64.length > MAX_PHOTO_B64_CHARS) {
       return jsonResponse({ error: '사진 크기는 최대 8MB까지 지원합니다.' }, 413);
     }
 
-    const retentionDays = Math.max(
-      7,
-      Math.min(30, Number(body.retentionDays) || intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30)),
-    );
-    const photoId = crypto.randomUUID();
-    const folder = body.caseId && /^[a-f0-9-]{36}$/i.test(body.caseId) ? body.caseId : 'scratch';
-    const storagePath = `${user.id}/${folder}/${photoId}.${ext}`;
+    let bytes: Uint8Array;
+    try {
+      const bin = atob(cleanedB64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    } catch {
+      return jsonResponse({ error: '올바른 Base64 이미지 데이터가 아닙니다.' }, 400);
+    }
 
-    const uploadRes = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${storagePath}`, {
-      method: 'POST',
-      headers: { 'Content-Type': mimeType, 'x-upsert': 'true' },
-      body: bytes,
-    });
-    if (!uploadRes.ok) {
-      return jsonResponse({ error: 'Supabase Storage 사진 업로드에 실패했습니다.' }, 500);
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
+      return jsonResponse({ error: '사진 크기는 최대 8MB까지 지원합니다.' }, 413);
+    }
+
+    const detected = detectImageMime(bytes);
+    if (!detected) {
+      return jsonResponse({ error: '지원되는 이미지 형식(JPEG, PNG, WebP)만 업로드할 수 있습니다.' }, 400);
+    }
+
+    // Enforce teacher-profile retention server-side (ignore client-supplied TTL)
+    const retentionDays = await resolveTeacherRetentionDays(env, user.id);
+
+    // Verify caseId ownership if provided; fall back to scratch if case is not yet persisted remotely
+    let verifiedCaseId: string | null = null;
+    if (typeof body.caseId === 'string' && UUID_RE.test(body.caseId)) {
+      const caseCheck = await sbAdminFetch(
+        env,
+        `/rest/v1/cases?id=eq.${encodeURIComponent(body.caseId)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id`,
+      );
+      if (caseCheck.ok) {
+        const hit = (await caseCheck.json().catch(() => [])) as Array<{ id: string }>;
+        if (hit[0]?.id) verifiedCaseId = hit[0].id;
+      }
+    }
+
+    const photoId = crypto.randomUUID();
+    const folder = verifiedCaseId ?? 'scratch';
+    const storagePath = safeStoragePath(`${user.id}/${folder}/${photoId}.${detected.ext}`, user.id);
+    if (!storagePath) {
+      return jsonResponse({ error: '저장 경로 생성에 실패했습니다.' }, 500);
     }
 
     const expiresAt = new Date(Date.now() + retentionDays * 86400_000).toISOString();
+
+    // Insert metadata row FIRST so no orphan Storage object can exist without TTL tracking
     const metaRes = await sbAdminFetch(env, '/rest/v1/case_photos', {
       method: 'POST',
-      headers: { Prefer: 'return=representation' },
+      headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
         id: photoId,
-        case_id: folder === 'scratch' ? null : folder,
+        case_id: verifiedCaseId,
         teacher_id: user.id,
         slot: body.slot,
         storage_path: storagePath,
-        mime_type: mimeType,
+        mime_type: detected.mimeType,
         byte_size: bytes.byteLength,
         retention_days: retentionDays,
         expires_at: expiresAt,
@@ -72,29 +176,62 @@ export async function handlePhotosRoute(
     if (!metaRes.ok) {
       return jsonResponse({ error: '사진 만료 메타데이터 기록에 실패했습니다.' }, 500);
     }
+
+    // Upload binary object to private bucket (no upsert overwrite)
+    const uploadRes = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${storagePath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': detected.mimeType },
+      body: bytes,
+    });
+    if (!uploadRes.ok) {
+      // Roll back metadata row on Storage upload failure
+      await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(photoId)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      }).catch(() => {});
+      return jsonResponse({ error: 'Supabase Storage 사진 업로드에 실패했습니다.' }, 502);
+    }
+
     return jsonResponse({ id: photoId, storagePath, retentionDays, expiresAt });
   }
 
   // DELETE /api/photos/:id — Teacher immediate manual deletion
   if (subpath.startsWith('/') && request.method === 'DELETE') {
     const id = subpath.slice(1);
-    if (!/^[a-f0-9-]{36}$/i.test(id)) return jsonResponse({ error: '잘못된 사진 ID입니다.' }, 400);
+    if (!UUID_RE.test(id)) return jsonResponse({ error: '잘못된 사진 ID입니다.' }, 400);
     const lookup = await sbAdminFetch(
       env,
-      `/rest/v1/case_photos?id=eq.${id}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,storage_path`,
+      `/rest/v1/case_photos?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&deleted_at=is.null&select=id,storage_path`,
     );
+    if (!lookup.ok) return jsonResponse({ error: '사진 조회에 실패했습니다.' }, 500);
     const rows = (await lookup.json().catch(() => [])) as Array<{ id: string; storage_path: string }>;
     const row = rows[0];
     if (!row) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404);
 
-    await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${row.storage_path}`, {
+    const validatedPath = safeStoragePath(row.storage_path, user.id);
+    if (!validatedPath) {
+      return jsonResponse({ error: '유효하지 않은 사진 경로입니다.' }, 400);
+    }
+
+    const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
       method: 'DELETE',
     });
-    await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${id}`, {
-      method: 'PATCH',
-      headers: { Prefer: 'return=minimal' },
-      body: JSON.stringify({ deleted_at: new Date().toISOString() }),
-    });
+    if (!del.ok && del.status !== 404) {
+      return jsonResponse({ error: '사진 파일 삭제에 실패했습니다. 잠시 후 다시 시도해 주세요.' }, 502);
+    }
+
+    const patchRes = await sbAdminFetch(
+      env,
+      `/rest/v1/case_photos?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ deleted_at: new Date().toISOString() }),
+      },
+    );
+    if (!patchRes.ok) {
+      return jsonResponse({ error: '사진 삭제 상태 반영에 실패했습니다.' }, 500);
+    }
     return jsonResponse({ ok: true, deletedId: id });
   }
 
@@ -102,29 +239,81 @@ export async function handlePhotosRoute(
 }
 
 /**
- * Scheduled Cloudflare Cron cleanup: deletes expired 7~30 day student work photos from Storage + marks deleted_at.
+ * Scheduled Cloudflare Cron cleanup:
+ * 1) Drains expired 7~30 day student work photos from Storage + marks deleted_at (validating every storage_path).
+ * 2) Purges receipts expired for more than 7 days.
  */
-export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: number }> {
-  if (!hasSupabaseConfig(env)) return { purged: 0 };
-  const rpcRes = await sbAdminFetch(env, '/rest/v1/rpc/list_expired_case_photos', {
-    method: 'POST',
-    body: JSON.stringify({ batch_limit: 100 }),
-  });
-  if (!rpcRes.ok) return { purged: 0 };
-  const rows = (await rpcRes.json().catch(() => [])) as Array<{ id: string; storage_path: string }>;
+export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: number; receiptsDeleted: number }> {
+  if (!hasSupabaseConfig(env)) return { purged: 0, receiptsDeleted: 0 };
+
   let purged = 0;
-  for (const row of rows) {
-    const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${row.storage_path}`, {
-      method: 'DELETE',
+  const maxBatches = 10;
+  const batchLimit = 100;
+
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const rpcRes = await sbAdminFetch(env, '/rest/v1/rpc/list_expired_case_photos', {
+      method: 'POST',
+      body: JSON.stringify({ batch_limit: batchLimit }),
     });
-    if (del.ok || del.status === 404) {
-      await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${row.id}`, {
-        method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ deleted_at: new Date().toISOString() }),
+    if (!rpcRes.ok) break;
+    const rows = (await rpcRes.json().catch(() => [])) as Array<{
+      id: string;
+      storage_path: string;
+      purge_attempts?: number;
+    }>;
+    if (!rows.length) break;
+
+    let batchSucceeded = 0;
+    for (const row of rows) {
+      const validatedPath = safeStoragePath(row.storage_path);
+      if (!validatedPath) {
+        console.error('cron_invalid_storage_path_blocked', row.id);
+        await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
+        }).catch(() => {});
+        continue;
+      }
+
+      const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
+        method: 'DELETE',
       });
-      purged += 1;
+      if (del.ok || del.status === 404) {
+        const patchRes = await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ deleted_at: new Date().toISOString() }),
+        });
+        if (patchRes.ok) {
+          purged += 1;
+          batchSucceeded += 1;
+        }
+      } else {
+        await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
+        }).catch(() => {});
+      }
     }
+
+    if (rows.length < batchLimit || batchSucceeded === 0) break;
   }
-  return { purged };
+
+  let receiptsDeleted = 0;
+  try {
+    const rRes = await sbAdminFetch(env, '/rest/v1/rpc/purge_expired_receipts', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (rRes.ok) {
+      const n = (await rRes.json().catch(() => 0)) as number;
+      if (typeof n === 'number') receiptsDeleted = n;
+    }
+  } catch (err) {
+    console.error('cron_purge_receipts_failed', err);
+  }
+
+  return { purged, receiptsDeleted };
 }

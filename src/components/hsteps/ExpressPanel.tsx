@@ -774,7 +774,13 @@ export function ExpressPanel({
                                   ? {
                                       ...prev.express.result,
                                       questions: prev.express.result.questions.map((x) =>
-                                        x.id === q.id ? { ...x, studentResponse: e.target.value } : x,
+                                        x.id === q.id
+                                          ? {
+                                              ...x,
+                                              studentResponse: e.target.value,
+                                              responseUpdatedAt: new Date().toISOString(),
+                                            }
+                                          : x,
                                       ),
                                     }
                                   : null,

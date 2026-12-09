@@ -1,7 +1,13 @@
 import type { AiFeature, AiProviderStatus, AiResponseMeta } from '../../src/types/domain.ts';
 import { intEnv, type WorkerEnv } from '../env.ts';
 import { decryptPersonalKey, hasSupabaseConfig, sbAdminFetch } from '../auth.ts';
-import { callAnthropicMessages, ProviderExhaustedError, type AiImageInput } from './anthropic.ts';
+import {
+  BadAiRequestError,
+  callAnthropicMessages,
+  IncompleteAiResponseError,
+  ProviderExhaustedError,
+  type AiImageInput,
+} from './anthropic.ts';
 import { callPersonalGeminiApi, callVertexGemini, parseVertexEnvConfig } from './vertex.ts';
 import { extractAndParseJson } from './jsonRepair.ts';
 
@@ -15,10 +21,14 @@ export class PersonalKeyRequiredError extends Error {
   }
 }
 
-interface UsageCounts {
-  claudeDaily: number;
-  vertexDaily: number;
-  teacherDaily: number;
+export class PersonalKeyFailedError extends Error {
+  override readonly name = 'PersonalKeyFailedError';
+  constructor(
+    readonly message: string,
+    readonly tiersAttempted: string[],
+  ) {
+    super(message);
+  }
 }
 
 interface StoredPersonalKey {
@@ -26,7 +36,30 @@ interface StoredPersonalKey {
   encrypted_key: string;
   key_iv: string;
   key_mask: string;
+  key_version?: number | null;
   model_override?: string | null;
+}
+
+// Per-isolate circuit breaker for exhausted/down operator tiers (5-minute cooldown)
+const TIER_COOLDOWN_MS = 5 * 60_000;
+const tierCooldownUntil = new Map<1 | 2, number>();
+
+function isTierInCooldown(tier: 1 | 2): boolean {
+  const until = tierCooldownUntil.get(tier);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    tierCooldownUntil.delete(tier);
+    return false;
+  }
+  return true;
+}
+
+function tripTierCooldown(tier: 1 | 2): void {
+  tierCooldownUntil.set(tier, Date.now() + TIER_COOLDOWN_MS);
+}
+
+export function resetTierCooldownsForTest(): void {
+  tierCooldownUntil.clear();
 }
 
 function kstBudgetDay(): string {
@@ -34,39 +67,88 @@ function kstBudgetDay(): string {
   return kst.toISOString().slice(0, 10);
 }
 
-async function getUsageCounts(env: WorkerEnv, teacherId: string | null): Promise<UsageCounts> {
-  if (!hasSupabaseConfig(env)) {
-    return { claudeDaily: 0, vertexDaily: 0, teacherDaily: 0 };
-  }
-  const day = kstBudgetDay();
-  const res = await sbAdminFetch(
-    env,
-    `/rest/v1/ai_usage_ledger?budget_day=eq.${day}&status=eq.ok&select=provider_tier,teacher_id`,
-  );
-  if (!res.ok) return { claudeDaily: 0, vertexDaily: 0, teacherDaily: 0 };
-  const rows = (await res.json().catch(() => [])) as Array<{ provider_tier: number; teacher_id: string | null }>;
-  let claudeDaily = 0;
-  let vertexDaily = 0;
-  let teacherDaily = 0;
-  for (const r of rows) {
-    if (r.provider_tier === 1) claudeDaily += 1;
-    if (r.provider_tier === 2) vertexDaily += 1;
-    if (teacherId && r.teacher_id === teacherId && (r.provider_tier === 1 || r.provider_tier === 2)) {
-      teacherDaily += 1;
+/**
+ * Atomically reserves an operator-pool AI slot in Postgres (`reserve_ai_slot` RPC).
+ * Fails closed: returns null whenever Supabase is unconfigured, the RPC errors, or any daily limit is reached.
+ */
+async function reserveOperatorSlot(
+  env: WorkerEnv,
+  params: {
+    teacherId: string;
+    feature: AiFeature;
+    tier: 1 | 2;
+    provider: 'anthropic' | 'vertex';
+    model: string;
+    tierLimit: number;
+    teacherLimit: number;
+  },
+): Promise<string | null> {
+  if (!hasSupabaseConfig(env)) return null;
+  try {
+    const res = await sbAdminFetch(env, '/rest/v1/rpc/reserve_ai_slot', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_teacher: params.teacherId,
+        p_feature: params.feature,
+        p_tier: params.tier,
+        p_provider: params.provider,
+        p_model: params.model,
+        p_tier_limit: params.tierLimit,
+        p_teacher_limit: params.teacherLimit,
+      }),
+    });
+    if (!res.ok) {
+      console.error('reserve_ai_slot_failed', res.status);
+      return null;
     }
+    const id = (await res.json().catch(() => null)) as string | null;
+    return typeof id === 'string' && id.length > 0 ? id : null;
+  } catch (err) {
+    console.error('reserve_ai_slot_exception', err);
+    return null;
   }
-  return { claudeDaily, vertexDaily, teacherDaily };
 }
 
-async function recordUsage(
+async function settleOperatorSlot(
+  env: WorkerEnv,
+  slotId: string,
+  patch: {
+    status: 'ok' | 'exhausted' | 'error';
+    modelName?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+    errorCode?: string | null;
+  },
+): Promise<void> {
+  if (!hasSupabaseConfig(env)) return;
+  try {
+    const res = await sbAdminFetch(env, `/rest/v1/ai_usage_ledger?id=eq.${encodeURIComponent(slotId)}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        status: patch.status,
+        ...(patch.modelName ? { model_name: patch.modelName } : {}),
+        ...(patch.inputTokens !== undefined ? { input_tokens: patch.inputTokens } : {}),
+        ...(patch.outputTokens !== undefined ? { output_tokens: patch.outputTokens } : {}),
+        error_code: patch.errorCode ?? null,
+      }),
+    });
+    if (!res.ok) {
+      console.error('settle_ai_slot_failed', res.status);
+    }
+  } catch (err) {
+    console.error('settle_ai_slot_exception', err);
+  }
+}
+
+async function recordTier3Usage(
   env: WorkerEnv,
   entry: {
-    teacherId: string | null;
+    teacherId: string;
     feature: AiFeature;
-    tier: 1 | 2 | 3;
-    provider: 'anthropic' | 'vertex' | 'byok_anthropic' | 'byok_gemini';
+    provider: 'byok_anthropic' | 'byok_gemini';
     model: string;
-    status: 'ok' | 'exhausted' | 'error';
+    status: 'ok' | 'error';
     inputTokens?: number;
     outputTokens?: number;
     errorCode?: string;
@@ -74,14 +156,14 @@ async function recordUsage(
 ): Promise<void> {
   if (!hasSupabaseConfig(env)) return;
   try {
-    await sbAdminFetch(env, '/rest/v1/ai_usage_ledger', {
+    const res = await sbAdminFetch(env, '/rest/v1/ai_usage_ledger', {
       method: 'POST',
       headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({
         budget_day: kstBudgetDay(),
         teacher_id: entry.teacherId,
         feature: entry.feature,
-        provider_tier: entry.tier,
+        provider_tier: 3,
         provider_name: entry.provider,
         model_name: entry.model,
         status: entry.status,
@@ -90,56 +172,90 @@ async function recordUsage(
         error_code: entry.errorCode ?? null,
       }),
     });
-  } catch {
-    // Non-blocking audit log failure
+    if (!res.ok) console.error('record_tier3_usage_failed', res.status);
+  } catch (err) {
+    console.error('record_tier3_usage_exception', err);
   }
 }
 
-async function loadTeacherPersonalKeys(env: WorkerEnv, teacherId: string | null): Promise<StoredPersonalKey[]> {
-  if (!teacherId || !hasSupabaseConfig(env)) return [];
+async function loadTeacherPersonalKeys(env: WorkerEnv, teacherId: string): Promise<StoredPersonalKey[]> {
+  if (!hasSupabaseConfig(env)) return [];
   const res = await sbAdminFetch(
     env,
-    `/rest/v1/teacher_api_keys?teacher_id=eq.${encodeURIComponent(teacherId)}&select=provider,encrypted_key,key_iv,key_mask,model_override`,
+    `/rest/v1/teacher_api_keys?teacher_id=eq.${encodeURIComponent(teacherId)}&select=provider,encrypted_key,key_iv,key_mask,key_version,model_override`,
   );
   if (!res.ok) return [];
   return ((await res.json().catch(() => [])) as StoredPersonalKey[]) || [];
 }
 
+/**
+ * Returns caller-safe AI provider status for an authenticated teacher.
+ * Never discloses operator daily totals, global ceilings, or internal credit cutoff dates.
+ */
 export async function getAiProviderStatus(
   env: WorkerEnv,
-  teacherId: string | null,
+  teacherId: string,
 ): Promise<AiProviderStatus> {
   const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
   const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
   const teacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
   const defaultRetention = intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30);
 
-  const counts = await getUsageCounts(env, teacherId);
+  let teacherDailyUsed = 0;
+  let tier1HasHeadroom = false;
+  let tier2HasHeadroom = false;
+
+  if (hasSupabaseConfig(env)) {
+    const sumRes = await sbAdminFetch(env, '/rest/v1/rpc/get_ai_quota_summary', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_teacher: teacherId,
+        p_tier1_limit: claudeLimit,
+        p_tier2_limit: vertexLimit,
+      }),
+    });
+    if (sumRes.ok) {
+      const rows = (await sumRes.json().catch(() => [])) as Array<{
+        teacher_daily?: number;
+        tier1_has_headroom?: boolean;
+        tier2_has_headroom?: boolean;
+      }>;
+      const row = rows[0];
+      if (row) {
+        teacherDailyUsed = Number(row.teacher_daily || 0);
+        tier1HasHeadroom = Boolean(row.tier1_has_headroom);
+        tier2HasHeadroom = Boolean(row.tier2_has_headroom);
+      }
+    }
+  }
+
   const keys = await loadTeacherPersonalKeys(env, teacherId);
 
-  const claudeConfigured = Boolean(env.ANTHROPIC_API_KEY?.trim());
+  const claudeConfigured = Boolean(env.ANTHROPIC_API_KEY?.trim()) && hasSupabaseConfig(env);
   const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-sonnet-4-6').trim();
 
   let vertexConfig = null;
   try {
-    vertexConfig = parseVertexEnvConfig(env);
+    vertexConfig = hasSupabaseConfig(env) ? parseVertexEnvConfig(env) : null;
   } catch {
     vertexConfig = null;
   }
 
   const vertexNotExpired = vertexConfig ? Date.now() < vertexConfig.creditCutoffMs : false;
-  const teacherFreeLeft = counts.teacherDaily < teacherLimit;
-  const tier1Avail = claudeConfigured && counts.claudeDaily < claudeLimit && teacherFreeLeft;
-  const tier2Avail = Boolean(vertexConfig && vertexNotExpired && counts.vertexDaily < vertexLimit && teacherFreeLeft);
+  const teacherFreeLeft = teacherDailyUsed < teacherLimit;
+  const tier1Avail = claudeConfigured && tier1HasHeadroom && teacherFreeLeft && !isTierInCooldown(1);
+  const tier2Avail = Boolean(
+    vertexConfig && vertexNotExpired && tier2HasHeadroom && teacherFreeLeft && !isTierInCooldown(2),
+  );
 
   const anthKey = keys.find((k) => k.provider === 'anthropic');
   const gemKey = keys.find((k) => k.provider === 'gemini');
-  const tier3Avail = Boolean(anthKey || gemKey);
+  const tier3Avail = Boolean((anthKey || gemKey) && env.KEY_ENCRYPTION_SECRET && env.KEY_ENCRYPTION_SECRET.length >= 16);
 
   const activeTier: 1 | 2 | 3 | 0 = tier1Avail ? 1 : tier2Avail ? 2 : tier3Avail ? 3 : 0;
 
   let photoRetentionDays = defaultRetention;
-  if (teacherId && hasSupabaseConfig(env)) {
+  if (hasSupabaseConfig(env)) {
     const profRes = await sbAdminFetch(
       env,
       `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(teacherId)}&select=photo_retention_days`,
@@ -151,13 +267,11 @@ export async function getAiProviderStatus(
   }
 
   return {
-    mode: hasSupabaseConfig(env) || claudeConfigured || Boolean(vertexConfig) ? 'live' : 'local-offline',
+    mode: hasSupabaseConfig(env) && (claudeConfigured || Boolean(vertexConfig) || tier3Avail) ? 'live' : 'local-offline',
     tier1Claude: {
       configured: claudeConfigured,
       available: tier1Avail,
       model: claudeModel,
-      dailyUsed: counts.claudeDaily,
-      dailyLimit: claudeLimit,
     },
     tier2Vertex: {
       configured: Boolean(vertexConfig),
@@ -165,9 +279,6 @@ export async function getAiProviderStatus(
       model: vertexConfig?.primaryModel || (env.VERTEX_PRIMARY_MODEL || 'gemini-4-neon'),
       thinkingLevel: vertexConfig?.thinkingLevel || (env.VERTEX_THINKING_LEVEL || 'XHIGH'),
       fallbackModel: vertexConfig?.fallbackModel || (env.VERTEX_FALLBACK_MODEL || 'gemini-4-hydrogen'),
-      dailyUsed: counts.vertexDaily,
-      dailyLimit: vertexLimit,
-      creditCutoff: env.VERTEX_CREDITS_VALID_UNTIL || null,
     },
     tier3PersonalKey: {
       anthropicSaved: Boolean(anthKey),
@@ -175,7 +286,7 @@ export async function getAiProviderStatus(
       geminiSaved: Boolean(gemKey),
       geminiMask: gemKey?.key_mask || null,
     },
-    teacherDailyUsed: counts.teacherDaily,
+    teacherDailyUsed,
     teacherDailyLimit: teacherLimit,
     activeTier,
     photoRetentionDays,
@@ -183,14 +294,14 @@ export async function getAiProviderStatus(
 }
 
 /**
- * 3-Tier AI Waterfall Executor:
+ * 3-Tier AI Waterfall Executor (Fail-Closed, Atomically Metered, Single 90s Deadline):
  *   Tier 1: Operator Anthropic Claude API key (promotional/free credits)
  *   Tier 2: Operator hmysclaude Vertex AI SA -> Gemini 4 Neon (XHIGH) [-> Gemini 4 Hydrogen]
- *   Tier 3: Teacher personal API key (BYOK, encrypted in Supabase, server-side proxied)
+ *   Tier 3: Teacher personal API key (BYOK, HKDF+AES-256-GCM+AAD encrypted in Supabase)
  */
 export async function runWaterfallJson<T = Record<string, unknown>>(params: {
   env: WorkerEnv;
-  teacherId: string | null;
+  teacherId: string;
   feature: AiFeature;
   system: string;
   userPrompt: string;
@@ -201,122 +312,165 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
   const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
   const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
   const teacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
-  const counts = await getUsageCounts(env, teacherId);
   const fallbackFrom: string[] = [];
+  const deadlineMs = Date.now() + 90_000;
 
-  const teacherHasFreeQuota = counts.teacherDaily < teacherLimit;
+  const supabaseReady = hasSupabaseConfig(env);
 
   // ---------------- TIER 1: Operator Anthropic Claude ----------------
   const claudeKey = env.ANTHROPIC_API_KEY?.trim();
   const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-sonnet-4-6').trim();
-  if (claudeKey && teacherHasFreeQuota && counts.claudeDaily < claudeLimit) {
-    try {
-      const res = await callAnthropicMessages({
-        apiKey: claudeKey,
-        model: claudeModel,
-        system,
-        userPrompt,
-        image,
-        maxTokens: maxTokens ?? 4096,
-      });
-      const parsed = extractAndParseJson<T>(res.text);
-      await recordUsage(env, {
-        teacherId,
-        feature,
-        tier: 1,
-        provider: 'anthropic',
-        model: res.model,
-        status: 'ok',
-        inputTokens: res.inputTokens,
-        outputTokens: res.outputTokens,
-      });
-      return {
-        data: parsed,
-        meta: { tier: 1, provider: 'anthropic', model: res.model },
-      };
-    } catch (err) {
-      const isExhausted = err instanceof ProviderExhaustedError;
-      fallbackFrom.push(`Tier1(Claude): ${err instanceof Error ? err.message : '실패'}`);
-      await recordUsage(env, {
-        teacherId,
-        feature,
-        tier: 1,
-        provider: 'anthropic',
-        model: claudeModel,
-        status: isExhausted ? 'exhausted' : 'error',
-        errorCode: err instanceof Error ? err.message.slice(0, 120) : 'tier1_failed',
-      });
-    }
+  if (!supabaseReady) {
+    fallbackFrom.push('tier1:ledger_unavailable');
+  } else if (!claudeKey) {
+    fallbackFrom.push('tier1:unconfigured');
+  } else if (isTierInCooldown(1)) {
+    fallbackFrom.push('tier1:cooldown');
   } else {
-    fallbackFrom.push(
-      !claudeKey
-        ? 'Tier1(Claude): 서버 키 미설정'
-        : !teacherHasFreeQuota
-          ? 'Tier1(Claude): 교사 일일 공용 한도 도달'
-          : 'Tier1(Claude): 일일 운영 한도 도달',
-    );
+    const slotId = await reserveOperatorSlot(env, {
+      teacherId,
+      feature,
+      tier: 1,
+      provider: 'anthropic',
+      model: claudeModel,
+      tierLimit: claudeLimit,
+      teacherLimit,
+    });
+    if (!slotId) {
+      fallbackFrom.push('tier1:quota_reached');
+    } else {
+      try {
+        const res = await callAnthropicMessages({
+          apiKey: claudeKey,
+          model: claudeModel,
+          system,
+          userPrompt,
+          image,
+          maxTokens: maxTokens ?? 4096,
+          deadlineMs,
+        });
+        const parsed = extractAndParseJson<T>(res.text);
+        await settleOperatorSlot(env, slotId, {
+          status: 'ok',
+          modelName: res.model,
+          inputTokens: res.inputTokens,
+          outputTokens: res.outputTokens,
+        });
+        return {
+          data: parsed,
+          meta: { tier: 1, provider: 'anthropic', model: res.model },
+        };
+      } catch (err) {
+        console.error('tier1_anthropic_failed', err);
+        if (err instanceof BadAiRequestError) {
+          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier1:bad_request' });
+          throw err;
+        }
+        if (err instanceof IncompleteAiResponseError) {
+          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier1:incomplete' });
+          throw err;
+        }
+        const isExhausted = err instanceof ProviderExhaustedError;
+        if (isExhausted) tripTierCooldown(1);
+        const code = isExhausted ? 'tier1:exhausted' : 'tier1:error';
+        fallbackFrom.push(code);
+        await settleOperatorSlot(env, slotId, {
+          status: isExhausted ? 'exhausted' : 'error',
+          errorCode: code,
+        });
+      }
+    }
   }
 
   // ---------------- TIER 2: hmysclaude Vertex AI (Gemini Neon XHigh) ----------------
   let vertexCfg = null;
-  try {
-    vertexCfg = parseVertexEnvConfig(env);
-  } catch (err) {
-    fallbackFrom.push(`Tier2(Vertex): ${err instanceof Error ? err.message : '설정 오류'}`);
+  if (supabaseReady) {
+    try {
+      vertexCfg = parseVertexEnvConfig(env);
+    } catch (err) {
+      console.error('tier2_vertex_config_invalid', err);
+      fallbackFrom.push('tier2:config_error');
+    }
   }
 
-  if (vertexCfg && teacherHasFreeQuota && counts.vertexDaily < vertexLimit) {
-    try {
-      const res = await callVertexGemini({
-        config: vertexCfg,
-        system,
-        userPrompt,
-        image,
-        maxOutputTokens: maxTokens ?? 8192,
-      });
-      const parsed = extractAndParseJson<T>(res.text);
-      await recordUsage(env, {
-        teacherId,
-        feature,
-        tier: 2,
-        provider: 'vertex',
-        model: res.model,
-        status: 'ok',
-        inputTokens: res.inputTokens,
-        outputTokens: res.outputTokens,
-      });
-      return {
-        data: parsed,
-        meta: { tier: 2, provider: 'vertex', model: res.model, fallbackFrom },
-      };
-    } catch (err) {
-      const isExhausted = err instanceof ProviderExhaustedError;
-      fallbackFrom.push(`Tier2(Vertex Gemini Neon): ${err instanceof Error ? err.message : '실패'}`);
-      await recordUsage(env, {
-        teacherId,
-        feature,
-        tier: 2,
-        provider: 'vertex',
-        model: vertexCfg.primaryModel,
-        status: isExhausted ? 'exhausted' : 'error',
-        errorCode: err instanceof Error ? err.message.slice(0, 120) : 'tier2_failed',
-      });
-    }
+  if (!supabaseReady) {
+    fallbackFrom.push('tier2:ledger_unavailable');
   } else if (!vertexCfg) {
-    fallbackFrom.push('Tier2(Vertex Gemini Neon): SA 미설정');
+    if (!fallbackFrom.includes('tier2:config_error')) fallbackFrom.push('tier2:unconfigured');
+  } else if (Date.now() >= vertexCfg.creditCutoffMs) {
+    fallbackFrom.push('tier2:expired');
+  } else if (isTierInCooldown(2)) {
+    fallbackFrom.push('tier2:cooldown');
   } else {
-    fallbackFrom.push('Tier2(Vertex Gemini Neon): 공용 한도 도달');
+    const slotId = await reserveOperatorSlot(env, {
+      teacherId,
+      feature,
+      tier: 2,
+      provider: 'vertex',
+      model: vertexCfg.primaryModel,
+      tierLimit: vertexLimit,
+      teacherLimit,
+    });
+    if (!slotId) {
+      fallbackFrom.push('tier2:quota_reached');
+    } else {
+      try {
+        const res = await callVertexGemini({
+          config: vertexCfg,
+          system,
+          userPrompt,
+          image,
+          maxOutputTokens: maxTokens ?? 8192,
+          deadlineMs,
+        });
+        const parsed = extractAndParseJson<T>(res.text);
+        await settleOperatorSlot(env, slotId, {
+          status: 'ok',
+          modelName: res.model,
+          inputTokens: res.inputTokens,
+          outputTokens: res.outputTokens,
+        });
+        return {
+          data: parsed,
+          meta: { tier: 2, provider: 'vertex', model: res.model, fallbackFrom },
+        };
+      } catch (err) {
+        console.error('tier2_vertex_failed', err);
+        if (err instanceof BadAiRequestError) {
+          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier2:bad_request' });
+          throw err;
+        }
+        if (err instanceof IncompleteAiResponseError) {
+          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier2:incomplete' });
+          throw err;
+        }
+        const isExhausted = err instanceof ProviderExhaustedError;
+        if (isExhausted) tripTierCooldown(2);
+        const code = isExhausted ? 'tier2:exhausted' : 'tier2:error';
+        fallbackFrom.push(code);
+        await settleOperatorSlot(env, slotId, {
+          status: isExhausted ? 'exhausted' : 'error',
+          errorCode: code,
+        });
+      }
+    }
   }
 
   // ---------------- TIER 3: Teacher Personal API Key (BYOK) ----------------
   const personalKeys = await loadTeacherPersonalKeys(env, teacherId);
   const encSecret = env.KEY_ENCRYPTION_SECRET || '';
+  let triedPersonalKey = false;
 
   const personalAnth = personalKeys.find((k) => k.provider === 'anthropic');
-  if (personalAnth && encSecret) {
+  if (personalAnth && encSecret.length >= 16) {
+    triedPersonalKey = true;
+    const model = personalAnth.model_override || claudeModel;
     try {
-      const plainKey = await decryptPersonalKey(personalAnth.encrypted_key, personalAnth.key_iv, encSecret);
-      const model = personalAnth.model_override || claudeModel;
+      const plainKey = await decryptPersonalKey(personalAnth.encrypted_key, personalAnth.key_iv, encSecret, {
+        teacherId,
+        provider: 'anthropic',
+        keyVersion: personalAnth.key_version ?? 1,
+      });
       const res = await callAnthropicMessages({
         apiKey: plainKey,
         model,
@@ -324,12 +478,12 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
         userPrompt,
         image,
         maxTokens: maxTokens ?? 4096,
+        deadlineMs,
       });
       const parsed = extractAndParseJson<T>(res.text);
-      await recordUsage(env, {
+      await recordTier3Usage(env, {
         teacherId,
         feature,
-        tier: 3,
         provider: 'byok_anthropic',
         model: res.model,
         status: 'ok',
@@ -341,26 +495,42 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
         meta: { tier: 3, provider: 'byok_anthropic', model: res.model, fallbackFrom },
       };
     } catch (err) {
-      fallbackFrom.push(`Tier3(개인 Claude): ${err instanceof Error ? err.message : '실패'}`);
+      console.error('tier3_byok_anthropic_failed', err);
+      await recordTier3Usage(env, {
+        teacherId,
+        feature,
+        provider: 'byok_anthropic',
+        model,
+        status: 'error',
+        errorCode: err instanceof BadAiRequestError ? 'tier3_anthropic:bad_request' : 'tier3_anthropic:error',
+      });
+      if (err instanceof BadAiRequestError || err instanceof IncompleteAiResponseError) throw err;
+      fallbackFrom.push('tier3_anthropic:error');
     }
   }
 
   const personalGem = personalKeys.find((k) => k.provider === 'gemini');
-  if (personalGem && encSecret) {
+  if (personalGem && encSecret.length >= 16) {
+    triedPersonalKey = true;
+    const model = personalGem.model_override || 'gemini-2.5-pro';
     try {
-      const plainKey = await decryptPersonalKey(personalGem.encrypted_key, personalGem.key_iv, encSecret);
+      const plainKey = await decryptPersonalKey(personalGem.encrypted_key, personalGem.key_iv, encSecret, {
+        teacherId,
+        provider: 'gemini',
+        keyVersion: personalGem.key_version ?? 1,
+      });
       const res = await callPersonalGeminiApi({
         apiKey: plainKey,
-        model: personalGem.model_override || 'gemini-2.5-pro',
+        model,
         system,
         userPrompt,
         image,
+        deadlineMs,
       });
       const parsed = extractAndParseJson<T>(res.text);
-      await recordUsage(env, {
+      await recordTier3Usage(env, {
         teacherId,
         feature,
-        tier: 3,
         provider: 'byok_gemini',
         model: res.model,
         status: 'ok',
@@ -370,8 +540,25 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
         meta: { tier: 3, provider: 'byok_gemini', model: res.model, fallbackFrom },
       };
     } catch (err) {
-      fallbackFrom.push(`Tier3(개인 Gemini): ${err instanceof Error ? err.message : '실패'}`);
+      console.error('tier3_byok_gemini_failed', err);
+      await recordTier3Usage(env, {
+        teacherId,
+        feature,
+        provider: 'byok_gemini',
+        model,
+        status: 'error',
+        errorCode: err instanceof BadAiRequestError ? 'tier3_gemini:bad_request' : 'tier3_gemini:error',
+      });
+      if (err instanceof BadAiRequestError || err instanceof IncompleteAiResponseError) throw err;
+      fallbackFrom.push('tier3_gemini:error');
     }
+  }
+
+  if (triedPersonalKey) {
+    throw new PersonalKeyFailedError(
+      '저장된 개인 API 키 호출에 실패했습니다. [설정 → 개인 API 키 등록]에서 키 상태와 한도를 확인해 주세요.',
+      fallbackFrom,
+    );
   }
 
   throw new PersonalKeyRequiredError(

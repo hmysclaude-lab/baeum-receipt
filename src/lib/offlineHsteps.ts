@@ -50,7 +50,7 @@ export function haeyo(text: string): string {
 export function createBlankCase(unitId: string | null = null): StudentCase {
   const now = new Date().toISOString();
   return {
-    id: `case_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: crypto.randomUUID(),
     title: '새 학습 진단 사례',
     studentLabel: '',
     schoolLevel: 'middle',

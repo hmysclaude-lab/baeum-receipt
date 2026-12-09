@@ -4,6 +4,8 @@ export interface WorkerEnv {
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  // Teacher authorization guard (prevents throwaway public signups from draining operator AI pool)
+  ALLOWED_TEACHER_EMAILS?: string;
   // Tier 1: Operator Anthropic Console (free / promotional credits)
   ANTHROPIC_API_KEY?: string;
   ANTHROPIC_DEFAULT_MODEL?: string;
@@ -15,7 +17,7 @@ export interface WorkerEnv {
   VERTEX_THINKING_LEVEL?: string;
   VERTEX_FALLBACK_MODEL?: string;
   VERTEX_CREDITS_VALID_UNTIL?: string;
-  // Tier 3: Personal API key AES-GCM encryption master secret
+  // Tier 3: Personal API key HKDF + AES-256-GCM encryption master secret (>= 16 chars)
   KEY_ENCRYPTION_SECRET?: string;
   // Quotas & photo retention
   OPERATOR_DAILY_CLAUDE_LIMIT?: string;

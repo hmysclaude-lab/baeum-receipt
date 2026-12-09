@@ -145,6 +145,7 @@ export interface DiagnosticQuestion {
   ifStuck?: string;
   // 배움잇다 도움 조건 + 학생 응답 기록
   studentResponse?: string;
+  responseUpdatedAt?: string;
   supportLevel?: SupportLevel;
   observationStatus?: ObservationStatus;
   parentQuestionId?: string;
@@ -266,6 +267,7 @@ export interface ReconstructedItem {
   figureText?: string;
   figure?: FigureSpec | null;
   figureGuardWarning?: string | null;
+  needsRecheck?: boolean;
   providerTier?: 1 | 2 | 3 | 0;
   modelUsed?: string;
   createdAt?: string;
@@ -283,6 +285,8 @@ export interface ReflectState {
 export interface FollowUpRecord {
   id: string;
   caseId: string;
+  sourceQuestionId?: string;
+  itemId?: string;
   checkpoint: 'immediate' | 'delayed_7d' | 'custom';
   dueAt: string;
   completedAt: string | null;
@@ -300,7 +304,8 @@ export type ReviewReasonCode =
   | 'evidence_stale'
   | 'observation_pending'
   | 'independent_check_needed'
-  | 'followup_due';
+  | 'followup_due'
+  | 'followup_not_demonstrated';
 
 export interface ReviewReason {
   code: ReviewReasonCode;
@@ -382,8 +387,6 @@ export interface AiProviderStatus {
     configured: boolean;
     available: boolean;
     model: string;
-    dailyUsed: number;
-    dailyLimit: number;
   };
   tier2Vertex: {
     configured: boolean;
@@ -391,9 +394,6 @@ export interface AiProviderStatus {
     model: string;
     thinkingLevel: string;
     fallbackModel: string;
-    dailyUsed: number;
-    dailyLimit: number;
-    creditCutoff?: string | null;
   };
   tier3PersonalKey: {
     anthropicSaved: boolean;

@@ -15,10 +15,12 @@ import { getAccessToken, getSupabase, isSupabaseConfigured } from './supabase.ts
 import { verifyCalculationExpr } from './math.ts';
 import { gateFigure } from './figure/gate.ts';
 import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
+import { computeReviewReasons } from './reviewQueue.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
 const LOCAL_RECEIPTS_KEY = 'baeum_receipt_receipts_v1';
 const LOCAL_SERIAL_KEY = 'baeum_receipt_serial_v1';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class PersonalKeyRequiredClientError extends Error {
   override readonly name = 'PersonalKeyRequiredClientError';
@@ -27,6 +29,16 @@ export class PersonalKeyRequiredClientError extends Error {
     readonly tiersAttempted: string[],
   ) {
     super(message);
+  }
+}
+
+export function clearLocalStudentCache(): void {
+  try {
+    localStorage.removeItem(LOCAL_CASES_KEY);
+    localStorage.removeItem(LOCAL_RECEIPTS_KEY);
+    localStorage.removeItem(LOCAL_SERIAL_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -53,27 +65,28 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export async function fetchAiStatus(): Promise<AiProviderStatus> {
+  const fallback: AiProviderStatus = {
+    mode: 'local-offline',
+    tier1Claude: { configured: false, available: false, model: 'claude-sonnet-4-6' },
+    tier2Vertex: {
+      configured: false,
+      available: false,
+      model: 'gemini-4-neon',
+      thinkingLevel: 'XHIGH',
+      fallbackModel: 'gemini-4-hydrogen',
+    },
+    tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null },
+    teacherDailyUsed: 0,
+    teacherDailyLimit: 40,
+    activeTier: 0,
+    photoRetentionDays: 14,
+  };
+  const token = await getAccessToken();
+  if (!token) return fallback;
   try {
     return await apiFetch<AiProviderStatus>('/api/ai/status');
   } catch {
-    return {
-      mode: 'local-offline',
-      tier1Claude: { configured: false, available: false, model: 'claude-sonnet-4-6', dailyUsed: 0, dailyLimit: 200 },
-      tier2Vertex: {
-        configured: false,
-        available: false,
-        model: 'gemini-4-neon',
-        thinkingLevel: 'XHIGH',
-        fallbackModel: 'gemini-4-hydrogen',
-        dailyUsed: 0,
-        dailyLimit: 400,
-      },
-      tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null },
-      teacherDailyUsed: 0,
-      teacherDailyLimit: 40,
-      activeTier: 0,
-      photoRetentionDays: 14,
-    };
+    return fallback;
   }
 }
 
@@ -259,6 +272,9 @@ export async function callSimplerQuestionAi(payload: {
 }
 
 export async function callReconstructAi(payload: {
+  caseId?: string | null;
+  unitId?: string | null;
+  standardIds?: string[];
   unitLabel: string;
   originalProblem: string;
   diagnosis?: string;
@@ -273,7 +289,16 @@ export async function callReconstructAi(payload: {
     meta: AiResponseMeta;
   }>('/api/ai/reconstruct', {
     method: 'POST',
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      unitLabel: payload.unitLabel,
+      originalProblem: payload.originalProblem,
+      diagnosis: payload.diagnosis,
+      correctAnswer: payload.correctAnswer,
+      difficulty: payload.difficulty,
+      count: payload.count,
+      existingSummaries: payload.existingSummaries,
+      image: payload.image,
+    }),
   });
 
   const rawItems = Array.isArray(res.result.items) ? res.result.items : [];
@@ -288,11 +313,11 @@ export async function callReconstructAi(payload: {
       : [];
     const prompt = String(raw.prompt || '');
     const checkExpr = raw.checkExpr ? String(raw.checkExpr) : '';
-    const checkWarning = verifyCalculationExpr(checkExpr, canonical);
+    const checkWarning = verifyCalculationExpr(checkExpr, canonical, prompt);
 
-    // Run REAL Atimath gateFigure + figureRevealsAnswer guard!
+    // Run REAL Atimath gateFigure + figureRevealsAnswer guard (client-side defense-in-depth alongside server guard)
     let checkedFigure: ReconstructedItem['figure'] = null;
-    let figureGuardWarning: string | null = null;
+    let figureGuardWarning: string | null = raw.figureGuardWarning ? String(raw.figureGuardWarning) : null;
     if (raw.figure && typeof raw.figure === 'object') {
       const gated = gateFigure(raw.figure);
       if (gated.ok) {
@@ -318,7 +343,7 @@ export async function callReconstructAi(payload: {
 
     const analysisObj = (raw.analysis || {}) as Record<string, unknown>;
     return {
-      id: `rec_${Date.now()}_${idx}`,
+      id: crypto.randomUUID(),
       title: String(raw.title || `재구성 문항 ${idx + 1}`),
       conceptTag: String(raw.conceptTag || payload.unitLabel),
       difficulty:
@@ -356,6 +381,34 @@ export async function callReconstructAi(payload: {
     };
   });
 
+  // Persist reconstructed items to Supabase Postgres when authenticated
+  const sb = getSupabase();
+  if (sb && items.length > 0) {
+    const { data: sess } = await sb.auth.getSession();
+    const uid = sess.session?.user?.id;
+    if (uid) {
+      const validCaseId = payload.caseId && UUID_RE.test(payload.caseId) ? payload.caseId : null;
+      const { error: recErr } = await sb.from('reconstructed_items').insert(
+        items.map((it) => ({
+          id: it.id,
+          case_id: validCaseId,
+          teacher_id: uid,
+          unit_id: payload.unitId || null,
+          standard_ids: payload.standardIds || [],
+          difficulty: it.difficulty,
+          response_kind: it.responseKind,
+          original_problem: it.originalProblem,
+          item_payload: it,
+          provider_tier: it.providerTier ?? res.meta.tier,
+          model_used: it.modelUsed || res.meta.model,
+        })),
+      );
+      if (recErr) {
+        console.error('persist_reconstructed_items_failed', recErr.message);
+      }
+    }
+  }
+
   return {
     original: String(res.result.original || payload.originalProblem),
     items,
@@ -373,19 +426,42 @@ export function nextReceiptSerial(prefix: string): string {
   return `${prefix}-${String(d.getFullYear() % 100).padStart(2, '0')}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(cur).padStart(3, '0')}`;
 }
 
+function readLocalCases(): StudentCase[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_CASES_KEY);
+    return raw ? (JSON.parse(raw) as StudentCase[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCases(list: StudentCase[]): void {
+  try {
+    // Cap local cache size on shared classroom devices
+    localStorage.setItem(LOCAL_CASES_KEY, JSON.stringify(list.slice(0, 40)));
+  } catch {
+    // ignore quota error
+  }
+}
+
 export async function loadCases(): Promise<StudentCase[]> {
+  const local = readLocalCases();
   const sb = getSupabase();
   if (sb) {
     const { data: sess } = await sb.auth.getSession();
     if (sess.session?.user) {
-      const { data: rows } = await sb
+      const { data: rows, error } = await sb
         .from('cases')
         .select('*, case_followups(*)')
         .eq('archived', false)
         .order('updated_at', { ascending: false })
         .limit(100);
+      if (error) {
+        console.error('load_cases_remote_failed', error.message);
+        return local;
+      }
       if (rows) {
-        return rows.map((r: Record<string, unknown>) => ({
+        const remoteCases: StudentCase[] = rows.map((r: Record<string, unknown>) => ({
           id: String(r.id),
           title: String(r.title || '학습 사례'),
           studentLabel: String(r.student_label || ''),
@@ -416,43 +492,54 @@ export async function loadCases(): Promise<StudentCase[]> {
                 createdAt: String(f.created_at),
               }))
             : [],
+          archived: Boolean(r.archived),
           createdAt: String(r.created_at),
           updatedAt: String(r.updated_at),
         }));
+
+        // Merge local-only or newer unsynced cases rather than discarding them
+        const mergedMap = new Map<string, StudentCase>();
+        for (const rc of remoteCases) mergedMap.set(rc.id, rc);
+        for (const lc of local) {
+          const existing = mergedMap.get(lc.id);
+          if (!existing || new Date(lc.updatedAt).getTime() > new Date(existing.updatedAt).getTime()) {
+            mergedMap.set(lc.id, lc);
+          }
+        }
+        return Array.from(mergedMap.values()).sort(
+          (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+        );
       }
     }
   }
-  try {
-    const raw = localStorage.getItem(LOCAL_CASES_KEY);
-    return raw ? (JSON.parse(raw) as StudentCase[]) : [];
-  } catch {
-    return [];
-  }
+  return local;
 }
 
 export async function saveCaseRecord(c: StudentCase): Promise<StudentCase> {
-  const updated = { ...c, updatedAt: new Date().toISOString() };
+  const normalizedId = UUID_RE.test(c.id) ? c.id : crypto.randomUUID();
+  const normalizedFollowups = (c.followups || []).map((f) => ({
+    ...f,
+    id: UUID_RE.test(f.id) ? f.id : crypto.randomUUID(),
+    caseId: normalizedId,
+  }));
+  const updated: StudentCase = {
+    ...c,
+    id: normalizedId,
+    followups: normalizedFollowups,
+    updatedAt: new Date().toISOString(),
+  };
 
-  // Always cache locally for instant UX
-  try {
-    const existing = JSON.parse(localStorage.getItem(LOCAL_CASES_KEY) || '[]') as StudentCase[];
-    const idx = existing.findIndex((x) => x.id === updated.id);
-    if (idx >= 0) existing[idx] = updated;
-    else existing.unshift(updated);
-    localStorage.setItem(LOCAL_CASES_KEY, JSON.stringify(existing.slice(0, 100)));
-  } catch {
-    // ignore quota error
-  }
-
-  // Sync to Supabase Postgres when authenticated
+  // Sync to Supabase Postgres FIRST so final IDs and followups are consistent before caching locally
   const sb = getSupabase();
   if (sb) {
     const { data: sess } = await sb.auth.getSession();
     if (sess.session?.user) {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(updated.id);
+      const teacherId = sess.session.user.id;
+      const reasons = computeReviewReasons(updated);
+      const hasUnconfirmedSupport = reasons.some((r) => r.code === 'support_unconfirmed');
       const payload = {
-        ...(isUuid ? { id: updated.id } : {}),
-        teacher_id: sess.session.user.id,
+        id: updated.id,
+        teacher_id: teacherId,
         title: updated.title,
         student_label: updated.studentLabel,
         school_level: updated.schoolLevel,
@@ -462,31 +549,60 @@ export async function saveCaseRecord(c: StudentCase): Promise<StudentCase> {
         current_stage: updated.currentStage,
         evidence_version: updated.evidenceVersion,
         source_confirmed: updated.sourceConfirmed,
+        has_unconfirmed_support: hasUnconfirmedSupport,
         stale_stages: updated.staleStages,
+        archived: Boolean(updated.archived),
         scan_state: updated.scan,
         express_state: updated.express,
         feedback_state: updated.feedback,
         reflect_state: updated.reflect,
       };
-      const { data } = await sb.from('cases').upsert(payload).select('id').single();
+      const { data, error } = await sb.from('cases').upsert(payload).select('id').single();
+      if (error) {
+        console.error('save_case_remote_failed', error.message);
+        throw new Error(`사례 DB 저장 실패: ${error.message}`);
+      }
       if (data?.id) updated.id = data.id;
+
+      if (updated.followups.length > 0) {
+        const { error: fErr } = await sb.from('case_followups').upsert(
+          updated.followups.map((f) => ({
+            id: f.id,
+            case_id: updated.id,
+            teacher_id: teacherId,
+            checkpoint: f.checkpoint,
+            due_at: f.dueAt,
+            completed_at: f.completedAt,
+            prompt_text: f.promptText,
+            student_response: f.studentResponse,
+            support_level: f.supportLevel,
+            observation_status: f.observationStatus,
+            teacher_note: f.teacherNote,
+          })),
+        );
+        if (fErr) {
+          console.error('save_followups_remote_failed', fErr.message);
+          throw new Error(`재확인 기록 DB 저장 실패: ${fErr.message}`);
+        }
+      }
     }
   }
+
+  // Write local cache AFTER final UUID reconciliation (replacing old non-UUID id if any)
+  const existing = readLocalCases().filter((x) => x.id !== c.id && x.id !== updated.id);
+  existing.unshift(updated);
+  writeLocalCases(existing);
   return updated;
 }
 
 export async function deleteCaseRecord(id: string): Promise<void> {
-  try {
-    const existing = JSON.parse(localStorage.getItem(LOCAL_CASES_KEY) || '[]') as StudentCase[];
-    localStorage.setItem(LOCAL_CASES_KEY, JSON.stringify(existing.filter((x) => x.id !== id)));
-  } catch {
-    // ignore
-  }
+  writeLocalCases(readLocalCases().filter((x) => x.id !== id));
   const sb = getSupabase();
-  if (sb && /^[0-9a-f-]{36}$/i.test(id)) {
+  if (sb && UUID_RE.test(id)) {
     const { data: sess } = await sb.auth.getSession();
     if (sess.session?.user) {
-      await sb.from('cases').delete().eq('id', id);
+      const { error } = await sb.from('cases').delete().eq('id', id);
+      if (error) console.error('delete_case_remote_failed', error.message);
     }
   }
 }
@@ -503,13 +619,13 @@ export async function issueShareableReceipt(params: {
       shareUrl: string;
       serialNo: string;
       stage: ReceiptSnapshot['stage'];
+      snapshot?: ReceiptSnapshot;
       expiresAt: string;
       createdAt: string;
     }>('/api/receipts', {
       method: 'POST',
       body: JSON.stringify({
-        caseId: /^[0-9a-f-]{36}$/i.test(params.caseId || '') ? params.caseId : null,
-        serialNo: params.snapshot.serialNo,
+        caseId: params.caseId && UUID_RE.test(params.caseId) ? params.caseId : null,
         stage: params.snapshot.stage,
         studentLabel: params.snapshot.studentLabel,
         unitLabel: params.snapshot.unitLabel,
@@ -523,7 +639,7 @@ export async function issueShareableReceipt(params: {
       shareUrl: res.shareUrl,
       serialNo: res.serialNo,
       stage: res.stage,
-      snapshot: params.snapshot,
+      snapshot: res.snapshot || { ...params.snapshot, serialNo: res.serialNo },
       studentChecks: {},
       shareEnabled: true,
       expiresAt: res.expiresAt,
@@ -531,12 +647,12 @@ export async function issueShareableReceipt(params: {
     };
   }
 
-  // Local fallback share token (stores in localStorage for same-origin preview)
-  const shareToken = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) =>
+  // Local fallback share token (32-hex to match strict public receipt token regex)
+  const shareToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('');
   const stored: StoredReceipt = {
-    id: `rc_${Date.now()}`,
+    id: crypto.randomUUID(),
     caseId: params.caseId,
     shareToken,
     shareUrl: `${window.location.origin}/r/${shareToken}`,
@@ -551,11 +667,30 @@ export async function issueShareableReceipt(params: {
   try {
     const list = JSON.parse(localStorage.getItem(LOCAL_RECEIPTS_KEY) || '[]') as StoredReceipt[];
     list.unshift(stored);
-    localStorage.setItem(LOCAL_RECEIPTS_KEY, JSON.stringify(list.slice(0, 50)));
+    localStorage.setItem(LOCAL_RECEIPTS_KEY, JSON.stringify(list.slice(0, 30)));
   } catch {
     // ignore
   }
   return stored;
+}
+
+export async function revokeShareableReceipt(receiptId: string): Promise<void> {
+  try {
+    const list = JSON.parse(localStorage.getItem(LOCAL_RECEIPTS_KEY) || '[]') as StoredReceipt[];
+    localStorage.setItem(
+      LOCAL_RECEIPTS_KEY,
+      JSON.stringify(list.map((r) => (r.id === receiptId ? { ...r, shareEnabled: false } : r))),
+    );
+  } catch {
+    // ignore
+  }
+  const token = await getAccessToken();
+  if (token && isSupabaseConfigured && UUID_RE.test(receiptId)) {
+    await apiFetch(`/api/receipts/${encodeURIComponent(receiptId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ shareEnabled: false }),
+    });
+  }
 }
 
 export async function fetchPublicReceipt(token: string): Promise<{
@@ -565,10 +700,15 @@ export async function fetchPublicReceipt(token: string): Promise<{
   studentChecks: Record<string, boolean>;
   expiresAt: string;
 } | null> {
-  // Check local preview receipts first
+  // Check local preview receipts first (honoring shareEnabled & expiresAt)
   try {
     const list = JSON.parse(localStorage.getItem(LOCAL_RECEIPTS_KEY) || '[]') as StoredReceipt[];
-    const local = list.find((r) => r.shareToken === token);
+    const local = list.find(
+      (r) =>
+        r.shareToken === token &&
+        r.shareEnabled !== false &&
+        new Date(r.expiresAt).getTime() > Date.now(),
+    );
     if (local) {
       return {
         serialNo: local.serialNo,
@@ -611,13 +751,16 @@ export async function uploadShortTermPhoto(params: {
   slot: 'scan' | 'express';
   base64: string;
   mimeType: string;
-  retentionDays: number;
 }): Promise<{ id: string; expiresAt: string } | null> {
   const token = await getAccessToken();
   if (!token || !isSupabaseConfigured) return null;
   return apiFetch<{ id: string; expiresAt: string }>('/api/photos', {
     method: 'POST',
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      caseId: params.caseId && UUID_RE.test(params.caseId) ? params.caseId : null,
+      slot: params.slot,
+      base64: params.base64,
+    }),
   });
 }
 

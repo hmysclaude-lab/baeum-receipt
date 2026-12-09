@@ -1,36 +1,89 @@
 /**
- * 동형문제 그림이 정답을 드러내는지(결정적 검사). 그림 엔진의 검사(gateFigure)는 「적은 수가 그림과 맞는지」만 보고 정답과는
- * 견주지 않는다 — 정답과 같은 길이 글자 "4"·설명 「PT의 길이는 4이다」도 통과한다(11/20 독립 리뷰). 서버(activity-ai)와 화면이
- * 같은 규칙으로 그림을 버린다. 맥미니 작업기의 같은 검사는 tools/local-item-worker/figure-policy.mjs answerLeakIssue.
- *
- * 규칙: 그림의 글자(설명·점 이름표·함수 이름표·요소 글자) 안에 정답이 있으면 드러낸 것이다. 단, 그 값이 발문에 이미 주어졌으면
- * (주어진 값) 괜찮다. 수는 값으로(6 = 6.0), 식·글은 공백·LaTeX 을 걷어 낸 글자로 견준다.
+ * 동형문제 그림 및 학생용 영수증 텍스트가 정답을 드러내는지 결정적으로 검사한다.
+ * Fable 5.2 XHigh 감사 반영(M7, M8, M13, M14, M15, M16):
+ * - 배정식(`x = 4`), 단위(`4 m`, `60^\circ`, `12개`), 유니코드 마이너스(`−3`), 천단위 쉼표(`1,200`), 단순 분수(`1/2` == `\frac{1}{2}`) 지원
+ * - 공백 제거 전 숫자 토큰화(`AB 5cm` -> `5` 포착)
+ * - 발문의 지수/첨자(`cm^2`, `x_2`) 숫자는 주어진 수에서 제외(`cm^2`가 정답 `2`를 숨기지 못하도록)
+ * - 객관식(choices + choiceId)에서는 정답 보기 텍스트만 검사(선택지 번호 `3`이 `A(3, 1)`을 오탐하지 않도록)
+ * - `assertStudentSafeSnapshot`으로 hint·figureText·lookHere·questions·strategies까지 결정적 검사
  */
 import type { FigureSpec } from './spec.ts';
-import type { ReconstructedItem } from '../../types/domain.ts';
+import type { ReceiptSnapshot, ReconstructedItem } from '../../types/domain.ts';
 
-/**
- * 글 안의 수. 글자나 역슬래시에 바로 붙은 자리에서는 수를 시작하지 않는다(x2, \frac12 …). 정규식 뒤돌아보기(lookbehind)로 쓰면 16.4 전
- * Safari(오래된 학교 iPad)가 이 모듈을 읽지 못해 「내 오답노트」 화면이 통째로 열리지 않는다 — 그래서 앞 글자를 직접 본다.
- */
 const NUMBER_AT = /-?\d+(?:\.\d+)?/y;
 const GLUED = /[A-Za-z\\]/;
-export function numberTokens(text: string): string[] {
+
+function stripThousandsCommas(text: string): string {
+  let s = text;
+  while (/(\d),(\d{3})(?!\d)/.test(s)) {
+    s = s.replace(/(\d),(\d{3})(?!\d)/g, '$1$2');
+  }
+  return s;
+}
+
+function normalizeMathForTokens(text: string): string {
+  return stripThousandsCommas(
+    String(text ?? '')
+      .replace(/\$/g, ' ')
+      .replace(/[−–—]/g, '-')
+      .replace(/\\(?:d|t)frac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, ' ($1)/($2) ')
+      .replace(/\\frac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, ' ($1)/($2) ')
+      .replace(/\\(?:mathrm|text|textrm|operatorname)\s*\{([^}]*)\}/g, ' $1 ')
+      .replace(/\\(?:,|;|!|:|quad|qquad|left|right)/g, ' ')
+      .replace(/\^\s*\{?\\circ\}?/g, '°'),
+  );
+}
+
+/**
+ * 글 안의 수 토큰을 추출한다(공백 제거 전 실행하여 `AB 5cm`에서도 `5`를 정확히 포착).
+ * Lookbehind 없이 앞 글자 직접 검사(Safari <16.4 호환).
+ */
+export function numberTokens(text: string, options?: { ignoreScripts?: boolean }): string[] {
+  const norm = normalizeMathForTokens(text);
   const found: string[] = [];
-  for (let index = 0; index < text.length;) {
-    if (index === 0 || !GLUED.test(text[index - 1])) {
+  for (let index = 0; index < norm.length;) {
+    const prev = index > 0 ? norm[index - 1] : '';
+    const isScripted =
+      Boolean(options?.ignoreScripts) &&
+      (prev === '^' ||
+        prev === '_' ||
+        (prev === '{' && index >= 2 && (norm[index - 2] === '^' || norm[index - 2] === '_')));
+    if (!isScripted && (index === 0 || !GLUED.test(prev))) {
       NUMBER_AT.lastIndex = index;
-      const match = NUMBER_AT.exec(text);
-      if (match) { found.push(match[0]); index += match[0].length; continue; }
+      const match = NUMBER_AT.exec(norm);
+      if (match) {
+        found.push(match[0]);
+        index += match[0].length;
+        continue;
+      }
     }
     index += 1;
   }
   return found;
 }
+
+/** 텍스트 속 단순 분수(a/b 또는 (a)/(b))의 소수 근사값 문자열 집합 추출 */
+function fractionValuesIn(text: string): Set<string> {
+  const norm = normalizeMathForTokens(text);
+  const out = new Set<string>();
+  const re = /\(?(-?\d+(?:\.\d+)?)\)?\s*\/\s*\(?(-?\d+(?:\.\d+)?)\)?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(norm)) !== null) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && b !== 0) {
+      out.add(String(Number((a / b).toPrecision(12))));
+    }
+  }
+  return out;
+}
+
 /** LaTeX·공백·단위를 걷어 낸 비교용 글자. */
 export function plainMath(text: string): string {
-  return String(text ?? '')
+  return stripThousandsCommas(String(text ?? ''))
     .replace(/\$/g, '')
+    .replace(/[−–—]/g, '-')
+    .replace(/\\(?:d|t)frac/g, '\\frac')
     .replace(/\\(?:mathrm|text|textrm|operatorname)\s*\{([^}]*)\}/g, '$1')
     .replace(/\\(?:,|;|!|:|quad|qquad|left|right)/g, '')
     .replace(/\^\s*\{?\\circ\}?/g, '°')
@@ -38,40 +91,182 @@ export function plainMath(text: string): string {
     .replace(/\\sqrt/g, '√')
     .replace(/\\frac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, '($1)/($2)')
     .replace(/[{}\s]/g, '')
-    .replace(/(?:cm|㎝|㎠|cm\^2|개|명|원|점|도)$/u, '')
+    .replace(/(?:cm\^2|m\^2|km\^2|mm\^2|cm\^3|m\^3|cm|mm|km|m|kg|g|mL|L|㎝|㎠|㎡|°|%|개|명|원|점|도|초|분|시간)$/iu, '')
     .toLowerCase();
 }
-const numbersIn = (text: string) => new Set(numberTokens(plainMath(text)).map(value => String(Number(value))));
 
-/** 정답으로 견줄 값들: 대표 정답·인정 답안·객관식이면 정답 보기의 글. */
-function answerForms(question: Pick<ReconstructedItem, 'answer' | 'choices'>): string[] {
-  const forms = [question.answer?.canonical ?? '', ...(question.answer?.acceptable ?? [])];
-  const choice = question.answer?.choiceId ? question.choices?.find(item => item.id === question.answer.choiceId) : undefined;
-  if (choice) forms.push(choice.text);
-  return forms.map(plainMath).filter(Boolean);
-}
-
-/** 그림에 적히는 모든 글자. */
-function figureTexts(figure: FigureSpec): string[] {
-  return [figure.caption, ...figure.points.map(point => point.label), ...figure.functions.map(fn => fn.label), ...figure.items.map(item => item.text)]
-    .filter((text): text is string => typeof text === 'string' && text.trim().length > 0);
-}
-
-/** 그림이 정답을 드러내면 그 까닭(문장), 아니면 null. */
-export function figureRevealsAnswer(figure: FigureSpec, question: Pick<ReconstructedItem, 'answer' | 'choices' | 'prompt'>): string | null {
-  const prompt = plainMath(question.prompt);
-  const givenNumbers = numbersIn(question.prompt);
-  const texts = figureTexts(figure);
-  for (const form of answerForms(question)) {
-    if (/^-?\d+(?:\.\d+)?$/.test(form)) {
-      const value = String(Number(form));
-      if (givenNumbers.has(value)) continue;
-      if (texts.some(text => numbersIn(text).has(value))) return `그림에 정답과 같은 수 ${value}이(가) 적혀 있다.`;
-      continue;
-    }
-    // 식·글 정답(예: y=2x+1, √3, (1)/(6)): 두 글자 이상이고 발문에 없는데 그림 글자에 들어 있으면 드러낸 것이다.
-    if (form.length < 2 || prompt.includes(form)) continue;
-    if (texts.some(text => plainMath(text).includes(form))) return `그림에 정답(${form})이 적혀 있다.`;
+/** 배정식 접두사(`x=4`, `답:4`)와 단위를 제거해 비교용 정답 형태를 정규화 */
+function normalizeAnswerForm(raw: string): { form: string; numericValue: string | null } {
+  let f = plainMath(raw);
+  // Strip single assignment prefix like `x=4` or `y=-3` or `답:12`
+  if (/^[a-z가-힣]+[:=]/.test(f) && (f.match(/=/g) || []).length <= 1) {
+    f = f.replace(/^[a-z가-힣]+[:=]/, '');
   }
-  return null;
+  f = f.replace(/(?:cm\^2|m\^2|km\^2|mm\^2|cm\^3|m\^3|cm|mm|km|m|kg|g|ml|l|㎝|㎠|㎡|°|%|개|명|원|점|도|초|분|시간)$/iu, '');
+  if (!f) return { form: '', numericValue: null };
+  if (/^-?\d+(?:\.\d+)?$/.test(f)) {
+    return { form: f, numericValue: String(Number(f)) };
+  }
+  const fracMatch = /^\(?(-?\d+(?:\.\d+)?)\)?\/\(?(-?\d+(?:\.\d+)?)\)?$/.exec(f);
+  if (fracMatch) {
+    const a = Number(fracMatch[1]);
+    const b = Number(fracMatch[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && b !== 0) {
+      return { form: f, numericValue: String(Number((a / b).toPrecision(12))) };
+    }
+  }
+  return { form: f, numericValue: null };
+}
+
+function numericValuesIn(text: string, options?: { ignoreScripts?: boolean }): Set<string> {
+  const vals = new Set<string>();
+  for (const tok of numberTokens(text, options)) {
+    const n = Number(tok);
+    if (Number.isFinite(n)) vals.add(String(Number(n.toPrecision(12))));
+  }
+  for (const fv of fractionValuesIn(text)) vals.add(fv);
+  return vals;
+}
+
+/** 정답으로 견줄 값들: 객관식이면 정답 보기 텍스트 우선(선택지 번호 오탐 방지), 단답형이면 대표 정답·인정 답안. */
+function extractAnswerForms(question: Pick<ReconstructedItem, 'answer' | 'choices'>): Array<{ form: string; numericValue: string | null }> {
+  const hasMcChoice = Boolean(
+    question.answer?.choiceId &&
+      Array.isArray(question.choices) &&
+      question.choices.length > 0,
+  );
+  const rawList: string[] = [];
+  if (hasMcChoice) {
+    const choice = question.choices!.find((item) => item.id === question.answer.choiceId);
+    if (choice?.text) rawList.push(choice.text);
+    // Only include canonical if it isn't just the choice id itself
+    if (question.answer?.canonical && plainMath(question.answer.canonical) !== plainMath(question.answer.choiceId || '')) {
+      rawList.push(question.answer.canonical);
+    }
+  } else {
+    if (question.answer?.canonical) rawList.push(question.answer.canonical);
+    for (const acc of question.answer?.acceptable ?? []) rawList.push(acc);
+  }
+  return rawList.map(normalizeAnswerForm).filter((entry) => Boolean(entry.form));
+}
+
+/** 그림에 적히는 모든 글자 및 수직/수평선 기준 수치. */
+function figureRenderedTexts(figure: FigureSpec): string[] {
+  const texts: string[] = [];
+  if (typeof figure.caption === 'string' && figure.caption.trim()) texts.push(figure.caption);
+  for (const point of Array.isArray(figure.points) ? figure.points : []) {
+    if (typeof point?.label === 'string' && point.label.trim()) texts.push(point.label);
+  }
+  for (const fn of Array.isArray(figure.functions) ? figure.functions : []) {
+    if (typeof fn?.label === 'string' && fn.label.trim()) texts.push(fn.label);
+  }
+  for (const item of Array.isArray(figure.items) ? figure.items : []) {
+    if (typeof item?.text === 'string' && item.text.trim()) texts.push(item.text);
+    if ((item?.type === 'hline' || item?.type === 'vline') && Array.isArray(item.values)) {
+      for (const v of item.values) {
+        if (typeof v === 'number' && Number.isFinite(v)) texts.push(String(v));
+      }
+    }
+  }
+  return texts;
+}
+
+/** 그림이 정답을 드러내면 그 까닭(문장), 아니면 null. 예외 발생 시 안전하게 노출로 간주한다. */
+export function figureRevealsAnswer(
+  figure: FigureSpec,
+  question: Pick<ReconstructedItem, 'answer' | 'choices' | 'prompt'>,
+): string | null {
+  try {
+    const promptPlain = plainMath(question.prompt);
+    // Ignore digits in exponents/subscripts (`cm^2`, `x_2`) when collecting given numbers from the prompt
+    const givenNumbers = numericValuesIn(question.prompt, { ignoreScripts: true });
+    const texts = figureRenderedTexts(figure);
+    for (const { form, numericValue } of extractAnswerForms(question)) {
+      if (numericValue !== null) {
+        if (givenNumbers.has(numericValue)) continue;
+        if (texts.some((text) => numericValuesIn(text).has(numericValue))) {
+          return `그림에 정답과 같은 수 ${form}이(가) 적혀 있다.`;
+        }
+        continue;
+      }
+      if (form.length < 2 || promptPlain.includes(form)) continue;
+      if (texts.some((text) => plainMath(text).includes(form))) {
+        return `그림에 정답(${form})이 적혀 있다.`;
+      }
+    }
+    return null;
+  } catch {
+    return '그림 정답 노출 검사 중 예외가 발생해 그림을 자동 제외했다.';
+  }
+}
+
+/**
+ * 학생용 영수증 스냅샷의 모든 노출 문자열(힌트·텍스트 도형·한마디·질문·전략·그림)에
+ * 교사용 정답이 직접 노출되지 않았는지 결정적으로 검사한다(M8).
+ */
+export function assertStudentSafeSnapshot(
+  snapshot: ReceiptSnapshot,
+  rawAnswers: string[],
+  promptText = '',
+): string | null {
+  try {
+    const normalizedAnswers = rawAnswers
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+      .map(normalizeAnswerForm)
+      .filter((entry) => Boolean(entry.form));
+    if (!normalizedAnswers.length) return null;
+
+    const givenSource = [promptText, snapshot.problemText || '', snapshot.reconstructedItem?.prompt || ''].join(' ');
+    const givenPlain = plainMath(givenSource);
+    const givenNumbers = numericValuesIn(givenSource, { ignoreScripts: true });
+
+    const targets: Array<{ label: string; text: string }> = [];
+    if (snapshot.lookHere?.text) targets.push({ label: '학생 한마디', text: snapshot.lookHere.text });
+    for (const q of snapshot.questions || []) {
+      if (q.text) targets.push({ label: '학생 질문', text: q.text });
+    }
+    for (const s of snapshot.strategies || []) {
+      if (s.how) targets.push({ label: '해결 전략', text: s.how });
+    }
+    if (snapshot.reconstructedItem?.hint) {
+      targets.push({ label: '실마리(힌트)', text: snapshot.reconstructedItem.hint });
+    }
+    if (snapshot.reconstructedItem?.figureText) {
+      targets.push({ label: '도형 텍스트 설명', text: snapshot.reconstructedItem.figureText });
+    }
+
+    for (const { form, numericValue } of normalizedAnswers) {
+      if (numericValue !== null) {
+        if (givenNumbers.has(numericValue)) continue;
+        // Skip trivial 1-digit integers (0, 1, 2) in prose hints/questions to avoid false positives like "1단계", "2번째 줄"
+        const isSmallInt = /^-?[0-2]$/.test(numericValue);
+        for (const t of targets) {
+          if (isSmallInt && t.label !== '도형 텍스트 설명') continue;
+          if (numericValuesIn(t.text).has(numericValue)) {
+            return `${t.label}에 정답 값(${form})이 포함되어 있을 수 있습니다.`;
+          }
+        }
+        continue;
+      }
+      if (form.length < 3 || givenPlain.includes(form)) continue;
+      for (const t of targets) {
+        if (plainMath(t.text).includes(form)) {
+          return `${t.label}에 정답 식(${form})이 포함되어 있을 수 있습니다.`;
+        }
+      }
+    }
+
+    if (snapshot.reconstructedItem?.figure) {
+      const figLeak = figureRevealsAnswer(snapshot.reconstructedItem.figure, {
+        prompt: snapshot.reconstructedItem.prompt,
+        choices: snapshot.reconstructedItem.choices,
+        answer: { canonical: rawAnswers[0] || '', acceptable: rawAnswers.slice(1) },
+      });
+      if (figLeak) return figLeak;
+    }
+
+    return null;
+  } catch {
+    return '학생 영수증 안전 검사 중 예외가 발생했습니다.';
+  }
 }

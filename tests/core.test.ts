@@ -2,39 +2,390 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractAndParseJson } from '../worker/ai/jsonRepair.ts';
-import { parseVertexEnvConfig } from '../worker/ai/vertex.ts';
-import { PersonalKeyRequiredError, runWaterfallJson } from '../worker/ai/waterfall.ts';
+import { parseServiceAccountJson, parseVertexEnvConfig } from '../worker/ai/vertex.ts';
+import {
+  PersonalKeyFailedError,
+  PersonalKeyRequiredError,
+  resetTierCooldownsForTest,
+  runWaterfallJson,
+} from '../worker/ai/waterfall.ts';
+import { BadAiRequestError } from '../worker/ai/anthropic.ts';
+import { decryptPersonalKey, encryptPersonalKey } from '../worker/auth.ts';
+import { detectImageMime, safeStoragePath } from '../worker/routes/photos.ts';
+import { pickStudentSafeSnapshot } from '../worker/routes/receipts.ts';
+import { handleAiRoute } from '../worker/routes/ai.ts';
+import { buildSecurityHeaders } from '../worker/securityHeaders.ts';
+import { PROMPT_FIGURE_EXEMPLAR } from '../worker/ai/prompts.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../src/lib/reviewQueue.ts';
 import { createBlankCase, SAMPLE_CASE_DATA } from '../src/lib/offlineHsteps.ts';
-import { splitMathSegments, verifyCalculationExpr } from '../src/lib/math.ts';
+import {
+  evalRational,
+  parseRationalAnswer,
+  splitMathSegments,
+  verifyCalculationDetailed,
+  verifyCalculationExpr,
+} from '../src/lib/math.ts';
 import { gateFigure } from '../src/lib/figure/gate.ts';
+import { parseFigureSpec } from '../src/lib/figure/spec.ts';
 import { sceneSvg } from '../src/lib/figure/render.ts';
-import { figureRevealsAnswer } from '../src/lib/figure/variantFigureGuard.ts';
+import { assertStudentSafeSnapshot, figureRevealsAnswer } from '../src/lib/figure/variantFigureGuard.ts';
 import type { WorkerEnv } from '../worker/env.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetTierCooldownsForTest();
 });
 
-describe('JSON + LaTeX escape recovery', () => {
-  it('preserves \\times, \\frac, \\neq, \\right inside JSON strings', () => {
-    const raw = '{"prompt":"$\\frac{2}{3} \\times \\frac{9}{4} \\neq 0$","answer":"\\right)"}';
-    const parsed = extractAndParseJson<{ prompt: string; answer: string }>(raw);
+describe('JSON + LaTeX escape recovery (M5, M6, M11)', () => {
+  it('preserves \\begin, \\to, \\therefore, \\because, \\boxed, \\tfrac, \\nmid, \\not, \\neg, \\nu, \\forall, \\rm, \\times, \\frac', () => {
+    const raw =
+      '{"prompt":"$\\begin{cases} x \\to 1 \\\\ \\therefore \\because \\boxed{\\tfrac{1}{2}} \\nmid \\not= \\neg \\nu \\forall \\rm{cm} \\times \\frac{2}{3} \\neq 0 \\end{cases}$","note":"line1\\nexample"}';
+    const parsed = extractAndParseJson<{ prompt: string; note: string }>(raw);
+    expect(parsed.prompt).toContain('\\begin{cases}');
+    expect(parsed.prompt).toContain('\\to');
+    expect(parsed.prompt).toContain('\\therefore');
+    expect(parsed.prompt).toContain('\\because');
+    expect(parsed.prompt).toContain('\\boxed');
+    expect(parsed.prompt).toContain('\\tfrac{1}{2}');
+    expect(parsed.prompt).toContain('\\nmid');
+    expect(parsed.prompt).toContain('\\not=');
+    expect(parsed.prompt).toContain('\\neg');
+    expect(parsed.prompt).toContain('\\nu');
+    expect(parsed.prompt).toContain('\\forall');
+    expect(parsed.prompt).toContain('\\rm{cm}');
     expect(parsed.prompt).toContain('\\times');
     expect(parsed.prompt).toContain('\\frac{2}{3}');
-    expect(parsed.prompt).toContain('\\neq');
-    expect(parsed.answer).toContain('\\right)');
+    expect(parsed.prompt).not.toMatch(/[\u0008\u000c]/);
+    // Real newline before `example` must stay a newline, not literal `\n`
+    expect(parsed.note).toBe('line1\nexample');
+  });
+
+  it('preserves commas inside LaTeX strings while removing real trailing JSON commas (M6)', () => {
+    const raw = '{"prompt":"$x=3\\text{, }y=2$ and 1{,}000","items":[1, 2,],}';
+    const parsed = extractAndParseJson<{ prompt: string; items: number[] }>(raw);
+    expect(parsed.prompt).toBe('$x=3\\text{, }y=2$ and 1{,}000');
+    expect(parsed.items).toEqual([1, 2]);
   });
 });
 
-describe('Vertex AI SA security guard', () => {
-  it('blocks legacy aimataihmys SA / project', () => {
+describe('Security: Photo path traversal & magic-byte guards (A2-1, A2-P2)', () => {
+  const teacherId = '11111111-1111-4111-8111-111111111111';
+  const caseId = '22222222-2222-4222-8222-222222222222';
+  const photoId = '33333333-3333-4333-8333-333333333333';
+
+  it('accepts valid owner-scoped paths and rejects traversal / query / cross-tenant paths', () => {
+    expect(safeStoragePath(`${teacherId}/${caseId}/${photoId}.jpg`, teacherId)).toBe(
+      `${teacherId}/${caseId}/${photoId}.jpg`,
+    );
+    expect(safeStoragePath(`${teacherId}/scratch/${photoId}.png`, teacherId)).toBe(
+      `${teacherId}/scratch/${photoId}.png`,
+    );
+    expect(safeStoragePath('../../../../rest/v1/cases?teacher_id=not.is.null', teacherId)).toBeNull();
+    expect(safeStoragePath(`${teacherId}/../other/${photoId}.jpg`, teacherId)).toBeNull();
+    expect(safeStoragePath(`${caseId}/${caseId}/${photoId}.jpg`, teacherId)).toBeNull();
+    expect(safeStoragePath(`${teacherId}/${caseId}/${photoId}.svg`, teacherId)).toBeNull();
+  });
+
+  it('sniffs JPEG, PNG, and WebP magic bytes and rejects non-image payloads', () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+    const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+    expect(detectImageMime(jpeg)?.mimeType).toBe('image/jpeg');
+    expect(detectImageMime(png)?.mimeType).toBe('image/png');
+    expect(detectImageMime(webp)?.mimeType).toBe('image/webp');
+    expect(detectImageMime(html)).toBeNull();
+  });
+});
+
+describe('Security: HKDF + AES-256-GCM + AAD personal key encryption (A1-P2)', () => {
+  it('round-trips key with matching AAD and rejects tampered teacherId/provider AAD', async () => {
+    const secret = '0123456789abcdef0123456789abcdef';
+    const teacherA = '11111111-1111-4111-8111-111111111111';
+    const teacherB = '22222222-2222-4222-8222-222222222222';
+    const enc = await encryptPersonalKey('sk-ant-api03-test-secret-12345', secret, {
+      teacherId: teacherA,
+      provider: 'anthropic',
+      keyVersion: 1,
+    });
+    const plain = await decryptPersonalKey(enc.encryptedKey, enc.keyIv, secret, {
+      teacherId: teacherA,
+      provider: 'anthropic',
+      keyVersion: 1,
+    });
+    expect(plain).toBe('sk-ant-api03-test-secret-12345');
+
+    // Cross-tenant or cross-provider AAD mismatch MUST fail decryption
+    await expect(
+      decryptPersonalKey(enc.encryptedKey, enc.keyIv, secret, {
+        teacherId: teacherB,
+        provider: 'anthropic',
+        keyVersion: 1,
+      }),
+    ).rejects.toThrow();
+    await expect(
+      decryptPersonalKey(enc.encryptedKey, enc.keyIv, secret, {
+        teacherId: teacherA,
+        provider: 'gemini',
+        keyVersion: 1,
+      }),
+    ).rejects.toThrow();
+  });
+});
+
+describe('Security: Receipt snapshot allowlist & answer-leak barrier (A2-5, M8, M9)', () => {
+  it('strips all teacher-only fields from receipt snapshots', () => {
+    const dirtyPayload = {
+      serialNo: 'R-261209-001',
+      stage: 'reflect',
+      issuedAt: '2026.12.09 22:00',
+      studentLabel: '7번',
+      unitLabel: '중1 정수와 유리수',
+      title: '질문 영수증',
+      badgeText: 'S · 메타인지 성찰',
+      badgeColor: '#9f2c6c',
+      totalCount: 1,
+      totalLabel: '문항',
+      // Teacher-only leak fields that MUST be stripped:
+      answer: { canonical: '-3/2' },
+      correctAnswer: '-3/2',
+      diagnosis: '역수 혼동',
+      solutionSteps: ['1단계'],
+      explanation: '정답 설명',
+      analysis: { strategy: '전략' },
+      checkExpr: '(-4/5)/(8/15)',
+      questions: [
+        {
+          id: 'q1',
+          text: '어느 수를 뒤집어야 할까요?',
+          answer: '뒤의 수',
+          lookFor: ['관찰'],
+          ifStuck: '힌트',
+          purpose: '의도',
+        },
+      ],
+      reconstructedItem: {
+        title: '유리수 나눗셈',
+        difficultyLabel: '동형 문제',
+        prompt: '$(-\\frac{4}{5}) \\div \\frac{8}{15}$ 를 계산하시오.',
+        answer: { canonical: '-3/2' },
+        solutionSteps: ['비밀 풀이'],
+        explanation: '비밀 해설',
+        checkExpr: '(-4/5)/(8/15)',
+      },
+    };
+    const safe = pickStudentSafeSnapshot(dirtyPayload, 'R-261209-099');
+    expect(safe).toBeTruthy();
+    const json = JSON.stringify(safe);
+    for (const forbidden of ['solutionSteps', 'explanation', 'analysis', 'checkExpr', 'lookFor', 'ifStuck', 'purpose', 'correctAnswer', 'diagnosis', '"answer"']) {
+      expect(json).not.toContain(forbidden);
+    }
+    expect(safe!.serialNo).toBe('R-261209-099');
+    expect(safe!.questions?.[0]).toEqual({ id: 'q1', text: '어느 수를 뒤집어야 할까요?' });
+  });
+
+  it('catches leaked answer inside hint / figureText / lookHere deterministically (M8)', () => {
+    const snap = pickStudentSafeSnapshot({
+      serialNo: 'R-261209-001',
+      stage: 'reflect',
+      issuedAt: '2026.12.09',
+      studentLabel: '7번',
+      unitLabel: '중2 일차함수',
+      title: '질문 영수증',
+      badgeText: 'S · 메타인지 성찰',
+      badgeColor: '#9f2c6c',
+      totalCount: 1,
+      totalLabel: '문항',
+      reconstructedItem: {
+        title: '넓이 구하기',
+        difficultyLabel: '동형 문제',
+        prompt: '밑변이 4이고 높이가 6인 삼각형의 넓이를 구하시오.',
+        hint: '답은 12가 나와야 해요!',
+      },
+    })!;
+    expect(assertStudentSafeSnapshot(snap, ['$12$'], snap.reconstructedItem!.prompt)).toContain('12');
+  });
+});
+
+describe('Security: AI route authentication & fail-closed waterfall (A1-1, A1-2, A1-3, A1-4)', () => {
+  it('rejects unauthenticated requests to /api/ai/scan and /api/ai/status with 401', async () => {
+    const fakeEnv = { ASSETS: {} as Fetcher } as WorkerEnv;
+    const scanRes = await handleAiRoute(
+      new Request('https://example.com/api/ai/scan', { method: 'POST', body: '{}' }),
+      fakeEnv,
+      '/scan',
+    );
+    expect(scanRes.status).toBe(401);
+
+    const statusRes = await handleAiRoute(
+      new Request('https://example.com/api/ai/status', { method: 'GET' }),
+      fakeEnv,
+      '/status',
+    );
+    expect(statusRes.status).toBe(401);
+  });
+
+  it('fails closed when Supabase ledger is unconfigured (refuses operator tiers without metering)', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const fakeEnv = {
+      ASSETS: {} as Fetcher,
+      ANTHROPIC_API_KEY: 'sk-ant-test-key',
+    } as WorkerEnv;
+
+    await expect(
+      runWaterfallJson({
+        env: fakeEnv,
+        teacherId: '11111111-1111-4111-8111-111111111111',
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(PersonalKeyRequiredError);
+    // Must NEVER hit Anthropic when Supabase ledger is unavailable
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reserves atomic slot and succeeds on Tier 1 Claude when Supabase ledger approves', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(
+          JSON.stringify({
+            model: 'claude-sonnet-4-6',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: '{"ok":true,"msg":"ready"}' }],
+            usage: { input_tokens: 12, output_tokens: 8 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const fakeEnv = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test-ok',
+    } as WorkerEnv;
+
+    const { data, meta } = await runWaterfallJson<{ ok: boolean }>({
+      env: fakeEnv,
+      teacherId: '11111111-1111-4111-8111-111111111111',
+      feature: 'scan',
+      system: 'sys',
+      userPrompt: 'usr',
+    });
+    expect(data.ok).toBe(true);
+    expect(meta.tier).toBe(1);
+    expect(meta.provider).toBe('anthropic');
+    expect(fetchSpy).toHaveBeenCalledTimes(3); // reserve -> anthropic -> settle
+  });
+
+  it('does NOT cascade HTTP 400 BadAiRequestError from Tier 1 to Tier 2 or Tier 3 (A1-3)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(JSON.stringify({ error: { type: 'invalid_request_error', message: 'invalid image' } }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    const fakeEnv = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test-ok',
+    } as WorkerEnv;
+
+    await expect(
+      runWaterfallJson({
+        env: fakeEnv,
+        teacherId: '11111111-1111-4111-8111-111111111111',
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(BadAiRequestError);
+  });
+
+  it('throws PersonalKeyFailedError (502) rather than PersonalKeyRequiredError (402) when saved BYOK key fails (A1-3)', async () => {
+    const secret = '0123456789abcdef0123456789abcdef';
+    const teacherId = '11111111-1111-4111-8111-111111111111';
+    const enc = await encryptPersonalKey('sk-ant-personal-bad-key', secret, {
+      teacherId,
+      provider: 'anthropic',
+      keyVersion: 1,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/teacher_api_keys')) {
+        return new Response(
+          JSON.stringify([
+            {
+              provider: 'anthropic',
+              encrypted_key: enc.encryptedKey,
+              key_iv: enc.keyIv,
+              key_mask: enc.keyMask,
+              key_version: 1,
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(JSON.stringify({ error: { message: 'server error' } }), { status: 500 });
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    const fakeEnv = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      KEY_ENCRYPTION_SECRET: secret,
+    } as WorkerEnv;
+
+    await expect(
+      runWaterfallJson({
+        env: fakeEnv,
+        teacherId,
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(PersonalKeyFailedError);
+  });
+});
+
+describe('Vertex AI SA security guard & safe JSON parsing (A1-4)', () => {
+  it('blocks legacy aimataihmys SA / project and never leaks raw JSON fragments on malformed secret', () => {
     const badSa = JSON.stringify({
       client_email: 'oneq-vertex@aimataihmys-oneq-260826.iam.gserviceaccount.com',
       private_key: '-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----',
       project_id: 'aimataihmys-oneq-260826',
     });
     expect(() => parseVertexEnvConfig({ GOOGLE_VERTEX_SA_KEY: badSa })).toThrow(/구 계정/);
+    expect(() => parseServiceAccountJson('{PRIVATE_KEY_SECRET_FRAGMENT')).toThrow('GOOGLE_VERTEX_SA_KEY JSON 파싱 실패');
   });
 
   it('accepts valid hmysclaude SA and defaults to gemini-4-neon XHIGH', () => {
@@ -50,73 +401,38 @@ describe('Vertex AI SA security guard', () => {
   });
 });
 
-describe('3-Tier AI Waterfall', () => {
-  it('falls through Tier 1 Claude exhaustion -> Tier 2 Vertex -> Tier 3 PersonalKeyRequiredError', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Your credit balance is too low' } }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      }),
-    );
-    const fakeEnv = {
-      ASSETS: {} as Fetcher,
-      ANTHROPIC_API_KEY: 'sk-ant-test-exhausted',
-      ANTHROPIC_DEFAULT_MODEL: 'claude-sonnet-4-6',
-    } as WorkerEnv;
-
-    await expect(
-      runWaterfallJson({
-        env: fakeEnv,
-        teacherId: null,
-        feature: 'scan',
-        system: 'sys',
-        userPrompt: 'usr',
-      }),
-    ).rejects.toBeInstanceOf(PersonalKeyRequiredError);
-  });
-
-  it('succeeds on Tier 1 Claude when available', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          model: 'claude-sonnet-4-6',
-          content: [{ type: 'text', text: '{"ok":true,"msg":"ready"}' }],
-          usage: { input_tokens: 12, output_tokens: 8 },
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-    const fakeEnv = {
-      ASSETS: {} as Fetcher,
-      ANTHROPIC_API_KEY: 'sk-ant-test-ok',
-    } as WorkerEnv;
-
-    const { data, meta } = await runWaterfallJson<{ ok: boolean }>({
-      env: fakeEnv,
-      teacherId: null,
-      feature: 'scan',
-      system: 'sys',
-      userPrompt: 'usr',
-    });
-    expect(data.ok).toBe(true);
-    expect(meta.tier).toBe(1);
-    expect(meta.provider).toBe('anthropic');
+describe('Cloudflare Security Headers (C2, C3, C6, C8)', () => {
+  it('handles malformed SUPABASE_URL without throwing and adds public receipt privacy headers', () => {
+    const h = buildSecurityHeaders('not-a-valid-url', { isPublicReceipt: true });
+    expect(h['Content-Security-Policy']).toContain("script-src 'self'");
+    expect(h['Content-Security-Policy']).toContain('report-uri /api/csp-report');
+    expect(h['Strict-Transport-Security']).not.toContain('preload');
+    expect(h['X-Robots-Tag']).toContain('noindex');
+    expect(h['Referrer-Policy']).toBe('no-referrer');
+    expect(h['Cache-Control']).toBe('no-store');
   });
 });
 
-describe('배움잇다 Review Queue & Delayed 1-Week Follow-up', () => {
-  it('computes deterministic priorities without AI calls', () => {
+describe('배움잇다 Review Queue & Delayed 1-Week Follow-up (M10, M19, M20)', () => {
+  it('computes deterministic priorities including followup_not_demonstrated & completed followup support checks', () => {
     const c = createBlankCase('m1_int');
+    expect(c.id).toMatch(/^[0-9a-f-]{36}$/i);
     c.express.result = JSON.parse(JSON.stringify(SAMPLE_CASE_DATA.express));
     c.express.result!.questions[0].studentResponse = '4/9를 뒤집어야 해요';
     c.express.result!.questions[0].supportLevel = 'unselected';
     const due = createDelayedFollowup(c.id, 'delayed_7d', '유사 문제 확인', -1);
-    c.followups = [due];
+    expect(due.id).toMatch(/^[0-9a-f-]{36}$/i);
+    const failed = createDelayedFollowup(c.id, 'immediate', '즉시 재확인', 0);
+    failed.completedAt = new Date().toISOString();
+    failed.observationStatus = 'partial';
+    failed.supportLevel = 'hint';
+    c.followups = [due, failed];
 
     const reasons = computeReviewReasons(c);
     const codes = reasons.map((r) => r.code);
     expect(codes).toContain('source_unconfirmed');
     expect(codes).toContain('followup_due');
+    expect(codes).toContain('followup_not_demonstrated');
     expect(codes).toContain('support_unconfirmed');
     expect(codes).toContain('observation_pending');
 
@@ -124,43 +440,118 @@ describe('배움잇다 Review Queue & Delayed 1-Week Follow-up', () => {
     const sorted = sortCasesByReviewQueue([clean, c], 'review');
     expect(sorted[0].id).toBe(c.id);
   });
+
+  it('does NOT let an older independent followup clear a newer assisted response (M10)', () => {
+    const c = createBlankCase('m1_int');
+    c.sourceConfirmed = true;
+    c.express.result = JSON.parse(JSON.stringify(SAMPLE_CASE_DATA.express));
+    c.express.result!.transcriptConfirmed = true;
+    c.express.result!.errorObservations = [];
+    c.express.result!.questions[0].studentResponse = '힌트 보고 풀었어요';
+    c.express.result!.questions[0].supportLevel = 'hint';
+    c.express.result!.questions[0].responseUpdatedAt = '2026-12-10T10:00:00Z';
+
+    const oldFu = createDelayedFollowup(c.id, 'immediate', '이전 확인', 0);
+    oldFu.completedAt = '2026-12-09T10:00:00Z'; // EARLIER than responseUpdatedAt!
+    oldFu.supportLevel = 'independent';
+    oldFu.observationStatus = 'demonstrated';
+    c.followups = [oldFu];
+
+    expect(computeReviewReasons(c).map((r) => r.code)).toContain('independent_check_needed');
+  });
 });
 
-describe('Atimath Figure Engine & Answer Leak Guard', () => {
-  it('gates and renders sample linear function graph into valid SVG', () => {
-    const sampleGraph = SAMPLE_CASE_DATA.reconstructed[1];
-    expect(sampleGraph.figure).toBeTruthy();
-    const gated = gateFigure(sampleGraph.figure);
+describe('Atimath Figure Engine, Prompt Exemplar & Answer Leak Guard (M7, M13, M14, M15, M17)', () => {
+  it('validates the exact PROMPT_FIGURE_EXEMPLAR through parseFigureSpec, gateFigure, and leak guard (M17)', () => {
+    const spec = parseFigureSpec(PROMPT_FIGURE_EXEMPLAR);
+    const gated = gateFigure(spec);
     expect(gated.ok).toBe(true);
     if (gated.ok) {
-      const svg = sceneSvg(gated.scene);
-      expect(svg).toContain('<svg');
-      expect(figureRevealsAnswer(gated.spec, sampleGraph)).toBeNull();
+      expect(sceneSvg(gated.scene)).toContain('<svg');
+      expect(
+        figureRevealsAnswer(gated.spec, {
+          prompt: '일차함수 $y = -\\frac{3}{2}x + 6$과 두 축으로 둘러싸인 삼각형 OAB의 넓이를 구하시오.',
+          choices: [],
+          answer: { canonical: '$12$', acceptable: ['12'] },
+        }),
+      ).toBeNull();
     }
   });
 
-  it('catches answer leak when figure caption/label reveals answer value', () => {
+  it('catches answer leaks with assignment prefixes, units, unicode minus, and ignores cm^2 exponents (M7, M13, M14)', () => {
     const sampleGraph = SAMPLE_CASE_DATA.reconstructed[1];
     const leakyFig = JSON.parse(JSON.stringify(sampleGraph.figure));
-    leakyFig.caption = '넓이는 12이다';
+    leakyFig.caption = '점 A의 x좌표는 4이고 선분 AB 5cm이다';
     const gated = gateFigure(leakyFig);
     expect(gated.ok).toBe(true);
     if (gated.ok) {
-      const leak = figureRevealsAnswer(gated.spec, sampleGraph);
-      expect(leak).toContain('12');
+      expect(figureRevealsAnswer(gated.spec, { prompt: 'x의 값을 구하시오.', choices: [], answer: { canonical: '$x = 4$' } })).toContain('4');
+      expect(figureRevealsAnswer(gated.spec, { prompt: '길이를 구하시오.', choices: [], answer: { canonical: '5 m' } })).toContain('5');
+      // `cm^2` in prompt must NOT mark answer `2` as given
+      leakyFig.caption = '높이는 2이다';
+      const gated2 = gateFigure(leakyFig);
+      if (gated2.ok) {
+        expect(
+          figureRevealsAnswer(gated2.spec, {
+            prompt: '넓이가 $10\\text{ cm}^2$일 때 높이를 구하시오.',
+            choices: [],
+            answer: { canonical: '2' },
+          }),
+        ).toContain('2');
+      }
+    }
+  });
+
+  it('does NOT falsely flag choiceId "4" on multiple-choice questions (M15)', () => {
+    const sampleGraph = SAMPLE_CASE_DATA.reconstructed[1];
+    const fig = JSON.parse(JSON.stringify(sampleGraph.figure));
+    fig.points[1].label = 'A(4, 0)';
+    const gated = gateFigure(fig);
+    expect(gated.ok).toBe(true);
+    if (gated.ok) {
+      expect(
+        figureRevealsAnswer(gated.spec, {
+          prompt: '옳은 것을 고르시오.',
+          choices: [
+            { id: '1', text: '10' },
+            { id: '2', text: '11' },
+            { id: '3', text: '15' },
+            { id: '4', text: '12' },
+          ],
+          answer: { choiceId: '4', canonical: '4' },
+        }),
+      ).toBeNull();
     }
   });
 });
 
-describe('Math splitting & arithmetic verification', () => {
-  it('splits inline and display LaTeX cleanly', () => {
+describe('Zero-eval BigInt Math Splitting & Rational Verification (M1, M2, M3, M21)', () => {
+  it('splits inline/display LaTeX cleanly without breaking plain currency (M21)', () => {
     const segs = splitMathSegments('식 $\\frac{1}{2}$와 $$x^2+1$$');
     expect(segs.map((s) => s.kind)).toEqual(['text', 'inline', 'text', 'display']);
+    const cur = splitMathSegments('연필은 $5와 $10입니다.');
+    expect(cur.every((s) => s.kind === 'text')).toBe(true);
   });
 
-  it('flags mismatched arithmetic answer in checkExpr', () => {
-    expect(verifyCalculationExpr('(-4/5)/(8/15)', '-3/2')).toBe('');
+  it('evaluates exact rationals without Function/eval and handles mixed fractions & unicode minus (M1, M2)', () => {
+    expect(evalRational('(-4/5)/(8/15)')).toEqual([-3n, 2n]);
+    expect(evalRational('3--2')).toEqual([5n, 1n]);
+    expect(evalRational('1/0')).toBeNull();
+    expect(parseRationalAnswer('$2\\frac{3}{4}$')?.value).toEqual([11n, 4n]);
+    expect(parseRationalAnswer('3과 1/2')?.value).toEqual([7n, 2n]);
+    expect(parseRationalAnswer('−3')?.value).toEqual([-3n, 1n]);
+    expect(parseRationalAnswer('\\dfrac{3}{2}')?.value).toEqual([3n, 2n]);
+    expect(verifyCalculationExpr('2+3/4', '$2\\frac{3}{4}$')).toBe('');
     expect(verifyCalculationExpr('(-4/5)/(8/15)', '-2/3')).toContain('정답 검산 경고');
+  });
+
+  it('rejects wrong decimals unless prompt asks for rounding, and reports unverifiable expressions (M2, M3)', () => {
+    expect(verifyCalculationDetailed('0.25*0.3', '0.07').status).toBe('mismatch');
+    expect(verifyCalculationDetailed('0.125', '0.12').status).toBe('mismatch');
+    expect(verifyCalculationDetailed('1/3', '0.33').status).toBe('mismatch');
+    expect(verifyCalculationDetailed('1/3', '0.33', '소수 둘째 자리까지 반올림하여 구하시오.').status).toBe('match');
+    expect(verifyCalculationDetailed('2(3+4)', '99').status).toBe('unverifiable');
+    expect(verifyCalculationDetailed('2(3+4)', '99').warning).toContain('검산식 자동 계산 불가');
   });
 });
 

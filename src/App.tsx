@@ -18,6 +18,7 @@ import type {
 } from './types/domain.ts';
 import { loadCurriculumCore } from './lib/curriculum.ts';
 import {
+  clearLocalStudentCache,
   deleteCaseRecord,
   deleteShortTermPhoto,
   fetchAiStatus,
@@ -28,6 +29,7 @@ import {
 } from './lib/api.ts';
 import { computeReviewReasons } from './lib/reviewQueue.ts';
 import { createBlankCase, haeyo, RESULT_STYLES, SAMPLE_CASE_DATA } from './lib/offlineHsteps.ts';
+import { assertStudentSafeSnapshot } from './lib/figure/variantFigureGuard.ts';
 import { getSupabase } from './lib/supabase.ts';
 import { HomeView } from './components/HomeView.tsx';
 import { WorkspaceFlow } from './components/hsteps/WorkspaceFlow.tsx';
@@ -43,15 +45,13 @@ type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'settings';
 
 const DEFAULT_AI_STATUS: AiProviderStatus = {
   mode: 'local-offline',
-  tier1Claude: { configured: false, available: false, model: 'claude-sonnet-4-6', dailyUsed: 0, dailyLimit: 200 },
+  tier1Claude: { configured: false, available: false, model: 'claude-sonnet-4-6' },
   tier2Vertex: {
     configured: false,
     available: false,
     model: 'gemini-4-neon',
     thinkingLevel: 'XHIGH',
     fallbackModel: 'gemini-4-hydrogen',
-    dailyUsed: 0,
-    dailyLimit: 400,
   },
   tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null },
   teacherDailyUsed: 0,
@@ -66,9 +66,9 @@ function formatNow(): string {
 }
 
 export function App() {
-  // Public student receipt route `/r/:token`
+  // Public student receipt route `/r/:token` (strict 32-hex)
   const publicToken = useMemo(() => {
-    const m = /^\/r\/([a-f0-9]{16,64})$/i.exec(window.location.pathname);
+    const m = /^\/r\/([a-f0-9]{32})$/i.exec(window.location.pathname);
     return m ? m[1] : null;
   }, []);
 
@@ -128,7 +128,15 @@ function TeacherWorkspaceApp() {
       sb.auth.getSession().then(({ data }) => {
         setUserEmail(data.session?.user?.email || null);
       });
-      const { data: sub } = sb.auth.onAuthStateChange((_event, session) => {
+      const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_OUT') {
+          clearLocalStudentCache();
+          setCases([]);
+          setActiveCase(createBlankCase());
+          setScanPhoto(null);
+          setExpressPhoto(null);
+          setExpressPhotoExpiresAt(null);
+        }
         setUserEmail(session?.user?.email || null);
         loadCases().then((list) => setCases(list));
         refreshStatus();
@@ -138,18 +146,22 @@ function TeacherWorkspaceApp() {
   }, [refreshStatus, showToast]);
 
   const persistCase = useCallback((next: StudentCase) => {
-    saveCaseRecord(next).then((saved) => {
-      setCases((prev) => {
-        const idx = prev.findIndex((x) => x.id === saved.id);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = saved;
-          return copy;
-        }
-        return [saved, ...prev];
+    saveCaseRecord(next)
+      .then((saved) => {
+        setCases((prev) => {
+          const idx = prev.findIndex((x) => x.id === saved.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = saved;
+            return copy;
+          }
+          return [saved, ...prev];
+        });
+      })
+      .catch((err) => {
+        showToast(err instanceof Error ? err.message : '사례 저장 중 오류가 발생했습니다.');
       });
-    });
-  }, []);
+  }, [showToast]);
 
   const updateActiveCase = useCallback(
     (updater: (prev: StudentCase) => StudentCase) => {
@@ -218,7 +230,6 @@ function TeacherWorkspaceApp() {
           slot,
           base64: res.base64,
           mimeType: res.mimeType,
-          retentionDays: photoRetentionDays,
         });
         if (uploaded) {
           if (slot === 'express') setExpressPhotoExpiresAt(uploaded.expiresAt);
@@ -326,7 +337,7 @@ function TeacherWorkspaceApp() {
         showToast('영수증에 넣을 질문을 하나 이상 체크해 주세요.');
         return;
       }
-      setReceiptSnapshot({
+      const snap: ReceiptSnapshot = {
         serialNo: nextReceiptSerial('S'),
         stage: 'scan',
         issuedAt: formatNow(),
@@ -347,7 +358,13 @@ function TeacherWorkspaceApp() {
         questions: items,
         totalCount: items.length,
         totalLabel: '질문',
-      });
+      };
+      const scanAnswers = r.questions.map((q) => q.answer).filter(Boolean);
+      const scanLeak = assertStudentSafeSnapshot(snap, scanAnswers, activeCase.scan.problem);
+      if (scanLeak && !window.confirm(`정답 노출 주의: ${scanLeak}\n그래도 학생용 영수증을 열까요?`)) {
+        return;
+      }
+      setReceiptSnapshot(snap);
       return;
     }
 
@@ -378,7 +395,7 @@ function TeacherWorkspaceApp() {
       }
       const st = RESULT_STYLES[r.result] || RESULT_STYLES['오답'];
       const ru = r.rootUnitId ? unitMap.get(r.rootUnitId) : null;
-      setReceiptSnapshot({
+      const snap: ReceiptSnapshot = {
         serialNo: nextReceiptSerial('E'),
         stage: 'express',
         issuedAt: formatNow(),
@@ -400,7 +417,13 @@ function TeacherWorkspaceApp() {
         questions: items,
         totalCount: items.length,
         totalLabel: '질문',
-      });
+      };
+      const exAnswers = [r.correctAnswer, ...r.questions.map((q) => q.answer)].filter(Boolean);
+      const exLeak = assertStudentSafeSnapshot(snap, exAnswers, activeCase.express.problem);
+      if (exLeak && !window.confirm(`정답 노출 주의: ${exLeak}\n그래도 학생용 영수증을 열까요?`)) {
+        return;
+      }
+      setReceiptSnapshot(snap);
       return;
     }
 
@@ -410,7 +433,7 @@ function TeacherWorkspaceApp() {
         showToast('영수증에 넣을 해결 전략을 하나 이상 추가해 주세요.');
         return;
       }
-      setReceiptSnapshot({
+      const snap: ReceiptSnapshot = {
         serialNo: nextReceiptSerial('P'),
         stage: 'feedback',
         issuedAt: formatNow(),
@@ -423,7 +446,13 @@ function TeacherWorkspaceApp() {
         teacherMessage: activeCase.feedback.teacherMessage || undefined,
         totalCount: r.strategies.length,
         totalLabel: '전략',
-      });
+      };
+      const fbAnswers = activeCase.express.result?.correctAnswer ? [activeCase.express.result.correctAnswer] : [];
+      const fbLeak = assertStudentSafeSnapshot(snap, fbAnswers, activeCase.express.problem);
+      if (fbLeak && !window.confirm(`정답 노출 주의: ${fbLeak}\n그래도 학생용 영수증을 열까요?`)) {
+        return;
+      }
+      setReceiptSnapshot(snap);
     }
   };
 
@@ -432,7 +461,7 @@ function TeacherWorkspaceApp() {
     const u = activeCase.unitId ? core.units.find((x) => x.id === activeCase.unitId) : null;
     const diffLabel =
       item.difficulty === 'same' ? '동형 문제' : item.difficulty === 'similar' ? '유사 변형 문제' : '심화 응용 문제';
-    setReceiptSnapshot({
+    const snap: ReceiptSnapshot = {
       serialNo: nextReceiptSerial('R'),
       stage: 'reflect',
       issuedAt: formatNow(),
@@ -454,7 +483,13 @@ function TeacherWorkspaceApp() {
       teacherMessage: '혼자 끝까지 풀 수 있다면, 이 개념을 정말 이해한 거예요!',
       totalCount: 1,
       totalLabel: '문항',
-    });
+    };
+    const variantAnswers = [item.answer.canonical, ...(item.answer.acceptable || [])].filter(Boolean);
+    const varLeak = assertStudentSafeSnapshot(snap, variantAnswers, item.prompt);
+    if (varLeak && !window.confirm(`정답 노출 주의: ${varLeak}\n그래도 학생용 영수증을 열까요?`)) {
+      return;
+    }
+    setReceiptSnapshot(snap);
   };
 
   const activeTierLabel =

@@ -6,29 +6,74 @@ export interface AuthUser {
   accessToken: string;
 }
 
+export class AuthServiceUnavailableError extends Error {
+  override readonly name = 'AuthServiceUnavailableError';
+  constructor(message = '인증 서버와 연결할 수 없습니다.') {
+    super(message);
+  }
+}
+
 export function hasSupabaseConfig(env: WorkerEnv): boolean {
   return Boolean(env.SUPABASE_URL && env.SUPABASE_ANON_KEY && env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
+function isAllowedTeacherEmail(email: string, allowlistRaw?: string): boolean {
+  if (!allowlistRaw?.trim() || !email) return false;
+  const target = email.trim().toLowerCase();
+  return allowlistRaw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .includes(target);
+}
+
+/**
+ * Verifies Supabase JWT and enforces teacher role authorization:
+ * - Must have confirmed email (`email_confirmed_at`)
+ * - Must have `app_metadata.role === 'teacher'` (service-role managed) OR match `ALLOWED_TEACHER_EMAILS`
+ */
 export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promise<AuthUser | null> {
   const auth = request.headers.get('Authorization') || '';
   const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
   if (!match) return null;
   if (!env.SUPABASE_URL || !env.SUPABASE_ANON_KEY) return null;
   const token = match[1].trim();
-  if (!token) return null;
+  if (!token || token.length > 8192) return null;
 
-  const res = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/auth/v1/user`, {
-    method: 'GET',
-    headers: {
-      apikey: env.SUPABASE_ANON_KEY,
-      Authorization: `Bearer ${token}`,
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${env.SUPABASE_URL.replace(/\/$/, '')}/auth/v1/user`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(8_000),
+      headers: {
+        apikey: env.SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+  } catch (err) {
+    console.error('supabase_auth_fetch_failed', err);
+    throw new AuthServiceUnavailableError();
+  }
+
+  if (res.status >= 500) {
+    throw new AuthServiceUnavailableError();
+  }
   if (!res.ok) return null;
-  const data = (await res.json().catch(() => null)) as { id?: string; email?: string } | null;
-  if (!data?.id) return null;
-  return { id: data.id, email: data.email || '', accessToken: token };
+
+  const data = (await res.json().catch(() => null)) as {
+    id?: string;
+    email?: string;
+    email_confirmed_at?: string | null;
+    app_metadata?: { role?: string };
+  } | null;
+
+  if (!data?.id || !data.email_confirmed_at) return null;
+  const email = (data.email || '').trim().toLowerCase();
+  const isTeacherRole = data.app_metadata?.role === 'teacher';
+  const isAllowlisted = isAllowedTeacherEmail(email, env.ALLOWED_TEACHER_EMAILS);
+  if (!isTeacherRole && !isAllowlisted) return null;
+
+  return { id: data.id, email, accessToken: token };
 }
 
 export async function sbAdminFetch(
@@ -46,16 +91,75 @@ export async function sbAdminFetch(
   if (!headers.has('Content-Type') && init.body && !(init.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(url, { ...init, headers });
+  return fetch(url, {
+    ...init,
+    signal: init.signal ?? AbortSignal.timeout(15_000),
+    headers,
+  });
 }
 
 // ============================================================================
-// AES-256-GCM encryption for Tier 3 teacher personal API keys (WebCrypto)
+// Per-isolate sliding-window rate limiter (defense-in-depth alongside CF WAF)
 // ============================================================================
-async function deriveAesKey(secret: string): Promise<CryptoKey> {
-  const bytes = new TextEncoder().encode(secret);
-  const hash = await crypto.subtle.digest('SHA-256', bytes);
-  return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+const rateBuckets = new Map<string, number[]>();
+
+export function checkRateLimit(key: string, maxHits: number, windowMs: number): boolean {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const prev = rateBuckets.get(key) || [];
+  const active = prev.filter((t) => t > cutoff);
+  if (active.length >= maxHits) {
+    rateBuckets.set(key, active);
+    return false;
+  }
+  active.push(now);
+  rateBuckets.set(key, active);
+  // Bounded map eviction to avoid unbounded growth in long-lived isolates
+  if (rateBuckets.size > 4000) {
+    for (const [k, list] of rateBuckets.entries()) {
+      if (!list.length || list[list.length - 1] <= cutoff) rateBuckets.delete(k);
+    }
+  }
+  return true;
+}
+
+export function clientIpFromRequest(request: Request): string {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
+}
+
+// ============================================================================
+// HKDF + AES-256-GCM + AAD encryption for Tier 3 teacher personal API keys
+// ============================================================================
+const HKDF_SALT = new TextEncoder().encode('baeum-receipt-byok-salt-v1');
+
+async function deriveAesKeyHkdf(secret: string, keyVersion = 1): Promise<CryptoKey> {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HKDF' },
+    false,
+    ['deriveKey'],
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: HKDF_SALT,
+      info: new TextEncoder().encode(`baeum-receipt:teacher-api-key:v${keyVersion}`),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+function buildKeyAad(teacherId: string, provider: string, keyVersion: number): Uint8Array {
+  return new TextEncoder().encode(`${teacherId}:${provider}:v${keyVersion}`);
 }
 
 function toBase64(buf: ArrayBuffer | Uint8Array): string {
@@ -72,17 +176,30 @@ function fromBase64(b64: string): Uint8Array {
   return out;
 }
 
+export interface KeyEncryptionContext {
+  teacherId: string;
+  provider: 'anthropic' | 'gemini';
+  keyVersion?: number;
+}
+
 export async function encryptPersonalKey(
   plaintext: string,
   secret: string,
-): Promise<{ encryptedKey: string; keyIv: string; keyMask: string }> {
+  ctx: KeyEncryptionContext,
+): Promise<{ encryptedKey: string; keyIv: string; keyMask: string; keyVersion: number }> {
   if (!secret || secret.length < 16) {
     throw new Error('KEY_ENCRYPTION_SECRET is not configured.');
   }
-  const key = await deriveAesKey(secret);
+  const keyVersion = ctx.keyVersion ?? 1;
+  const key = await deriveAesKeyHkdf(secret, keyVersion);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encoded = new TextEncoder().encode(plaintext);
-  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+  const aad = buildKeyAad(ctx.teacherId, ctx.provider, keyVersion);
+  const cipher = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad.buffer as ArrayBuffer },
+    key,
+    encoded,
+  );
   const mask =
     plaintext.length > 11
       ? `${plaintext.slice(0, 7)}••••${plaintext.slice(-4)}`
@@ -91,6 +208,7 @@ export async function encryptPersonalKey(
     encryptedKey: toBase64(cipher),
     keyIv: toBase64(iv),
     keyMask: mask,
+    keyVersion,
   };
 }
 
@@ -98,15 +216,18 @@ export async function decryptPersonalKey(
   encryptedKey: string,
   keyIv: string,
   secret: string,
+  ctx: KeyEncryptionContext,
 ): Promise<string> {
   if (!secret || secret.length < 16) {
     throw new Error('KEY_ENCRYPTION_SECRET is not configured.');
   }
-  const key = await deriveAesKey(secret);
+  const keyVersion = ctx.keyVersion ?? 1;
+  const key = await deriveAesKeyHkdf(secret, keyVersion);
   const iv = fromBase64(keyIv);
   const data = fromBase64(encryptedKey);
+  const aad = buildKeyAad(ctx.teacherId, ctx.provider, keyVersion);
   const plain = await crypto.subtle.decrypt(
-    { name: 'AES-GCM', iv: iv.buffer as ArrayBuffer },
+    { name: 'AES-GCM', iv: iv.buffer as ArrayBuffer, additionalData: aad.buffer as ArrayBuffer },
     key,
     data.buffer as ArrayBuffer,
   );

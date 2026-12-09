@@ -1,8 +1,180 @@
 import type { WorkerEnv } from '../env.ts';
-import { hasSupabaseConfig, sbAdminFetch, verifyTeacherAuth } from '../auth.ts';
+import {
+  AuthServiceUnavailableError,
+  checkRateLimit,
+  clientIpFromRequest,
+  hasSupabaseConfig,
+  sbAdminFetch,
+  verifyTeacherAuth,
+} from '../auth.ts';
 import { jsonResponse } from '../securityHeaders.ts';
+import { gateFigure } from '../../src/lib/figure/gate.ts';
+import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
 
-const TOKEN_RE = /^[a-f0-9]{16,64}$/i;
+const TOKEN_RE = /^[a-f0-9]{32}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
+const VALID_STAGES: ReadonlySet<string> = new Set(['scan', 'express', 'feedback', 'reflect']);
+const MAX_RECEIPT_BODY_BYTES = 64_000;
+
+function safeStr(v: unknown, max: number): string {
+  return typeof v === 'string' ? v.slice(0, max) : '';
+}
+
+function safeColor(v: unknown, fallback: string): string {
+  return typeof v === 'string' && COLOR_RE.test(v.trim()) ? v.trim() : fallback;
+}
+
+/**
+ * Explicit allowlist sanitizer for student-facing receipt snapshots.
+ * Strips all teacher-only fields (answers, diagnoses, internal observations, rubrics, lookFor, ifStuck).
+ */
+export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string): ReceiptSnapshot | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const stage = typeof r.stage === 'string' && VALID_STAGES.has(r.stage) ? (r.stage as HStepsStage) : null;
+  if (!stage) return null;
+
+  const out: ReceiptSnapshot = {
+    serialNo: overrideSerialNo || safeStr(r.serialNo, 40) || 'R-000000-001',
+    stage,
+    issuedAt: safeStr(r.issuedAt, 40),
+    studentLabel: safeStr(r.studentLabel, 40),
+    unitLabel: safeStr(r.unitLabel, 80),
+    title: safeStr(r.title, 80) || '질문 영수증',
+    badgeText: safeStr(r.badgeText, 40),
+    badgeColor: safeColor(r.badgeColor, '#2674e0'),
+    totalCount: Math.max(0, Math.min(50, Math.round(Number(r.totalCount) || 0))),
+    totalLabel: safeStr(r.totalLabel, 24) || '항목',
+  };
+
+  if (typeof r.problemText === 'string' && r.problemText.trim()) {
+    out.problemText = r.problemText.slice(0, 3_000);
+  }
+
+  if (Array.isArray(r.prereqs)) {
+    const prereqs = r.prereqs
+      .slice(0, 6)
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+      .map((p) => ({
+        grade: safeStr(p.grade, 24),
+        concept: safeStr(p.concept, 120),
+        detail: safeStr(p.detail, 300),
+      }))
+      .filter((p) => p.concept);
+    if (prereqs.length) out.prereqs = prereqs;
+  }
+
+  if (r.resultBadge && typeof r.resultBadge === 'object') {
+    const rb = r.resultBadge as Record<string, unknown>;
+    const label = safeStr(rb.label, 40);
+    if (label) {
+      out.resultBadge = {
+        label,
+        color: safeColor(rb.color, '#191f28'),
+        bg: safeColor(rb.bg, '#f2f4f6'),
+      };
+    }
+  }
+
+  if (r.lookHere && typeof r.lookHere === 'object') {
+    const lh = r.lookHere as Record<string, unknown>;
+    const text = safeStr(lh.text, 600);
+    if (text) {
+      out.lookHere = {
+        heading: safeStr(lh.heading, 60),
+        text,
+        color: safeColor(lh.color, '#191f28'),
+        bg: safeColor(lh.bg, '#f8fafc'),
+      };
+    }
+  }
+
+  if (typeof r.reviewUnitLabel === 'string' && r.reviewUnitLabel.trim()) {
+    out.reviewUnitLabel = r.reviewUnitLabel.slice(0, 80);
+  }
+
+  if (Array.isArray(r.questions)) {
+    const qs = r.questions
+      .slice(0, 20)
+      .filter((q): q is Record<string, unknown> => Boolean(q && typeof q === 'object'))
+      .map((q, idx) => {
+        const rawId = safeStr(q.id, 40);
+        const safeId = /^[a-zA-Z0-9_-]{1,40}$/.test(rawId) ? rawId : `q_${idx + 1}`;
+        return {
+          id: safeId,
+          text: safeStr(q.text, 1_000),
+          ...(typeof q.sub === 'string' && q.sub.trim() ? { sub: q.sub.slice(0, 120) } : {}),
+        };
+      })
+      .filter((q) => q.text);
+    if (qs.length) out.questions = qs;
+  }
+
+  if (Array.isArray(r.strategies)) {
+    const strategies = r.strategies
+      .slice(0, 5)
+      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+      .map((s) => ({
+        name: safeStr(s.name, 60),
+        how: safeStr(s.how, 500),
+      }))
+      .filter((s) => s.name);
+    if (strategies.length) out.strategies = strategies;
+  }
+
+  if (typeof r.teacherMessage === 'string' && r.teacherMessage.trim()) {
+    out.teacherMessage = r.teacherMessage.slice(0, 500);
+  }
+
+  if (r.reconstructedItem && typeof r.reconstructedItem === 'object') {
+    const ri = r.reconstructedItem as Record<string, unknown>;
+    const prompt = safeStr(ri.prompt, 3_000);
+    if (prompt) {
+      let safeFigure: ReceiptSnapshot['reconstructedItem'] extends infer T
+        ? T extends { figure?: infer F }
+          ? F
+          : never
+        : never = null;
+      if (ri.figure && typeof ri.figure === 'object') {
+        const gated = gateFigure(ri.figure);
+        if (gated.ok) safeFigure = gated.spec;
+      }
+      const choices = Array.isArray(ri.choices)
+        ? ri.choices
+            .slice(0, 8)
+            .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+            .map((c, idx) => ({
+              id: safeStr(c.id, 12) || String(idx + 1),
+              text: safeStr(c.text, 300),
+            }))
+            .filter((c) => c.text)
+        : undefined;
+
+      out.reconstructedItem = {
+        title: safeStr(ri.title, 120),
+        difficultyLabel: safeStr(ri.difficultyLabel, 40),
+        ...(typeof ri.originalProblem === 'string' && ri.originalProblem.trim()
+          ? { originalProblem: ri.originalProblem.slice(0, 2_000) }
+          : {}),
+        prompt,
+        ...(choices && choices.length ? { choices } : {}),
+        ...(typeof ri.hint === 'string' && ri.hint.trim() ? { hint: ri.hint.slice(0, 500) } : {}),
+        figure: safeFigure,
+        ...(typeof ri.figureText === 'string' && ri.figureText.trim()
+          ? { figureText: ri.figureText.slice(0, 1_000) }
+          : {}),
+      };
+    }
+  }
+
+  return out;
+}
+
+const PUBLIC_RECEIPT_HEADERS = {
+  'X-Robots-Tag': 'noindex, nofollow, noarchive',
+  'Referrer-Policy': 'no-referrer',
+};
 
 export async function handlePublicReceiptRoute(
   request: Request,
@@ -10,19 +182,25 @@ export async function handlePublicReceiptRoute(
   token: string,
 ): Promise<Response> {
   if (!TOKEN_RE.test(token)) {
-    return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400);
+    return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400, PUBLIC_RECEIPT_HEADERS);
   }
   if (!hasSupabaseConfig(env)) {
-    return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503);
+    return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503, PUBLIC_RECEIPT_HEADERS);
   }
 
-  // GET /api/public/receipts/:token — Student read-only snapshot
+  const ip = clientIpFromRequest(request);
+  const nowIso = encodeURIComponent(new Date().toISOString());
+
+  // GET /api/public/receipts/:token — Student read-only snapshot (non-expired & share_enabled only)
   if (request.method === 'GET') {
+    if (!checkRateLimit(`pr:get:${ip}`, 60, 60_000)) {
+      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
+    }
     const res = await sbAdminFetch(
       env,
-      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&select=id,serial_no,stage,snapshot,student_checks,expires_at,created_at`,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,serial_no,stage,snapshot,student_checks,expires_at,created_at`,
     );
-    if (!res.ok) return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500);
+    if (!res.ok) return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
     const rows = (await res.json().catch(() => [])) as Array<{
       id: string;
       serial_no: string;
@@ -33,83 +211,206 @@ export async function handlePublicReceiptRoute(
       created_at: string;
     }>;
     const row = rows[0];
-    if (!row || new Date(row.expires_at).getTime() < Date.now()) {
-      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404);
+    if (!row) {
+      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
-    return jsonResponse({
-      serialNo: row.serial_no,
-      stage: row.stage,
-      snapshot: row.snapshot,
-      studentChecks: row.student_checks || {},
-      expiresAt: row.expires_at,
-      createdAt: row.created_at,
-    });
+    // Defense-in-depth (M9): allowlist-filter snapshot on READ as well as WRITE
+    const safeReadSnapshot = pickStudentSafeSnapshot(row.snapshot, row.serial_no);
+    if (!safeReadSnapshot) {
+      return jsonResponse({ error: '영수증 데이터가 손상되었습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
+    }
+    return jsonResponse(
+      {
+        serialNo: row.serial_no,
+        stage: row.stage,
+        snapshot: safeReadSnapshot,
+        studentChecks: row.student_checks || {},
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+      },
+      200,
+      PUBLIC_RECEIPT_HEADERS,
+    );
   }
 
-  // PATCH /api/public/receipts/:token — Student self-check toggle on tablet
+  // PATCH /api/public/receipts/:token — Student self-check toggle on tablet (validated against checklist IDs + expiry)
   if (request.method === 'PATCH') {
-    const body = (await request.json().catch(() => null)) as { checks?: Record<string, boolean> } | null;
-    if (!body?.checks || typeof body.checks !== 'object') {
-      return jsonResponse({ error: '체크 형식이 올바르지 않습니다.' }, 400);
+    if (!checkRateLimit(`pr:patch:${ip}:${token}`, 30, 60_000)) {
+      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
     }
-    const cleanChecks: Record<string, boolean> = {};
-    for (const [k, v] of Object.entries(body.checks).slice(0, 30)) {
-      if (/^[a-zA-Z0-9_-]{1,40}$/.test(k) && typeof v === 'boolean') {
-        cleanChecks[k] = v;
+    const rawBody = await request.text();
+    if (rawBody.length > 4_096) {
+      return jsonResponse({ error: '요청 본문이 너무 큽니다.' }, 413, PUBLIC_RECEIPT_HEADERS);
+    }
+    let body: { checks?: Record<string, unknown> } | null = null;
+    try {
+      body = JSON.parse(rawBody) as { checks?: Record<string, unknown> };
+    } catch {
+      body = null;
+    }
+    if (!body?.checks || typeof body.checks !== 'object' || Array.isArray(body.checks)) {
+      return jsonResponse({ error: '체크 형식이 올바르지 않습니다.' }, 400, PUBLIC_RECEIPT_HEADERS);
+    }
+
+    // Load active receipt first to validate allowed checklist question IDs & merge safely
+    const existingRes = await sbAdminFetch(
+      env,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,snapshot,student_checks`,
+    );
+    if (!existingRes.ok) {
+      return jsonResponse({ error: '영수증 확인에 실패했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
+    }
+    const existingRows = (await existingRes.json().catch(() => [])) as Array<{
+      id: string;
+      snapshot?: { questions?: Array<{ id?: string }> };
+      student_checks?: Record<string, boolean>;
+    }>;
+    const existing = existingRows[0];
+    if (!existing) {
+      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
+    }
+
+    const allowedIds = new Set<string>(
+      Array.isArray(existing.snapshot?.questions)
+        ? existing.snapshot!.questions
+            .map((q) => (typeof q?.id === 'string' ? q.id : ''))
+            .filter((id) => /^[a-zA-Z0-9_-]{1,40}$/.test(id))
+        : [],
+    );
+
+    const mergedChecks: Record<string, boolean> = {};
+    for (const id of allowedIds) {
+      if (typeof existing.student_checks?.[id] === 'boolean') {
+        mergedChecks[id] = existing.student_checks[id];
       }
     }
-    const res = await sbAdminFetch(
+    let changedCount = 0;
+    for (const [k, v] of Object.entries(body.checks).slice(0, 30)) {
+      if (allowedIds.has(k) && typeof v === 'boolean') {
+        mergedChecks[k] = v;
+        changedCount += 1;
+      }
+    }
+    if (changedCount === 0 && Object.keys(body.checks).length > 0) {
+      return jsonResponse({ error: '영수증에 없는 질문 항목입니다.' }, 400, PUBLIC_RECEIPT_HEADERS);
+    }
+
+    const patchRes = await sbAdminFetch(
       env,
-      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true`,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id`,
       {
         method: 'PATCH',
-        headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ student_checks: cleanChecks }),
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ student_checks: mergedChecks }),
       },
     );
-    if (!res.ok) return jsonResponse({ error: '자가 체크 저장에 실패했습니다.' }, 500);
-    return jsonResponse({ ok: true, studentChecks: cleanChecks });
+    const updated = (await patchRes.json().catch(() => [])) as unknown[];
+    if (!patchRes.ok || !updated.length) {
+      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
+    }
+    return jsonResponse({ ok: true, studentChecks: mergedChecks }, 200, PUBLIC_RECEIPT_HEADERS);
   }
 
-  return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405);
+  return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, PUBLIC_RECEIPT_HEADERS);
 }
+
+const STAGE_PREFIX: Record<HStepsStage, string> = {
+  scan: 'S',
+  express: 'E',
+  feedback: 'P',
+  reflect: 'R',
+};
 
 export async function handleTeacherReceiptsRoute(
   request: Request,
   env: WorkerEnv,
   subpath: string,
 ): Promise<Response> {
-  const user = await verifyTeacherAuth(request, env);
+  let user;
+  try {
+    user = await verifyTeacherAuth(request, env);
+  } catch (err) {
+    if (err instanceof AuthServiceUnavailableError) {
+      return jsonResponse({ error: err.message }, 503);
+    }
+    return jsonResponse({ error: '인증 처리 중 오류가 발생했습니다.' }, 500);
+  }
   if (!user) return jsonResponse({ error: '로그인이 필요합니다.' }, 401);
   if (!hasSupabaseConfig(env)) return jsonResponse({ error: 'Supabase 미연결 상태입니다.' }, 503);
 
-  // POST /api/receipts — Create receipt snapshot + share token
+  // POST /api/receipts — Create receipt snapshot + share token (allowlist-sanitized, server serial)
   if (subpath === '' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as {
-      caseId?: string | null;
-      serialNo?: string;
-      stage?: string;
-      studentLabel?: string;
-      unitLabel?: string;
-      snapshot?: Record<string, unknown>;
-      expireDays?: number;
-    } | null;
-    if (!body?.snapshot || !body?.stage || !body?.serialNo) {
-      return jsonResponse({ error: '영수증 데이터가 누락되었습니다.' }, 400);
+    const rawBody = await request.text();
+    if (rawBody.length > MAX_RECEIPT_BODY_BYTES) {
+      return jsonResponse({ error: '영수증 데이터가 너무 큽니다(최대 64KB).' }, 413);
     }
-    const expireDays = Math.max(1, Math.min(90, Number(body.expireDays) || 30));
+    let body: {
+      caseId?: unknown;
+      stage?: unknown;
+      studentLabel?: unknown;
+      unitLabel?: unknown;
+      snapshot?: unknown;
+      expireDays?: unknown;
+    } | null = null;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      body = null;
+    }
+    if (!body?.snapshot || typeof body.stage !== 'string' || !VALID_STAGES.has(body.stage)) {
+      return jsonResponse({ error: '영수증 데이터 또는 단계가 올바르지 않습니다.' }, 400);
+    }
+    const stage = body.stage as HStepsStage;
+
+    // Verify caseId ownership if supplied
+    let verifiedCaseId: string | null = null;
+    if (typeof body.caseId === 'string' && body.caseId.trim()) {
+      if (!UUID_RE.test(body.caseId.trim())) {
+        return jsonResponse({ error: '올바르지 않은 사례 ID 형식입니다.' }, 400);
+      }
+      const checkCase = await sbAdminFetch(
+        env,
+        `/rest/v1/cases?id=eq.${encodeURIComponent(body.caseId.trim())}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id`,
+      );
+      if (checkCase.ok) {
+        const hit = (await checkCase.json().catch(() => [])) as Array<{ id: string }>;
+        if (hit[0]?.id) verifiedCaseId = hit[0].id;
+      }
+    }
+
+    // Issue atomic server-side receipt serial
+    let serialNo = `${STAGE_PREFIX[stage]}-${Date.now().toString().slice(-6)}`;
+    const serialRes = await sbAdminFetch(env, '/rest/v1/rpc/next_teacher_receipt_serial', {
+      method: 'POST',
+      body: JSON.stringify({
+        p_teacher: user.id,
+        p_email: user.email,
+        p_prefix: STAGE_PREFIX[stage],
+      }),
+    });
+    if (serialRes.ok) {
+      const issued = (await serialRes.json().catch(() => null)) as string | null;
+      if (typeof issued === 'string' && issued.trim()) serialNo = issued.trim();
+    }
+
+    const safeSnapshot = pickStudentSafeSnapshot(body.snapshot, serialNo);
+    if (!safeSnapshot || safeSnapshot.stage !== stage) {
+      return jsonResponse({ error: '영수증 스냅샷 형식이 올바르지 않습니다.' }, 400);
+    }
+
+    const expireDays = Math.max(1, Math.min(30, Math.round(Number(body.expireDays) || 30)));
     const expiresAt = new Date(Date.now() + expireDays * 86400_000).toISOString();
     const res = await sbAdminFetch(env, '/rest/v1/receipts', {
       method: 'POST',
       headers: { Prefer: 'return=representation' },
       body: JSON.stringify({
-        case_id: body.caseId || null,
+        case_id: verifiedCaseId,
         teacher_id: user.id,
-        serial_no: String(body.serialNo).slice(0, 40),
-        stage: body.stage,
-        student_label: String(body.studentLabel || '').slice(0, 40),
-        unit_label: String(body.unitLabel || '').slice(0, 80),
-        snapshot: body.snapshot,
+        serial_no: serialNo,
+        stage,
+        student_label: safeSnapshot.studentLabel,
+        unit_label: safeSnapshot.unitLabel,
+        snapshot: safeSnapshot,
         share_enabled: true,
         expires_at: expiresAt,
       }),
@@ -131,9 +432,34 @@ export async function handleTeacherReceiptsRoute(
       shareUrl: `${origin}/r/${r.share_token}`,
       serialNo: r.serial_no,
       stage: r.stage,
+      snapshot: safeSnapshot,
       expiresAt: r.expires_at,
       createdAt: r.created_at,
     });
+  }
+
+  // PATCH /api/receipts/:id — Teacher revokes or re-enables public link sharing
+  if (subpath.startsWith('/') && request.method === 'PATCH') {
+    const id = subpath.slice(1);
+    if (!UUID_RE.test(id)) return jsonResponse({ error: '잘못된 영수증 ID입니다.' }, 400);
+    const body = (await request.json().catch(() => null)) as { shareEnabled?: unknown } | null;
+    if (typeof body?.shareEnabled !== 'boolean') {
+      return jsonResponse({ error: 'shareEnabled(boolean) 값이 필요합니다.' }, 400);
+    }
+    const res = await sbAdminFetch(
+      env,
+      `/rest/v1/receipts?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,share_enabled`,
+      {
+        method: 'PATCH',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ share_enabled: body.shareEnabled }),
+      },
+    );
+    const rows = (await res.json().catch(() => [])) as Array<{ id: string; share_enabled: boolean }>;
+    if (!res.ok || !rows.length) {
+      return jsonResponse({ error: '영수증을 찾을 수 없습니다.' }, 404);
+    }
+    return jsonResponse({ ok: true, id: rows[0].id, shareEnabled: rows[0].share_enabled });
   }
 
   // GET /api/receipts — List teacher's recent receipts

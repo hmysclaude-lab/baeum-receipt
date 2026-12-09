@@ -483,7 +483,12 @@ export function ScanPanel({
                         <input
                           type="text"
                           value={q.studentResponse || ''}
-                          onChange={(e) => updateQuestion(q.id, { studentResponse: e.target.value })}
+                          onChange={(e) =>
+                            updateQuestion(q.id, {
+                              studentResponse: e.target.value,
+                              responseUpdatedAt: new Date().toISOString(),
+                            })
+                          }
                           placeholder="학생의 실제 말이나 짧은 답을 기록해 두세요 (선택)"
                           style={{ flex: 1, minHeight: 38 }}
                         />

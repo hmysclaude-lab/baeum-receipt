@@ -9,6 +9,27 @@ export class ProviderExhaustedError extends Error {
   }
 }
 
+export class BadAiRequestError extends Error {
+  override readonly name = 'BadAiRequestError';
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message);
+  }
+}
+
+export class IncompleteAiResponseError extends Error {
+  override readonly name = 'IncompleteAiResponseError';
+  readonly billed = true;
+  constructor(
+    readonly provider: string,
+    readonly stopReason: string,
+  ) {
+    super(`AI 응답이 완결되지 않았습니다 (${stopReason}).`);
+  }
+}
+
 export interface AiImageInput {
   base64: string;
   mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
@@ -24,6 +45,15 @@ export interface ProviderCallResult {
 const EXHAUSTION_PATTERN =
   /credit balance is too low|insufficient.*credit|quota|rate_limit|billing|overloaded|exceeded.*limit|spend limit/i;
 
+function computeTimeout(timeoutMs: number, deadlineMs?: number): number {
+  if (!deadlineMs) return timeoutMs;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 500) {
+    throw new Error('AI 전체 요청 제한 시간을 초과했습니다.');
+  }
+  return Math.min(timeoutMs, remaining);
+}
+
 export async function callAnthropicMessages(params: {
   apiKey: string;
   model: string;
@@ -32,6 +62,7 @@ export async function callAnthropicMessages(params: {
   image?: AiImageInput | null;
   maxTokens?: number;
   timeoutMs?: number;
+  deadlineMs?: number;
 }): Promise<ProviderCallResult> {
   const content: Array<Record<string, unknown>> = [];
   if (params.image?.base64) {
@@ -46,8 +77,9 @@ export async function callAnthropicMessages(params: {
   }
   content.push({ type: 'text', text: params.userPrompt });
 
+  const effectiveTimeout = computeTimeout(params.timeoutMs ?? 60_000, params.deadlineMs);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 60_000);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
   try {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -68,6 +100,7 @@ export async function callAnthropicMessages(params: {
 
     const payload = (await res.json().catch(() => ({}))) as {
       content?: Array<{ type?: string; text?: string }>;
+      stop_reason?: string;
       usage?: { input_tokens?: number; output_tokens?: number };
       error?: { type?: string; message?: string };
       model?: string;
@@ -82,18 +115,29 @@ export async function callAnthropicMessages(params: {
         res.status === 529 ||
         EXHAUSTION_PATTERN.test(`${errType} ${errMsg}`)
       ) {
-        throw new ProviderExhaustedError('anthropic', `Claude 크레딧/한도 소진 (${errMsg})`, res.status);
+        throw new ProviderExhaustedError('anthropic', `Claude 크레딧/한도 소진 (${res.status})`, res.status);
       }
       if (res.status === 401 || res.status === 403) {
-        throw new ProviderExhaustedError('anthropic', `Claude 키 인증 실패 (${errMsg})`, res.status);
+        throw new ProviderExhaustedError('anthropic', `Claude 인증 실패 (${res.status})`, res.status);
       }
-      throw new Error(`Claude API 오류 (${res.status}): ${errMsg}`);
+      if (res.status === 400 || res.status === 413) {
+        throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);
+      }
+      throw Object.assign(new Error(`Claude API 오류 (${res.status})`), { status: res.status });
+    }
+
+    if (payload.stop_reason === 'max_tokens' || payload.stop_reason === 'refusal') {
+      throw new IncompleteAiResponseError('anthropic', payload.stop_reason);
     }
 
     const text = (payload.content || [])
       .filter((b) => b.type === 'text' && typeof b.text === 'string')
       .map((b) => b.text as string)
       .join('');
+    if (!text.trim()) {
+      throw new IncompleteAiResponseError('anthropic', 'empty');
+    }
+
     return {
       text,
       model: payload.model || params.model,

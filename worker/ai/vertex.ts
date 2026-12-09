@@ -1,4 +1,10 @@
-import { ProviderExhaustedError, type AiImageInput, type ProviderCallResult } from './anthropic.ts';
+import {
+  BadAiRequestError,
+  IncompleteAiResponseError,
+  ProviderExhaustedError,
+  type AiImageInput,
+  type ProviderCallResult,
+} from './anthropic.ts';
 
 /**
  * 구 계정(aimataihmys@gmail.com) Vertex 프로젝트·SA 회귀 차단 목록.
@@ -31,9 +37,19 @@ export function parseServiceAccountJson(raw: string): VertexServiceAccount {
   if (!trimmed) throw new Error('GOOGLE_VERTEX_SA_KEY가 설정되지 않았습니다.');
   let jsonText = trimmed;
   if (!trimmed.startsWith('{')) {
-    jsonText = atob(trimmed);
+    try {
+      jsonText = atob(trimmed);
+    } catch {
+      throw new Error('GOOGLE_VERTEX_SA_KEY Base64 디코딩 실패');
+    }
   }
-  const obj = JSON.parse(jsonText) as Partial<VertexServiceAccount>;
+  let obj: Partial<VertexServiceAccount>;
+  try {
+    obj = JSON.parse(jsonText) as Partial<VertexServiceAccount>;
+  } catch {
+    // Never propagate raw JSON.parse error (may echo fragments of secret key)
+    throw new Error('GOOGLE_VERTEX_SA_KEY JSON 파싱 실패');
+  }
   if (!obj || typeof obj !== 'object' || !obj.client_email || !obj.private_key) {
     throw new Error('Vertex 서비스 계정 JSON에 client_email과 private_key가 필요합니다.');
   }
@@ -93,10 +109,19 @@ function pemToArrayBuffer(pem: string): ArrayBuffer {
   return out.buffer;
 }
 
+function computeTimeout(timeoutMs: number, deadlineMs?: number): number {
+  if (!deadlineMs) return timeoutMs;
+  const remaining = deadlineMs - Date.now();
+  if (remaining <= 500) {
+    throw new Error('AI 전체 요청 제한 시간을 초과했습니다.');
+  }
+  return Math.min(timeoutMs, remaining);
+}
+
 // Per-isolate OAuth token cache
 let cachedToken: { email: string; token: string; expiresAt: number } | null = null;
 
-async function getVertexAccessToken(sa: VertexServiceAccount): Promise<string> {
+async function getVertexAccessToken(sa: VertexServiceAccount, deadlineMs?: number): Promise<string> {
   if (cachedToken && cachedToken.email === sa.client_email && Date.now() < cachedToken.expiresAt - 60_000) {
     return cachedToken.token;
   }
@@ -122,17 +147,19 @@ async function getVertexAccessToken(sa: VertexServiceAccount): Promise<string> {
   const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(signingInput));
   const assertion = `${signingInput}.${base64Url(new Uint8Array(sig))}`;
 
+  const tokenTimeout = computeTimeout(10_000, deadlineMs);
   const res = await fetch(sa.token_uri || 'https://oauth2.googleapis.com/token', {
     method: 'POST',
+    signal: AbortSignal.timeout(tokenTimeout),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion,
     }),
   });
-  const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error_description?: string };
+  const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number };
   if (!res.ok || !data.access_token) {
-    throw new ProviderExhaustedError('vertex', `Vertex 액세스 토큰 발급 실패 (${data.error_description || res.status})`, res.status);
+    throw new ProviderExhaustedError('vertex', `Vertex 액세스 토큰 발급 실패 (${res.status})`, res.status);
   }
   cachedToken = {
     email: sa.client_email,
@@ -148,6 +175,7 @@ function buildVertexEndpoint(project: string, location: string, model: string): 
 }
 
 const VERTEX_EXHAUSTION = /RESOURCE_EXHAUSTED|quota|billing|credit|429|limit exceeded/i;
+const BAD_FINISH_REASONS = new Set(['MAX_TOKENS', 'SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 
 async function callSingleVertexModel(params: {
   config: ParsedVertexConfig;
@@ -159,6 +187,7 @@ async function callSingleVertexModel(params: {
   image?: AiImageInput | null;
   maxOutputTokens?: number;
   timeoutMs?: number;
+  deadlineMs?: number;
 }): Promise<ProviderCallResult> {
   const parts: Array<Record<string, unknown>> = [{ text: params.userPrompt }];
   if (params.image?.base64) {
@@ -182,8 +211,9 @@ async function callSingleVertexModel(params: {
     };
   }
 
+  const effectiveTimeout = computeTimeout(params.timeoutMs ?? 60_000, params.deadlineMs);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 85_000);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeout);
   try {
     const res = await fetch(buildVertexEndpoint(params.config.project, params.config.location, params.model), {
       method: 'POST',
@@ -201,6 +231,7 @@ async function callSingleVertexModel(params: {
 
     const data = (await res.json().catch(() => ({}))) as {
       candidates?: Array<{
+        finishReason?: string;
         content?: { parts?: Array<{ text?: string; thought?: boolean }> };
       }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
@@ -211,21 +242,32 @@ async function callSingleVertexModel(params: {
     if (!res.ok) {
       const msg = data?.error?.message || `HTTP ${res.status}`;
       const st = data?.error?.status || '';
-      // If XHIGH thinkingLevel isn't accepted by the publisher model, retry with HIGH
+      // If XHIGH thinkingLevel isn't accepted by the publisher model, retry once with HIGH
       if (res.status === 400 && params.thinkingLevel === 'XHIGH' && /thinking/i.test(msg)) {
         return callSingleVertexModel({ ...params, thinkingLevel: 'HIGH' });
       }
       if (res.status === 429 || res.status === 403 || VERTEX_EXHAUSTION.test(`${st} ${msg}`)) {
-        throw new ProviderExhaustedError('vertex', `Vertex AI 크레딧/한도 소진 (${msg})`, res.status);
+        throw new ProviderExhaustedError('vertex', `Vertex AI 크레딧/한도 소진 (${res.status})`, res.status);
       }
-      throw new Error(`Vertex AI 오류 (${res.status}): ${msg}`);
+      if (res.status === 400 || res.status === 413) {
+        throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);
+      }
+      throw Object.assign(new Error(`Vertex AI 오류 (${res.status})`), { status: res.status });
     }
 
-    const replyParts = data.candidates?.[0]?.content?.parts || [];
+    const first = data.candidates?.[0];
+    if (first?.finishReason && BAD_FINISH_REASONS.has(first.finishReason)) {
+      throw new IncompleteAiResponseError('vertex', first.finishReason);
+    }
+
+    const replyParts = first?.content?.parts || [];
     const text = replyParts
       .filter((p) => p && p.thought !== true && typeof p.text === 'string')
       .map((p) => p.text as string)
       .join('');
+    if (!text.trim()) {
+      throw new IncompleteAiResponseError('vertex', 'empty');
+    }
 
     return {
       text,
@@ -244,11 +286,12 @@ export async function callVertexGemini(params: {
   userPrompt: string;
   image?: AiImageInput | null;
   maxOutputTokens?: number;
+  deadlineMs?: number;
 }): Promise<ProviderCallResult> {
   if (Date.now() >= params.config.creditCutoffMs) {
-    throw new ProviderExhaustedError('vertex', 'Vertex AI 크레딧 사용 기한이 만료되었습니다.');
+    throw new ProviderExhaustedError('vertex', 'Vertex AI 크레딧 사용 기한이 만료되었습니다.', 402);
   }
-  const token = await getVertexAccessToken(params.config.sa);
+  const token = await getVertexAccessToken(params.config.sa, params.deadlineMs);
   try {
     return await callSingleVertexModel({
       ...params,
@@ -257,22 +300,27 @@ export async function callVertexGemini(params: {
       thinkingLevel: params.config.thinkingLevel,
     });
   } catch (err) {
-    if (err instanceof ProviderExhaustedError) throw err;
-    // Secondary model retry inside Tier 2 (e.g., gemini-4-neon -> gemini-4-hydrogen)
-    if (params.config.fallbackModel && params.config.fallbackModel !== params.config.primaryModel) {
-      return callSingleVertexModel({
-        ...params,
-        token,
-        model: params.config.fallbackModel,
-        thinkingLevel: 'HIGH',
-      });
-    }
-    throw err;
+    if (err instanceof BadAiRequestError || err instanceof IncompleteAiResponseError) throw err;
+    const status = (err as { status?: number }).status;
+    // Try sibling fallback model on per-model 429, timeout (undefined), 404 (model unavailable), or 5xx
+    const retryable =
+      err instanceof ProviderExhaustedError
+        ? status === 429
+        : status === undefined || status === 404 || status >= 500;
+    const fb = params.config.fallbackModel;
+    if (!retryable || !fb || fb === params.config.primaryModel) throw err;
+    return callSingleVertexModel({
+      ...params,
+      token,
+      model: fb,
+      thinkingLevel: 'HIGH',
+    });
   }
 }
 
 /**
  * Tier 3 BYOK Gemini (Google AI Studio personal API key)
+ * Sends API key via `x-goog-api-key` header (never in URL query string).
  */
 export async function callPersonalGeminiApi(params: {
   apiKey: string;
@@ -280,16 +328,23 @@ export async function callPersonalGeminiApi(params: {
   system: string;
   userPrompt: string;
   image?: AiImageInput | null;
+  timeoutMs?: number;
+  deadlineMs?: number;
 }): Promise<ProviderCallResult> {
   const model = params.model || 'gemini-2.5-pro';
   const parts: Array<Record<string, unknown>> = [{ text: params.userPrompt }];
   if (params.image?.base64) {
     parts.push({ inlineData: { mimeType: params.image.mimeType, data: params.image.base64 } });
   }
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+  const effectiveTimeout = computeTimeout(params.timeoutMs ?? 45_000, params.deadlineMs);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const res = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(effectiveTimeout),
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': params.apiKey,
+    },
     body: JSON.stringify({
       systemInstruction: { role: 'system', parts: [{ text: params.system }] },
       contents: [{ role: 'user', parts }],
@@ -297,12 +352,24 @@ export async function callPersonalGeminiApi(params: {
     }),
   });
   const data = (await res.json().catch(() => ({}))) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    error?: { message?: string };
+    candidates?: Array<{
+      finishReason?: string;
+      content?: { parts?: Array<{ text?: string }> };
+    }>;
   };
   if (!res.ok) {
-    throw new Error(`개인 Gemini API 키 오류 (${res.status}): ${data?.error?.message || '요청 실패'}`);
+    if (res.status === 400 || res.status === 413) {
+      throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);
+    }
+    throw Object.assign(new Error(`개인 Gemini API 호출 실패 (${res.status})`), { status: res.status });
   }
-  const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+  const first = data.candidates?.[0];
+  if (first?.finishReason && BAD_FINISH_REASONS.has(first.finishReason)) {
+    throw new IncompleteAiResponseError('byok_gemini', first.finishReason);
+  }
+  const text = (first?.content?.parts || []).map((p) => p.text || '').join('');
+  if (!text.trim()) {
+    throw new IncompleteAiResponseError('byok_gemini', 'empty');
+  }
   return { text, model };
 }

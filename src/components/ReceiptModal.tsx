@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import html2canvas from 'html2canvas';
 import QRCode from 'qrcode';
-import { Copy, Download, ExternalLink, Printer, QrCode, Share2 } from 'lucide-react';
+import { Copy, Download, ExternalLink, Lock, Printer, QrCode, Share2 } from 'lucide-react';
 import type { ReceiptSnapshot, StoredReceipt } from '../types/domain.ts';
-import { issueShareableReceipt } from '../lib/api.ts';
+import { issueShareableReceipt, revokeShareableReceipt } from '../lib/api.ts';
 import { MathText } from './MathText.tsx';
 import { FigureView } from '../lib/figure/FigureView.tsx';
 
@@ -232,6 +232,7 @@ export function ReceiptModal({
   if (!snapshot) return null;
 
   const generateQrLink = async () => {
+    if (stored || sharingBusy) return;
     setSharingBusy(true);
     try {
       const created = await issueShareableReceipt({ caseId, snapshot });
@@ -241,6 +242,22 @@ export function ReceiptModal({
       onToast('학생용 읽기전용 링크와 QR 코드를 발급했어요.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'QR 링크 발급에 실패했습니다.');
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
+  const handleRevokeShare = async () => {
+    if (!stored || sharingBusy) return;
+    if (!window.confirm('이 학생용 QR 링크를 즉시 비공개로 전환할까요? 학생 기기에서 더 이상 열 수 없습니다.')) return;
+    setSharingBusy(true);
+    try {
+      await revokeShareableReceipt(stored.id);
+      setStored(null);
+      setQrDataUrl(null);
+      onToast('영수증 공유 링크를 비공개로 전환했어요.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '공유 비공개 전환에 실패했습니다.');
     } finally {
       setSharingBusy(false);
     }
@@ -336,8 +353,11 @@ export function ReceiptModal({
                   rel="noopener noreferrer"
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 13, fontWeight: 700, padding: '6px 10px', color: 'var(--accent)', textDecoration: 'none' }}
                 >
-                  <ExternalLink size={14} /> 학생 화면 미리보기
+                  <ExternalLink size={14} /> 학생 화면
                 </a>
+                <button type="button" className="sm danger-btn" onClick={handleRevokeShare} disabled={sharingBusy}>
+                  <Lock size={13} /> 공유 회수
+                </button>
               </>
             )}
           </div>

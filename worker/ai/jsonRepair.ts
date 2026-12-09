@@ -1,11 +1,88 @@
 /**
  * Combined JSON + LaTeX escape recovery ported from Atimath (`wrongNoteAiContract.ts`)
- * and H-STEPS (`repairJSON`), ensuring `\times`, `\frac`, `\sqrt`, `\right`, etc.
- * survive JSON.parse without silent corruption (e.g. `\t` becoming tab inside `\times`).
+ * and H-STEPS (`repairJSON`), hardened against Fable 5.2 audit findings M5, M6, M11, M12:
+ * - Single shared whole-word Set of KaTeX commands colliding with JSON escapes (\b, \f, \n, \r, \t)
+ * - State-machine trailing-comma cleanup ONLY outside strings (preserves `$x=3\text{, }y=2$` and `1{,}000`)
+ * - Post-parse control-char sweep detecting silent `\b`/`\f` corruption on raw JSON.parse
  */
 
 const VALID_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u']);
-const LATEX_DOUBLE_COLLISION = /^(?:times|tau|theta|triangle|tan|text|textrm|textbf|frac|forall|flat|beta|binom|bar|big|bigl|bigr|bmod|neq|ne|nu|nabla|not|neg|nless|ngtr|right|rightarrow|rho|rangle|rceil|rfloor|rad|sqrt|sin|sum|subset)/;
+
+/**
+ * Every KaTeX/LaTeX control word starting with b, f, n, r, or t that would otherwise
+ * be misinterpreted by JSON.parse as \b (backspace), \f (formfeed), \n (newline), \r (CR), or \t (tab).
+ * Matched as a WHOLE identifier (`/^[A-Za-z]+/`), so `\nexample` is NOT misclassified as a LaTeX command.
+ */
+export const LATEX_COLLISION_WORDS = new Set([
+  // b* (JSON \b = backspace)
+  'bar', 'because', 'begin', 'beta', 'bf', 'big', 'Big', 'bigg', 'Bigg',
+  'bigl', 'Bigl', 'biggl', 'Biggl', 'bigr', 'Bigr', 'biggr', 'Biggr',
+  'bigm', 'Bigm', 'bigcap', 'bigcup', 'bigodot', 'bigoplus', 'bigotimes', 'bigvee', 'bigwedge',
+  'binom', 'bmod', 'bold', 'boldsymbol', 'bot', 'bowtie', 'box', 'boxed', 'bullet',
+  // f* (JSON \f = formfeed)
+  'fbox', 'flat', 'forall', 'frac', 'frown',
+  // n* (JSON \n = newline)
+  'nabla', 'natural', 'ne', 'nearrow', 'neg', 'neq', 'newline', 'nexists',
+  'ngtr', 'ni', 'nleq', 'nless', 'nmid', 'not', 'notin', 'nparallel', 'nsubseteq', 'nsupseteq',
+  'nu', 'nwarrow',
+  // r* (JSON \r = carriage return)
+  'rad', 'rangle', 'rceil', 'Re', 'rfloor', 'rho', 'right', 'rightarrow', 'Rightarrow',
+  'rightharpoondown', 'rightharpoonup', 'rightleftharpoons', 'rm', 'rtimes',
+  // t* (JSON \t = tab)
+  'tan', 'tanh', 'tau', 'tbinom', 'text', 'textbf', 'textit', 'textrm', 'textsf', 'texttt',
+  'textstyle', 'tfrac', 'therefore', 'theta', 'Theta', 'tilde', 'times', 'tiny', 'to', 'top',
+  'triangle', 'triangledown', 'triangleleft', 'triangleright', 'triangleq',
+]);
+
+function readAsciiWord(src: string, offset: number): string {
+  const m = /^[A-Za-z]+/.exec(src.slice(offset));
+  return m ? m[0] : '';
+}
+
+function hasUnescapedLatexCollision(raw: string): boolean {
+  let inString = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '\\') {
+      const next = raw[i + 1];
+      if (next === '\\') {
+        i += 2;
+        continue;
+      }
+      if (next && 'bfnrt'.includes(next)) {
+        const word = readAsciiWord(raw, i + 1);
+        if (LATEX_COLLISION_WORDS.has(word)) return true;
+      }
+      i += 2;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
+
+function hasSilentControlCorruption(val: unknown): boolean {
+  if (typeof val === 'string') {
+    // U+0008 (backspace) and U+000C (formfeed) never occur legitimately in math/Korean JSON output
+    return /[\u0008\u000c]/.test(val);
+  }
+  if (Array.isArray(val)) return val.some(hasSilentControlCorruption);
+  if (val && typeof val === 'object') {
+    return Object.values(val as Record<string, unknown>).some(hasSilentControlCorruption);
+  }
+  return false;
+}
 
 export function repairRawJsonLatexEscapes(raw: string): string {
   let out = '';
@@ -14,11 +91,21 @@ export function repairRawJsonLatexEscapes(raw: string): string {
   while (i < raw.length) {
     const ch = raw[i];
     if (!inString) {
-      if (ch === '"') inString = true;
+      if (ch === '"') {
+        inString = true;
+        out += ch;
+        i += 1;
+        continue;
+      }
+      // Remove trailing commas ONLY outside JSON strings before `}` or `]`
+      if (ch === '}' || ch === ']') {
+        out = out.replace(/,\s*$/, '');
+      }
       out += ch;
       i += 1;
       continue;
     }
+
     if (ch === '"') {
       inString = false;
       out += ch;
@@ -51,12 +138,14 @@ export function repairRawJsonLatexEscapes(raw: string): string {
         i += 2;
         continue;
       }
-      // Detect unescaped LaTeX command starting with t/f/b/n/r (e.g. \times, \frac, \beta, \neq, \right)
-      const rest = raw.slice(i + 1);
-      if (LATEX_DOUBLE_COLLISION.test(rest)) {
-        out += '\\\\' + next;
-        i += 2;
-        continue;
+      // Whole-word check against all KaTeX commands starting with b/f/n/r/t
+      if ('bfnrt'.includes(next)) {
+        const word = readAsciiWord(raw, i + 1);
+        if (LATEX_COLLISION_WORDS.has(word)) {
+          out += '\\\\' + next;
+          i += 2;
+          continue;
+        }
       }
       if (!VALID_JSON_ESCAPES.has(next)) {
         out += '\\\\' + next;
@@ -75,7 +164,7 @@ export function repairRawJsonLatexEscapes(raw: string): string {
     out += ch;
     i += 1;
   }
-  return out.replace(/,\s*([}\]])/g, '$1');
+  return out;
 }
 
 export function extractAndParseJson<T = Record<string, unknown>>(text: string): T {
@@ -89,18 +178,21 @@ export function extractAndParseJson<T = Record<string, unknown>>(text: string): 
     throw new Error('AI 응답에서 JSON 객체를 찾지 못했습니다.');
   }
   const slice = cleaned.slice(start, end + 1);
-  // Always try repaired LaTeX escapes first if `\times` / `\frac` / `\neq` / `\right` / `\beta` appear unescaped,
-  // because standard JSON.parse would silently turn `\times` into `<TAB>imes`!
-  const hasRawLatexCollision = /(?<!\\)\\(?:times|frac|beta|neq|ne\b|right|theta|tau|tan|text|triangle|binom|bar|rho|rangle)/.test(slice);
-  if (hasRawLatexCollision) {
+
+  if (hasUnescapedLatexCollision(slice)) {
     try {
       return JSON.parse(repairRawJsonLatexEscapes(slice)) as T;
     } catch {
       // fall through
     }
   }
+
   try {
-    return JSON.parse(slice) as T;
+    const parsed = JSON.parse(slice) as T;
+    if (hasSilentControlCorruption(parsed)) {
+      return JSON.parse(repairRawJsonLatexEscapes(slice)) as T;
+    }
+    return parsed;
   } catch {
     return JSON.parse(repairRawJsonLatexEscapes(slice)) as T;
   }

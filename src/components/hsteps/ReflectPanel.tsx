@@ -10,6 +10,8 @@ import type {
 import { callReconstructAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { createDelayedFollowup } from '../../lib/reviewQueue.ts';
 import { SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
+import { verifyCalculationExpr } from '../../lib/math.ts';
+import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { LineageMap } from '../LineageMap.tsx';
 import { MathText } from '../MathText.tsx';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
@@ -78,6 +80,9 @@ export function ReflectPanel({
     try {
       const existingSummaries = rf.items.map((it) => `${it.title}: ${it.prompt.slice(0, 90)}`);
       const { original, items, meta } = await callReconstructAi({
+        caseId: studentCase.id,
+        unitId: studentCase.unitId,
+        standardIds: studentCase.standardIds,
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         originalProblem: orig,
         diagnosis: studentCase.express.result?.diagnosis,
@@ -127,12 +132,73 @@ export function ReflectPanel({
   };
 
   const scheduleDelayedCheck = (item: ReconstructedItem) => {
-    const fu = createDelayedFollowup(studentCase.id, 'delayed_7d', item.prompt, 7);
+    const alreadyExists = studentCase.followups.some(
+      (f) => f.checkpoint === 'delayed_7d' && !f.completedAt && (f.itemId === item.id || f.promptText === item.prompt),
+    );
+    if (alreadyExists) {
+      onToast('이 문항은 이미 1주 후 지연 재확인에 예약되어 있어요.');
+      return;
+    }
+    const fu = createDelayedFollowup(studentCase.id, 'delayed_7d', item.prompt, 7, { itemId: item.id });
     onUpdateCase((prev) => ({
       ...prev,
       followups: [fu, ...prev.followups],
     }));
     onToast('1주 후 지연 재확인 일정에 이 문항을 예약했어요. [기록 · 검토큐]에서 확인할 수 있습니다.');
+  };
+
+  const handlePromptChange = (item: ReconstructedItem, nextPrompt: string) => {
+    let nextFigureGuardWarning = item.figureGuardWarning ?? null;
+    if (item.figure) {
+      const leak = figureRevealsAnswer(item.figure, {
+        prompt: nextPrompt,
+        choices: item.choices,
+        answer: item.answer,
+      });
+      nextFigureGuardWarning = leak ? `정답 노출 경고: ${leak}` : null;
+    }
+    const nextCheckWarning = verifyCalculationExpr(item.checkExpr, item.answer.canonical, nextPrompt);
+    updateItem(item.id, {
+      prompt: nextPrompt,
+      needsRecheck: true,
+      figureGuardWarning: nextFigureGuardWarning,
+      checkWarning: nextCheckWarning,
+    });
+  };
+
+  const handleAnswerChange = (item: ReconstructedItem, nextCanonical: string) => {
+    const nextAnswer = { ...item.answer, canonical: nextCanonical };
+    const nextCheckWarning = verifyCalculationExpr(item.checkExpr, nextCanonical, item.prompt);
+    let nextFigureGuardWarning = item.figureGuardWarning ?? null;
+    if (item.figure) {
+      const leak = figureRevealsAnswer(item.figure, {
+        prompt: item.prompt,
+        choices: item.choices,
+        answer: nextAnswer,
+      });
+      nextFigureGuardWarning = leak ? `정답 노출 경고: ${leak}` : null;
+    }
+    updateItem(item.id, {
+      answer: nextAnswer,
+      checkWarning: nextCheckWarning,
+      figureGuardWarning: nextFigureGuardWarning,
+      needsRecheck: false,
+    });
+  };
+
+  const handleConfirmAndIssue = (item: ReconstructedItem) => {
+    const warnings: string[] = [];
+    if (item.checkWarning) warnings.push(`• ${item.checkWarning}`);
+    if (item.figureGuardWarning) warnings.push(`• ${item.figureGuardWarning}`);
+    if (item.needsRecheck) warnings.push('• 문제 본문을 수정했습니다. 정답·도형·힌트 일치 여부를 확인해 주세요.');
+    if (warnings.length > 0) {
+      const ok = window.confirm(
+        `영수증 발급 전 교사 확인이 필요합니다:\n\n${warnings.join('\n')}\n\n내용을 확인했고 학생용 영수증을 발급할까요?`,
+      );
+      if (!ok) return;
+      if (item.needsRecheck) updateItem(item.id, { needsRecheck: false });
+    }
+    onIssueReceipt(item);
   };
 
   const updateItem = (id: string, patch: Partial<ReconstructedItem>) => {
@@ -287,7 +353,7 @@ export function ReflectPanel({
                   <textarea
                     rows={2}
                     value={item.prompt}
-                    onChange={(e) => updateItem(item.id, { prompt: e.target.value })}
+                    onChange={(e) => handlePromptChange(item, e.target.value)}
                     style={{ marginBottom: 8 }}
                   />
                   <div style={{ padding: '12px 14px', borderRadius: 12, background: '#f8fafd', fontSize: 15.5, lineHeight: 1.75 }}>
@@ -340,12 +406,7 @@ export function ReflectPanel({
                       <input
                         type="text"
                         value={item.answer.canonical}
-                        onChange={(e) =>
-                          updateItem(item.id, {
-                            answer: { ...item.answer, canonical: e.target.value },
-                            checkWarning: '',
-                          })
-                        }
+                        onChange={(e) => handleAnswerChange(item, e.target.value)}
                         style={{ minHeight: 36, marginBottom: 6 }}
                       />
                       <div style={{ fontSize: 14 }}><MathText text={item.answer.canonical} /></div>
@@ -380,13 +441,18 @@ export function ReflectPanel({
                   {item.keptCondition && (
                     <div className="hint" style={{ marginTop: 8 }}>✔ 난이도·조건 유지: {item.keptCondition}</div>
                   )}
+                  {item.needsRecheck && (
+                    <div className="notice warn" style={{ marginTop: 8, marginBottom: 0 }}>
+                      ✏ 문제 본문이 수정되었습니다. 정답·검산·그림이 새 문제와 일치하는지 확인해 주세요.
+                    </div>
+                  )}
                   {item.checkWarning && (
                     <div className="notice warn" style={{ marginTop: 8, marginBottom: 0 }}>⚠ {item.checkWarning}</div>
                   )}
 
                   <div className="row" style={{ marginTop: 14, justifyContent: 'space-between' }}>
                     <div className="row" style={{ gap: 8 }}>
-                      <button type="button" className="btn-reflect" onClick={() => onIssueReceipt(item)}>
+                      <button type="button" className="btn-reflect" onClick={() => handleConfirmAndIssue(item)}>
                         <Receipt size={15} /> 이 문항으로 영수증 발급 (PNG · QR)
                       </button>
                       <button type="button" className="sm" onClick={() => scheduleDelayedCheck(item)}>

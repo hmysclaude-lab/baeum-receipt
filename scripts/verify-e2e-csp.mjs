@@ -1,0 +1,174 @@
+#!/usr/bin/env node
+/**
+ * Live Cloudflare Workers (`workerd`) + Headless Chrome Strict-CSP E2E Verifier.
+ * Verifies:
+ * - Zero CSP violations (`securitypolicyviolation` + `/api/csp-report`)
+ * - Zero console/page errors
+ * - Live zero-eval BigInt calculation verifier under `script-src 'self'`
+ * - KaTeX math + `ati-figure/1` SVG `data:image/svg+xml` + QR `data:image/png` + `html2canvas` PNG download
+ * - Public student receipt `/r/<32hex>` with zero teacher answer leak
+ * - Review Queue & 2022 Curriculum Lineage Map
+ */
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import fs from 'node:fs';
+
+const require = createRequire(import.meta.url);
+let chromium;
+for (const p of [
+  'playwright',
+  '/Volumes/ssdmacmini 1/han ex/aa/math-learning-bridge/node_modules/playwright',
+  '/opt/homebrew/lib/node_modules/playwright',
+]) {
+  try {
+    ({ chromium } = require(p));
+    break;
+  } catch {
+    // try next path
+  }
+}
+if (!chromium) throw new Error('Playwright not found');
+
+const PORT = 8793;
+const BASE = `http://127.0.0.1:${PORT}`;
+const child = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--ip', '127.0.0.1'], {
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+async function waitUp() {
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const r = await fetch(`${BASE}/api/health`);
+      if (r.ok) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 350));
+  }
+  throw new Error('workerd did not start');
+}
+
+const cspViolations = [];
+const pageErrors = [];
+const consoleErrors = [];
+
+try {
+  await waitUp();
+  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+  const page = await ctx.newPage();
+
+  page.on('pageerror', (e) => pageErrors.push(String(e)));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('request', (req) => {
+    if (req.url().includes('/api/csp-report')) {
+      cspViolations.push(req.postData() || 'csp-report-sent');
+    }
+  });
+  await page.addInitScript(() => {
+    window.__cspEvents = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__cspEvents.push({
+        directive: e.violatedDirective,
+        blocked: e.blockedURI,
+      });
+    });
+  });
+
+  await page.goto(BASE, { waitUntil: 'networkidle' });
+  await page.waitForSelector('text=배움잇다', { timeout: 10000 });
+
+  // 1. Open full S/E/P/S sample
+  await page.getByRole('button', { name: /전체 예시 체험/ }).click();
+  await page.waitForSelector('button[data-stage="reflect"]', { timeout: 8000 });
+
+  // 2. Navigate to Reflect (S 성찰 · 재구성) tab & verify SVG data-URL figure + live BigInt CSP-safe verifier
+  await page.locator('button[data-stage="reflect"]').click();
+  await page.waitForSelector('.variant-card figure.ac-figure img[src^="data:image/svg+xml"]', { timeout: 8000 });
+
+  // Edit first variant's answer to a wrong value ("99") -> BigInt warning renders LIVE under strict CSP
+  const firstAnswerInput = page.locator('.variant-card').first().locator('input[type="text"]');
+  await firstAnswerInput.fill('99');
+  await page.waitForSelector('text=정답 검산 경고', { timeout: 5000 });
+  // Restore correct answer ("$-\\frac{3}{2}$") -> warning clears
+  await firstAnswerInput.fill('$-\\frac{3}{2}$');
+  await page.waitForTimeout(200);
+  const warnCountAfterFix = await page.locator('.variant-card').first().locator('text=정답 검산 경고').count();
+  if (warnCountAfterFix !== 0) throw new Error('Expected warning to clear after restoring -3/2');
+
+  // 3. Issue Variant Receipt -> QR link -> Verify PNG canvas (html2canvas under strict CSP) -> Open /r/:token
+  await page.locator('.variant-card').nth(1).getByRole('button', { name: /이 문항으로 영수증 발급/ }).click();
+  await page.waitForSelector('.receipt-paper figure.ac-figure img[src^="data:image/svg+xml"]', { timeout: 8000 });
+  await page.getByRole('button', { name: /QR · 학생 링크 발급/ }).click();
+  await page.waitForSelector('.receipt-qr-row img[src^="data:image/png"]', { timeout: 8000 });
+  const shareHref = await page.locator('a', { hasText: '학생 화면' }).getAttribute('href');
+  if (!shareHref || !/\/r\/[a-f0-9]{32}$/i.test(shareHref)) {
+    throw new Error(`Invalid shareHref: ${shareHref}`);
+  }
+
+  const katexCount = await page.locator('.receipt-paper .katex').count();
+  if (katexCount < 2) throw new Error(`Expected KaTeX nodes in receipt, got ${katexCount}`);
+
+  const downloadPromise = page.waitForEvent('download', { timeout: 10000 });
+  await page.getByRole('button', { name: /PNG 저장/ }).click();
+  const dl = await downloadPromise;
+  const dlPath = await dl.path();
+  const pngSize = dlPath ? fs.statSync(dlPath).size : 0;
+  if (pngSize < 5000) throw new Error(`PNG too small: ${pngSize}`);
+
+  // Test student public receipt route /r/<32hex> under workerd strict CSP
+  const page2 = await ctx.newPage();
+  page2.on('pageerror', (e) => pageErrors.push(`r-page: ${e}`));
+  page2.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(`r-page: ${msg.text()}`);
+  });
+  await page2.addInitScript(() => {
+    window.__cspEvents = [];
+    document.addEventListener('securitypolicyviolation', (e) => {
+      window.__cspEvents.push({ directive: e.violatedDirective, blocked: e.blockedURI });
+    });
+  });
+  await page2.goto(shareHref, { waitUntil: 'networkidle' });
+  await page2.waitForSelector('.receipt-paper figure.ac-figure img[src^="data:image/svg+xml"]', { timeout: 8000 });
+  const rText = await page2.textContent('.receipt-paper');
+  if (rText.includes('교사용') || rText.includes('solutionSteps')) {
+    throw new Error('Teacher-only text leaked into student receipt!');
+  }
+  const rCspEvents = await page2.evaluate(() => window.__cspEvents || []);
+
+  // 4. Test Cases / Review Queue & Curriculum Lineage Map
+  await page.getByRole('button', { name: '닫기' }).click();
+  await page.getByRole('button', { name: /기록 · 검토큐/ }).click();
+  await page.waitForSelector('.case-record', { timeout: 8000 });
+  await page.getByRole('button', { name: /교육과정 · 계통도/ }).click();
+  await page.waitForSelector('.lineage-shell .lineage-lanes', { timeout: 8000 });
+
+  const domCspEvents = await page.evaluate(() => window.__cspEvents || []);
+  await browser.close();
+
+  console.log(
+    'E2E_SUMMARY:',
+    JSON.stringify({
+      katexNodesInReceipt: katexCount,
+      pngBytes: pngSize,
+      shareHref,
+      cspViolations: cspViolations.length + domCspEvents.length + rCspEvents.length,
+      pageErrors: pageErrors.length,
+      consoleErrors: consoleErrors.length,
+    }),
+  );
+
+  if (cspViolations.length || domCspEvents.length || rCspEvents.length) {
+    console.error('CSP VIOLATIONS:', { cspViolations, domCspEvents, rCspEvents });
+    process.exit(1);
+  }
+  if (pageErrors.length || consoleErrors.length) {
+    console.error('ERRORS:', { pageErrors, consoleErrors });
+    process.exit(1);
+  }
+  console.log('ALL LIVE WORKERD + STRICT-CSP PLAYWRIGHT E2E CHECKS PASSED!');
+} finally {
+  child.kill('SIGTERM');
+}
