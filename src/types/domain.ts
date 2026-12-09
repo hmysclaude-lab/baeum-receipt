@@ -383,6 +383,7 @@ export interface StoredReceipt {
 
 export interface AiProviderStatus {
   mode: 'live' | 'local-offline';
+  authState?: 'authorized' | 'unauthorized' | 'signed_out' | 'network_error';
   userRole?: 'master' | 'teacher';
   tier1Claude: {
     configured: boolean;

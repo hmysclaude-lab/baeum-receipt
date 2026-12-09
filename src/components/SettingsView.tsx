@@ -1,12 +1,12 @@
 import { useState } from 'react';
-import { KeyRound, LogIn, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
+import { KeyRound, LogIn, LogOut, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type { AiProviderStatus } from '../types/domain.ts';
 import { clearLocalStudentCache, deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
-import { getSupabase, isSupabaseConfigured } from '../lib/supabase.ts';
+import { getSupabase, isEmbeddedInAppBrowser, isSupabaseConfigured, startGoogleSignIn } from '../lib/supabase.ts';
 
 export function SettingsView({
   aiStatus,
@@ -29,18 +29,21 @@ export function SettingsView({
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [emailInput, setEmailInput] = useState('');
+  const [oauthBusy, setOauthBusy] = useState(false);
+
+  const inAppBrowser = isEmbeddedInAppBrowser();
+  const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
 
   const handleGoogleLogin = async () => {
-    const sb = getSupabase();
-    if (!sb) {
-      onToast('Supabase 환경변수가 설정되면 Google 로그인이 활성화됩니다.');
+    setOauthBusy(true);
+    const res = await startGoogleSignIn();
+    if (!res.ok) {
+      setOauthBusy(false);
+      setStatusMsg({ ok: false, text: res.message });
+      onToast(res.message);
       return;
     }
-    const { error } = await sb.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin },
-    });
-    if (error) onToast(error.message);
+    window.setTimeout(() => setOauthBusy(false), 6000);
   };
 
   const handleMagicLink = async () => {
@@ -214,16 +217,62 @@ export function SettingsView({
         {/* 2. 교사 로그인 (Supabase Auth) */}
         <div className="card">
           <h3><span className="step-num">2</span>교사 계정 (Supabase Auth)</h3>
+          {inAppBrowser && (
+            <div style={{ marginBottom: 12 }}>
+              <Banner
+                status="warning"
+                title="앱 내장 브라우저 감지"
+                description="카카오톡·네이버 등 앱 내장 브라우저에서는 Google 보안 정책으로 로그인이 차단될 수 있습니다. Safari 또는 Chrome에서 열어 로그인해 주세요."
+              />
+            </div>
+          )}
           {userEmail ? (
-            <div className="row" style={{ justifyContent: 'space-between', padding: 14, borderRadius: 'var(--radius-md)', background: 'var(--surface-subtle)', border: '1px solid var(--hairline)' }}>
-              <div>
-                <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                  <strong>{userEmail}</strong>
-                  {aiStatus.userRole === 'master' && <Badge label="마스터 승인 계정" variant="info" />}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                className="row"
+                style={{
+                  justifyContent: 'space-between',
+                  padding: 14,
+                  borderRadius: 'var(--radius-md)',
+                  background: isUnauthorizedAccount ? 'var(--warn-bg)' : 'var(--surface-subtle)',
+                  border: `1px solid ${isUnauthorizedAccount ? '#d9a441' : 'var(--hairline)'}`,
+                }}
+              >
+                <div>
+                  <div className="row" style={{ gap: 8, marginBottom: 4 }}>
+                    <strong>{userEmail}</strong>
+                    {isUnauthorizedAccount ? (
+                      <Badge label="미승인 계정" variant="warning" />
+                    ) : aiStatus.userRole === 'master' ? (
+                      <Badge label="마스터 승인 계정" variant="info" />
+                    ) : (
+                      <Badge label="승인된 교사" variant="success" />
+                    )}
+                  </div>
+                  <div className="hint">
+                    {isUnauthorizedAccount
+                      ? '아직 교사 승인 목록에 등록되지 않았습니다. 승인된 Google 계정으로 전환하거나 관리자에게 승인을 요청해 주세요.'
+                      : '사례 기록, 1주 후 재확인, 영수증 QR이 Supabase DB에 동기화됩니다.'}
+                  </div>
                 </div>
-                <div className="hint">사례 기록, 1주 후 재확인, 영수증 QR이 Supabase DB에 동기화됩니다.</div>
+                <div className="row" style={{ gap: 8 }}>
+                  <Button
+                    label="계정 전환"
+                    variant={isUnauthorizedAccount ? 'primary' : 'secondary'}
+                    size="lg"
+                    icon={<RefreshCw size={15} />}
+                    isLoading={oauthBusy}
+                    onClick={handleGoogleLogin}
+                  />
+                  <Button
+                    label="로그아웃"
+                    variant="secondary"
+                    size="lg"
+                    icon={<LogOut size={15} />}
+                    onClick={handleLogout}
+                  />
+                </div>
               </div>
-              <Button label="로그아웃" variant="secondary" size="lg" icon={<LogOut size={15} />} onClick={handleLogout} />
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -240,8 +289,12 @@ export function SettingsView({
                 size="lg"
                 width="100%"
                 icon={<LogIn size={16} />}
+                isLoading={oauthBusy}
                 onClick={handleGoogleLogin}
               />
+              <p className="hint" style={{ margin: 0 }}>
+                PKCE 보안 인증과 계정 선택 화면을 적용해 학교 공용 기기에서도 안전하게 전환할 수 있습니다.
+              </p>
               <div>
                 <label htmlFor="settings-magic-email" className="field-label">이메일 매직링크 로그인</label>
                 <div className="row" style={{ gap: 8 }}>
@@ -310,7 +363,7 @@ export function SettingsView({
               size="lg"
               icon={<KeyRound size={15} />}
               isLoading={busy}
-              isDisabled={!userEmail}
+              isDisabled={!userEmail || isUnauthorizedAccount}
               onClick={handleSaveKey}
             />
             {aiStatus.tier3PersonalKey.anthropicSaved && (
@@ -332,8 +385,12 @@ export function SettingsView({
               />
             )}
           </div>
-          {!userEmail && (
-            <p className="hint" style={{ marginTop: 8 }}>개인 키 저장은 교사 로그인 후 사용할 수 있습니다.</p>
+          {(!userEmail || isUnauthorizedAccount) && (
+            <p className="hint" style={{ marginTop: 8 }}>
+              {isUnauthorizedAccount
+                ? '승인된 교사 계정으로 전환한 뒤 개인 키를 저장할 수 있습니다.'
+                : '개인 키 저장은 교사 로그인 후 사용할 수 있습니다.'}
+            </p>
           )}
           {statusMsg && (
             <div style={{ marginTop: 12 }}>
@@ -372,6 +429,11 @@ export function SettingsView({
             <li><strong>실명 금지 원칙</strong>: 상단 학생 칸에는 번호나 별칭만 기록하며 AI 프롬프트에 전송하지 않습니다.</li>
             <li><strong>교사 계정 격리(RLS)</strong>: 모든 사례, 재확인, 사진은 로그인한 교사 본인 계정으로만 조회·수정됩니다.</li>
             <li><strong>공유 영수증 안전 분리</strong>: 학생에게 전달되는 `/r/:token` 영수증에는 교사용 정답과 내부 메모를 포함하지 않습니다.</li>
+            <li>
+              <a href="/privacy" style={{ color: 'var(--accent)', fontWeight: 650 }}>
+                개인정보 처리방침 전문 보기
+              </a>
+            </li>
           </ul>
         </div>
       </div>

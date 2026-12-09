@@ -121,9 +121,10 @@ export default {
         return new Response(assetRes.body, { status: assetRes.status, headers });
       }
 
-      // 5. Explicit SPA route allowlist: `/` and `/r/<32hex>` ONLY (unknown routes fail closed with 404)
+      // 5. Explicit SPA route allowlist: `/`, `/privacy`, and `/r/<32hex>` ONLY (unknown routes fail closed with 404)
       const isPublicReceipt = PUBLIC_RECEIPT_PAGE_RE.test(pathname);
-      if (pathname !== '/' && !isPublicReceipt) {
+      const isPrivacyPage = pathname === '/privacy';
+      if (pathname !== '/' && !isPublicReceipt && !isPrivacyPage) {
         return new Response('Not Found', {
           status: 404,
           headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },

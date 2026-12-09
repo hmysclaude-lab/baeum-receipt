@@ -23,6 +23,16 @@ const LOCAL_RECEIPTS_KEY = 'baeum_receipt_receipts_v1';
 const LOCAL_SERIAL_KEY = 'baeum_receipt_serial_v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export class ApiHttpError extends Error {
+  override readonly name = 'ApiHttpError';
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export class PersonalKeyRequiredClientError extends Error {
   override readonly name = 'PersonalKeyRequiredClientError';
   constructor(
@@ -61,7 +71,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
         Array.isArray(data.tiersAttempted) ? data.tiersAttempted.map(String) : [],
       );
     }
-    throw new Error(String(data.error || `요청 실패 (${res.status})`));
+    throw new ApiHttpError(String(data.error || `요청 실패 (${res.status})`), res.status);
   }
   return data as T;
 }
@@ -69,6 +79,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 export async function fetchAiStatus(): Promise<AiProviderStatus> {
   const fallback: AiProviderStatus = {
     mode: 'local-offline',
+    authState: 'signed_out',
     tier1Claude: { configured: false, available: false, model: 'claude-opus-5-5' },
     tier2Vertex: {
       configured: false,
@@ -86,9 +97,13 @@ export async function fetchAiStatus(): Promise<AiProviderStatus> {
   const token = await getAccessToken();
   if (!token) return fallback;
   try {
-    return await apiFetch<AiProviderStatus>('/api/ai/status');
-  } catch {
-    return fallback;
+    const status = await apiFetch<AiProviderStatus>('/api/ai/status');
+    return { ...status, authState: 'authorized' };
+  } catch (err) {
+    if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
+      return { ...fallback, authState: 'unauthorized' };
+    }
+    return { ...fallback, authState: 'network_error' };
   }
 }
 

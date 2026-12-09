@@ -231,6 +231,87 @@
   white-space: nowrap;
 }
 
+.tier-label-short,
+.auth-label-short {
+  display: none;
+}
+
+.auth-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid #6b8ec9;
+  background: var(--soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.auth-quick-btn:hover:not(:disabled) {
+  background: #e1ecfb;
+  border-color: var(--accent);
+}
+
+.auth-quick-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.auth-quick-btn.is-authed {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: #7b8799;
+}
+
+.auth-quick-btn.is-authed:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  border-color: #5b697c;
+}
+
+.auth-quick-btn.is-warning {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: #c78b1b;
+}
+
+.auth-quick-btn.is-warning:hover:not(:disabled) {
+  background: #fdecc8;
+}
+
+.auth-banner-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.auth-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.privacy-shell {
+  min-height: 100dvh;
+  background: var(--bg);
+  padding: 28px 18px 64px;
+}
+
+.privacy-inner {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
 .tier-status-btn:hover {
   background: var(--soft);
   border-color: #9cb9e6;
@@ -1138,9 +1219,9 @@
 
   /* 단일 컴팩트 모바일 상단 바 */
   .topbar {
-    padding: 6px 12px;
+    padding: 6px 10px;
     min-height: 56px;
-    gap: 8px;
+    gap: 6px;
   }
 
   .topbar-left {
@@ -1150,22 +1231,22 @@
   .topbar-brand-mobile {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     background: transparent;
     border: 0;
-    padding: 4px 4px 4px 0;
+    padding: 4px 2px 4px 0;
     min-height: 44px;
     cursor: pointer;
     color: var(--ink);
     font: inherit;
     font-weight: 800;
-    font-size: 15.5px;
+    font-size: 15px;
     letter-spacing: -0.4px;
     flex-shrink: 0;
   }
 
   .topbar-right {
-    gap: 6px;
+    gap: 5px;
     margin-left: auto;
     min-width: 0;
     flex-shrink: 1;
@@ -1176,15 +1257,32 @@
   }
 
   .student-field input {
-    width: 68px;
-    padding: 6px 8px;
+    width: 58px;
+    padding: 6px 7px;
     font-size: 16px;
   }
 
-  .tier-status-btn {
+  .auth-label-full,
+  .tier-label-full {
+    display: none;
+  }
+
+  .auth-label-short,
+  .tier-label-short {
+    display: inline;
+  }
+
+  .auth-quick-btn {
     padding: 6px 9px;
+    font-size: 12.5px;
+    gap: 4px;
+  }
+
+  .tier-status-btn {
+    padding: 6px 8px;
     font-size: 12px;
-    max-width: 132px;
+    max-width: 96px;
+    gap: 5px;
   }
 
   input:not([type="checkbox"]):not([type="radio"]),

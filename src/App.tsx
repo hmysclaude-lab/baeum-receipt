@@ -5,8 +5,12 @@ import {
   FolderClock,
   Home,
   KeyRound,
+  LogIn,
   Settings,
+  ShieldAlert,
+  UserCheck,
 } from 'lucide-react';
+import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import type {
@@ -32,7 +36,12 @@ import {
 import { computeReviewReasons } from './lib/reviewQueue.ts';
 import { createBlankCase, haeyo, RESULT_STYLES, SAMPLE_CASE_DATA } from './lib/offlineHsteps.ts';
 import { assertStudentSafeSnapshot } from './lib/figure/variantFigureGuard.ts';
-import { getSupabase } from './lib/supabase.ts';
+import {
+  consumeOAuthErrorFromUrl,
+  getSupabase,
+  isSupabaseConfigured,
+  startGoogleSignIn,
+} from './lib/supabase.ts';
 import { HomeView } from './components/HomeView.tsx';
 import { WorkspaceFlow } from './components/hsteps/WorkspaceFlow.tsx';
 import { CasesView } from './components/CasesView.tsx';
@@ -42,11 +51,13 @@ import { CurriculumModal } from './components/CurriculumModal.tsx';
 import { ImageCropModal, readFileAsDataUrl, type CroppedImageResult } from './components/ImageCropModal.tsx';
 import { ReceiptModal } from './components/ReceiptModal.tsx';
 import { PublicReceiptPage } from './components/PublicReceiptPage.tsx';
+import { PublicPrivacyPage } from './components/PublicPrivacyPage.tsx';
 
 type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'settings';
 
 const DEFAULT_AI_STATUS: AiProviderStatus = {
   mode: 'local-offline',
+  authState: 'signed_out',
   tier1Claude: { configured: false, available: false, model: 'claude-opus-5-5' },
   tier2Vertex: {
     configured: false,
@@ -68,11 +79,18 @@ function formatNow(): string {
 }
 
 export function App() {
+  const pathname = window.location.pathname;
+
+  // Public privacy policy page linked from Google OAuth consent screen
+  if (pathname === '/privacy') {
+    return <PublicPrivacyPage />;
+  }
+
   // Public student receipt route `/r/:token` (strict 32-hex)
   const publicToken = useMemo(() => {
-    const m = /^\/r\/([a-f0-9]{32})$/i.exec(window.location.pathname);
+    const m = /^\/r\/([a-f0-9]{32})$/i.exec(pathname);
     return m ? m[1] : null;
-  }, []);
+  }, [pathname]);
 
   if (publicToken) {
     return <PublicReceiptPage token={publicToken} />;
@@ -100,6 +118,8 @@ function TeacherWorkspaceApp() {
   const [unitModalOpen, setUnitModalOpen] = useState(false);
   const [receiptSnapshot, setReceiptSnapshot] = useState<ReceiptSnapshot | null>(null);
   const [personalKeyPrompt, setPersonalKeyPrompt] = useState<{ msg: string; tiers: string[] } | null>(null);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -123,6 +143,14 @@ function TeacherWorkspaceApp() {
   }, []);
 
   useEffect(() => {
+    const callbackError = consumeOAuthErrorFromUrl();
+    if (callbackError) {
+      setOauthError(callbackError.message);
+    }
+
+    const onPageShow = () => setAuthBusy(false);
+    window.addEventListener('pageshow', onPageShow);
+
     loadCurriculumCore()
       .then((data) => setCore(data))
       .catch(() => showToast('교육과정 데이터를 불러오지 못했습니다.'));
@@ -142,14 +170,51 @@ function TeacherWorkspaceApp() {
           setScanPhoto(null);
           setExpressPhoto(null);
           setExpressPhotoExpiresAt(null);
+          setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
+        } else if (event === 'SIGNED_IN') {
+          setOauthError(null);
         }
         setUserEmail(session?.user?.email || null);
         loadCases().then((list) => setCases(list));
         refreshStatus();
       });
-      return () => sub.subscription.unsubscribe();
+      return () => {
+        window.removeEventListener('pageshow', onPageShow);
+        sub.subscription.unsubscribe();
+      };
     }
+    return () => window.removeEventListener('pageshow', onPageShow);
   }, [refreshStatus, showToast]);
+
+  const handleQuickGoogleLogin = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setNav('settings');
+      showToast('Supabase 설정이 연결되면 Google 로그인이 활성화됩니다.');
+      return;
+    }
+    setAuthBusy(true);
+    const res = await startGoogleSignIn();
+    if (!res.ok) {
+      setAuthBusy(false);
+      if (res.reason === 'in_app_browser') {
+        setOauthError(res.message);
+      } else {
+        showToast(res.message);
+      }
+      return;
+    }
+    // Reset busy state if navigation is blocked or user returns without full reload
+    window.setTimeout(() => setAuthBusy(false), 6000);
+  }, [showToast]);
+
+  const handleSignOut = useCallback(async () => {
+    const sb = getSupabase();
+    if (sb) await sb.auth.signOut();
+    clearLocalStudentCache();
+    setUserEmail(null);
+    setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
+    showToast('로그아웃하고 이 기기의 임시 학생 캐시를 비웠습니다.');
+  }, [showToast]);
 
   const persistCase = useCallback((next: StudentCase) => {
     saveCaseRecord(next)
@@ -506,6 +571,17 @@ function TeacherWorkspaceApp() {
           ? '개인 API 키'
           : '오프라인 · 키 설정';
 
+  const activeTierShortLabel =
+    aiStatus.activeTier === 1
+      ? 'Opus 5.5'
+      : aiStatus.activeTier === 2
+        ? 'Gemini'
+        : aiStatus.activeTier === 3
+          ? '개인 키'
+          : 'AI 설정';
+
+  const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
+
   return (
     <>
       {/* 데스크톱 사이드바 / 태블릿 레일 / 모바일 하단 5탭 네비게이션 */}
@@ -579,7 +655,9 @@ function TeacherWorkspaceApp() {
 
         <div className="sidebar-account">
           {userEmail
-            ? `${userEmail}${aiStatus.userRole === 'master' ? ' (마스터)' : ''}`
+            ? `${userEmail}${
+                isUnauthorizedAccount ? ' (미승인)' : aiStatus.userRole === 'master' ? ' (마스터)' : ''
+              }`
             : '로컬 체험 모드 · 로그인 시 DB 동기화'}
         </div>
       </aside>
@@ -613,14 +691,85 @@ function TeacherWorkspaceApp() {
                 autoComplete="off"
               />
             </div>
+            {!userEmail ? (
+              <button
+                type="button"
+                className="auth-quick-btn is-primary"
+                disabled={authBusy}
+                onClick={handleQuickGoogleLogin}
+                aria-label="Google 계정으로 교사 로그인"
+              >
+                <LogIn size={15} aria-hidden="true" />
+                <span className="auth-label-full">{authBusy ? '이동 중...' : 'Google 로그인'}</span>
+                <span className="auth-label-short">{authBusy ? '이동' : '로그인'}</span>
+              </button>
+            ) : isUnauthorizedAccount ? (
+              <button
+                type="button"
+                className="auth-quick-btn is-warning"
+                onClick={() => setNav('settings')}
+                aria-label={`미승인 계정 ${userEmail} 설정 보기`}
+              >
+                <ShieldAlert size={15} aria-hidden="true" />
+                <span className="auth-label-full">미승인 계정</span>
+                <span className="auth-label-short">미승인</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="auth-quick-btn is-authed"
+                onClick={() => setNav('settings')}
+                aria-label={`로그인 계정 ${userEmail} 설정 보기`}
+              >
+                <UserCheck size={15} aria-hidden="true" />
+                <span className="auth-label-full">{aiStatus.userRole === 'master' ? '마스터' : '교사 계정'}</span>
+                <span className="auth-label-short">{aiStatus.userRole === 'master' ? '마스터' : '교사'}</span>
+              </button>
+            )}
             <button type="button" className="tier-status-btn" onClick={() => setNav('settings')}>
               <span className={`tier-dot ${aiStatus.activeTier ? `t${aiStatus.activeTier}` : ''}`} aria-hidden="true" />
-              <span className="tier-status-label">{activeTierLabel}</span>
+              <span className="tier-status-label tier-label-full">{activeTierLabel}</span>
+              <span className="tier-status-label tier-label-short">{activeTierShortLabel}</span>
             </button>
           </div>
         </header>
 
         <main className="main-content">
+          {(oauthError || isUnauthorizedAccount) && (
+            <div className="auth-banner-stack">
+              {oauthError && (
+                <Banner
+                  status="error"
+                  role="alert"
+                  title="Google 로그인을 완료하지 못했습니다"
+                  description={oauthError}
+                  isDismissable
+                  dismissLabel="로그인 오류 닫기"
+                  onDismiss={() => setOauthError(null)}
+                />
+              )}
+              {isUnauthorizedAccount && userEmail && (
+                <Banner
+                  status="warning"
+                  role="alert"
+                  title="승인 대기 중인 Google 계정입니다"
+                  description={`현재 로그인된 계정(${userEmail})은 아직 승인된 교사 목록에 없습니다. 관리자에게 승인을 요청하거나 승인된 Google 계정으로 전환해 주세요.`}
+                  endContent={
+                    <div className="auth-banner-actions">
+                      <Button
+                        label="다른 계정으로 로그인"
+                        variant="primary"
+                        size="md"
+                        isLoading={authBusy}
+                        onClick={handleQuickGoogleLogin}
+                      />
+                      <Button label="로그아웃" variant="secondary" size="md" onClick={handleSignOut} />
+                    </div>
+                  }
+                />
+              )}
+            </div>
+          )}
           {!core ? (
             <div className="card" style={{ textAlign: 'center', padding: 44 }} role="status">
               초·중·고 교육과정과 검증 세부유형 데이터를 불러오는 중입니다.

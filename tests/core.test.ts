@@ -29,6 +29,13 @@ import { gateFigure } from '../src/lib/figure/gate.ts';
 import { parseFigureSpec } from '../src/lib/figure/spec.ts';
 import { sceneSvg } from '../src/lib/figure/render.ts';
 import { assertStudentSafeSnapshot, figureRevealsAnswer } from '../src/lib/figure/variantFigureGuard.ts';
+import {
+  isEmbeddedInAppBrowser,
+  parseOAuthErrorFromLocation,
+  translateOAuthError,
+} from '../src/lib/supabase.ts';
+import * as supabaseMod from '../src/lib/supabase.ts';
+import { fetchAiStatus } from '../src/lib/api.ts';
 import type { WorkerEnv } from '../worker/env.ts';
 
 afterEach(() => {
@@ -640,5 +647,89 @@ describe('Master Role Authorization & Claude Opus 5.5 Default', () => {
     });
     expect(sentModel).toBe('claude-opus-5-5');
     expect(meta.model).toBe('claude-opus-5-5');
+  });
+});
+
+describe('Google OAuth PKCE UX, In-App WebView Detection & Unapproved Account Handling', () => {
+  it('detects KakaoTalk/Naver/Instagram/Line/Android WebViews while allowing Safari/Chrome', () => {
+    expect(
+      isEmbeddedInAppBrowser(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 KAKAOTALK 10.5.0',
+      ),
+    ).toBe(true);
+    expect(
+      isEmbeddedInAppBrowser(
+        'Mozilla/5.0 (Linux; Android 14; SM-S928N Build/UP1A; wv) AppleWebKit/537.36 NAVER(inapp; search; 1200)',
+      ),
+    ).toBe(true);
+    expect(isEmbeddedInAppBrowser('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Instagram 310.0')).toBe(true);
+    expect(isEmbeddedInAppBrowser('Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36')).toBe(true);
+    // Standard mobile & desktop browsers must pass
+    expect(
+      isEmbeddedInAppBrowser(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+      ),
+    ).toBe(false);
+    expect(
+      isEmbeddedInAppBrowser(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ),
+    ).toBe(false);
+  });
+
+  it('parses OAuth callback errors from query/hash into Korean and ignores normal PKCE ?code= redirects', () => {
+    expect(parseOAuthErrorFromLocation('?code=pkce-auth-code-12345', '')).toBeNull();
+    const qErr = parseOAuthErrorFromLocation('?error=access_denied&error_description=User+denied', '');
+    expect(qErr?.code).toBe('access_denied');
+    expect(qErr?.message).toContain('취소');
+
+    const hErr = parseOAuthErrorFromLocation('', '#error=server_error&error_description=Bad+gateway');
+    expect(hErr?.code).toBe('server_error');
+    expect(hErr?.message).toContain('지연');
+
+    expect(translateOAuthError('flow_state_expired', 'PKCE code verifier missing')).toContain('PKCE');
+    expect(translateOAuthError('403', 'disallowed_useragent')).toContain('Safari');
+  });
+
+  it('distinguishes unauthorized (401), authorized (200), and transient network error (503) in fetchAiStatus', async () => {
+    vi.spyOn(supabaseMod, 'getAccessToken').mockResolvedValue('valid-google-jwt');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: '미승인 계정' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const unauth = await fetchAiStatus();
+    expect(unauth.authState).toBe('unauthorized');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          mode: 'live',
+          userRole: 'master',
+          tier1Claude: { configured: true, available: true, model: 'claude-opus-5-5' },
+          tier2Vertex: { configured: false, available: false, model: 'gemini-4-neon', thinkingLevel: 'XHIGH', fallbackModel: 'gemini-4-hydrogen' },
+          tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null },
+          teacherDailyUsed: 0,
+          teacherDailyLimit: 40,
+          activeTier: 1,
+          photoRetentionDays: 14,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const ok = await fetchAiStatus();
+    expect(ok.authState).toBe('authorized');
+    expect(ok.userRole).toBe('master');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Service Unavailable' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    const netErr = await fetchAiStatus();
+    expect(netErr.authState).toBe('network_error');
   });
 });
