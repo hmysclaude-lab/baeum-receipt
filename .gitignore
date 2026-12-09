@@ -2,6 +2,9 @@ node_modules/
 dist/
 .wrangler/
 .dev.vars
+.supabase-token
+.supabase-db-pass
+.supabase-project-ref
 .env
 .env.local
 .env.*.local
