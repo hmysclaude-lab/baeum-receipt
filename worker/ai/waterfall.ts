@@ -1,4 +1,18 @@
-import type { AiFeature, AiProviderStatus, AiResponseMeta } from '../../src/types/domain.ts';
+import type {
+  AiFeature,
+  AiProviderStatus,
+  AiResponseMeta,
+  PreferredAiProvider,
+  TeacherPreferences,
+} from '../../src/types/domain.ts';
+import {
+  CLAUDE_PRESET_IDS,
+  DEFAULT_TEACHING_LINK_LABEL,
+  DEFAULT_TEACHING_LINK_URL,
+  GEMINI_PRESET_IDS,
+  sanitizeTeachingLinkLabel,
+  sanitizeTeachingLinkUrl,
+} from '../../src/lib/modelCatalog.ts';
 import { intEnv, type WorkerEnv } from '../env.ts';
 import { decryptPersonalKey, hasSupabaseConfig, sbAdminFetch } from '../auth.ts';
 import {
@@ -188,6 +202,71 @@ async function loadTeacherPersonalKeys(env: WorkerEnv, teacherId: string): Promi
   return ((await res.json().catch(() => [])) as StoredPersonalKey[]) || [];
 }
 
+const SAFE_MODEL_RE = /^[\w.\-]{1,80}$/;
+
+function resolveEffectiveModel(
+  requested: string | null | undefined,
+  defaultModel: string,
+  presetIds: Set<string>,
+  userRole: 'master' | 'teacher',
+): string {
+  const trimmed = (requested || '').trim();
+  if (!trimmed || !SAFE_MODEL_RE.test(trimmed)) return defaultModel;
+  if (userRole === 'master') return trimmed;
+  return presetIds.has(trimmed) ? trimmed : defaultModel;
+}
+
+async function loadTeacherProfileConfig(
+  env: WorkerEnv,
+  teacherId: string,
+  defaultRetention: number,
+): Promise<{ photoRetentionDays: number; preferences: TeacherPreferences }> {
+  const defaults: TeacherPreferences = {
+    preferredProvider: 'auto',
+    preferredClaudeModel: null,
+    preferredGeminiModel: null,
+    allowFallback: true,
+    teachingLinkUrl: DEFAULT_TEACHING_LINK_URL,
+    teachingLinkLabel: DEFAULT_TEACHING_LINK_LABEL,
+  };
+  if (!hasSupabaseConfig(env)) {
+    return { photoRetentionDays: defaultRetention, preferences: defaults };
+  }
+  try {
+    const profRes = await sbAdminFetch(
+      env,
+      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(teacherId)}&select=photo_retention_days,preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label`,
+    );
+    if (!profRes.ok) return { photoRetentionDays: defaultRetention, preferences: defaults };
+    const rows = (await profRes.json().catch(() => [])) as Array<{
+      photo_retention_days?: number;
+      preferred_provider?: string | null;
+      preferred_claude_model?: string | null;
+      preferred_gemini_model?: string | null;
+      allow_fallback?: boolean | null;
+      teaching_link_url?: string | null;
+      teaching_link_label?: string | null;
+    }>;
+    const row = rows[0];
+    if (!row) return { photoRetentionDays: defaultRetention, preferences: defaults };
+    const preferredProvider: PreferredAiProvider =
+      row.preferred_provider === 'anthropic' || row.preferred_provider === 'gemini' ? row.preferred_provider : 'auto';
+    return {
+      photoRetentionDays: row.photo_retention_days || defaultRetention,
+      preferences: {
+        preferredProvider,
+        preferredClaudeModel: row.preferred_claude_model || null,
+        preferredGeminiModel: row.preferred_gemini_model || null,
+        allowFallback: row.allow_fallback !== false,
+        teachingLinkUrl: sanitizeTeachingLinkUrl(row.teaching_link_url) || DEFAULT_TEACHING_LINK_URL,
+        teachingLinkLabel: sanitizeTeachingLinkLabel(row.teaching_link_label || DEFAULT_TEACHING_LINK_LABEL),
+      },
+    };
+  } catch {
+    return { photoRetentionDays: defaultRetention, preferences: defaults };
+  }
+}
+
 /**
  * Returns caller-safe AI provider status for an authenticated teacher.
  * Never discloses operator daily totals, global ceilings, or internal credit cutoff dates.
@@ -196,6 +275,7 @@ export async function getAiProviderStatus(
   env: WorkerEnv,
   teacherId: string,
   userRole: 'master' | 'teacher' = 'teacher',
+  userEmail?: string,
 ): Promise<AiProviderStatus> {
   const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
   const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
@@ -231,10 +311,20 @@ export async function getAiProviderStatus(
     }
   }
 
-  const keys = await loadTeacherPersonalKeys(env, teacherId);
+  const [keys, profileCfg] = await Promise.all([
+    loadTeacherPersonalKeys(env, teacherId),
+    loadTeacherProfileConfig(env, teacherId, defaultRetention),
+  ]);
+  const { photoRetentionDays, preferences } = profileCfg;
 
   const claudeConfigured = Boolean(env.ANTHROPIC_API_KEY?.trim()) && hasSupabaseConfig(env);
-  const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
+  const defaultClaudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
+  const effectiveClaudeModel = resolveEffectiveModel(
+    preferences.preferredClaudeModel,
+    defaultClaudeModel,
+    CLAUDE_PRESET_IDS,
+    userRole,
+  );
 
   let vertexConfig = null;
   try {
@@ -242,6 +332,13 @@ export async function getAiProviderStatus(
   } catch {
     vertexConfig = null;
   }
+  const defaultGeminiModel = vertexConfig?.primaryModel || (env.VERTEX_PRIMARY_MODEL || 'gemini-4-neon').trim();
+  const effectiveGeminiModel = resolveEffectiveModel(
+    preferences.preferredGeminiModel,
+    defaultGeminiModel,
+    GEMINI_PRESET_IDS,
+    userRole,
+  );
 
   const vertexNotExpired = vertexConfig ? Date.now() < vertexConfig.creditCutoffMs : false;
   const teacherFreeLeft = teacherDailyUsed < teacherLimit;
@@ -254,32 +351,41 @@ export async function getAiProviderStatus(
   const gemKey = keys.find((k) => k.provider === 'gemini');
   const tier3Avail = Boolean((anthKey || gemKey) && env.KEY_ENCRYPTION_SECRET && env.KEY_ENCRYPTION_SECRET.length >= 16);
 
-  const activeTier: 1 | 2 | 3 | 0 = tier1Avail ? 1 : tier2Avail ? 2 : tier3Avail ? 3 : 0;
-
-  let photoRetentionDays = defaultRetention;
-  if (hasSupabaseConfig(env)) {
-    const profRes = await sbAdminFetch(
-      env,
-      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(teacherId)}&select=photo_retention_days`,
-    );
-    if (profRes.ok) {
-      const rows = (await profRes.json().catch(() => [])) as Array<{ photo_retention_days?: number }>;
-      if (rows[0]?.photo_retention_days) photoRetentionDays = rows[0].photo_retention_days;
-    }
+  let activeTier: 1 | 2 | 3 | 0 = 0;
+  if (preferences.preferredProvider === 'gemini') {
+    activeTier = tier2Avail
+      ? 2
+      : preferences.allowFallback && tier1Avail
+        ? 1
+        : tier3Avail
+          ? 3
+          : 0;
+  } else if (preferences.preferredProvider === 'anthropic') {
+    activeTier = tier1Avail
+      ? 1
+      : preferences.allowFallback && tier2Avail
+        ? 2
+        : tier3Avail
+          ? 3
+          : 0;
+  } else {
+    activeTier = tier1Avail ? 1 : tier2Avail ? 2 : tier3Avail ? 3 : 0;
   }
 
   return {
     mode: hasSupabaseConfig(env) && (claudeConfigured || Boolean(vertexConfig) || tier3Avail) ? 'live' : 'local-offline',
     userRole,
+    userEmail,
+    preferences,
     tier1Claude: {
       configured: claudeConfigured,
       available: tier1Avail,
-      model: claudeModel,
+      model: effectiveClaudeModel,
     },
     tier2Vertex: {
       configured: Boolean(vertexConfig),
       available: tier2Avail,
-      model: vertexConfig?.primaryModel || (env.VERTEX_PRIMARY_MODEL || 'gemini-4-neon'),
+      model: effectiveGeminiModel,
       thinkingLevel: vertexConfig?.thinkingLevel || (env.VERTEX_THINKING_LEVEL || 'XHIGH'),
       fallbackModel: vertexConfig?.fallbackModel || (env.VERTEX_FALLBACK_MODEL || 'gemini-4-hydrogen'),
     },
@@ -319,19 +425,37 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
   const teacherLimit = userRole === 'master' ? Math.max(baseTeacherLimit, claudeLimit) : baseTeacherLimit;
   const fallbackFrom: string[] = [];
   const deadlineMs = Date.now() + 90_000;
-
+  const effectiveRole: 'master' | 'teacher' = userRole === 'master' ? 'master' : 'teacher';
   const supabaseReady = hasSupabaseConfig(env);
 
-  // ---------------- TIER 1: Operator Anthropic Claude ----------------
-  const claudeKey = env.ANTHROPIC_API_KEY?.trim();
-  const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
-  if (!supabaseReady) {
-    fallbackFrom.push('tier1:ledger_unavailable');
-  } else if (!claudeKey) {
-    fallbackFrom.push('tier1:unconfigured');
-  } else if (isTierInCooldown(1)) {
-    fallbackFrom.push('tier1:cooldown');
-  } else {
+  const { preferences } = await loadTeacherProfileConfig(
+    env,
+    teacherId,
+    intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30),
+  );
+
+  const defaultClaudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
+  const claudeModel = resolveEffectiveModel(
+    preferences.preferredClaudeModel,
+    defaultClaudeModel,
+    CLAUDE_PRESET_IDS,
+    effectiveRole,
+  );
+
+  const tryTier1Claude = async (): Promise<{ data: T; meta: AiResponseMeta } | null> => {
+    const claudeKey = env.ANTHROPIC_API_KEY?.trim();
+    if (!supabaseReady) {
+      fallbackFrom.push('tier1:ledger_unavailable');
+      return null;
+    }
+    if (!claudeKey) {
+      fallbackFrom.push('tier1:unconfigured');
+      return null;
+    }
+    if (isTierInCooldown(1)) {
+      fallbackFrom.push('tier1:cooldown');
+      return null;
+    }
     const slotId = await reserveOperatorSlot(env, {
       teacherId,
       feature,
@@ -343,122 +467,165 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
     });
     if (!slotId) {
       fallbackFrom.push('tier1:quota_reached');
-    } else {
+      return null;
+    }
+    try {
+      const res = await callAnthropicMessages({
+        apiKey: claudeKey,
+        model: claudeModel,
+        system,
+        userPrompt,
+        image,
+        maxTokens: maxTokens ?? 4096,
+        deadlineMs,
+      });
+      const parsed = extractAndParseJson<T>(res.text);
+      await settleOperatorSlot(env, slotId, {
+        status: 'ok',
+        modelName: res.model,
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+      });
+      return {
+        data: parsed,
+        meta: {
+          tier: 1,
+          provider: 'anthropic',
+          model: res.model,
+          ...(fallbackFrom.length ? { fallbackFrom } : {}),
+        },
+      };
+    } catch (err) {
+      console.error('tier1_anthropic_failed', err);
+      if (err instanceof BadAiRequestError) {
+        await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier1:bad_request' });
+        throw err;
+      }
+      if (err instanceof IncompleteAiResponseError) {
+        await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier1:incomplete' });
+        throw err;
+      }
+      const isExhausted = err instanceof ProviderExhaustedError;
+      if (isExhausted) tripTierCooldown(1);
+      const code = isExhausted ? 'tier1:exhausted' : 'tier1:error';
+      fallbackFrom.push(code);
+      await settleOperatorSlot(env, slotId, {
+        status: isExhausted ? 'exhausted' : 'error',
+        errorCode: code,
+      });
+      return null;
+    }
+  };
+
+  const tryTier2Vertex = async (): Promise<{ data: T; meta: AiResponseMeta } | null> => {
+    let vertexCfg = null;
+    if (supabaseReady) {
       try {
-        const res = await callAnthropicMessages({
-          apiKey: claudeKey,
-          model: claudeModel,
-          system,
-          userPrompt,
-          image,
-          maxTokens: maxTokens ?? 4096,
-          deadlineMs,
-        });
-        const parsed = extractAndParseJson<T>(res.text);
-        await settleOperatorSlot(env, slotId, {
-          status: 'ok',
-          modelName: res.model,
-          inputTokens: res.inputTokens,
-          outputTokens: res.outputTokens,
-        });
-        return {
-          data: parsed,
-          meta: { tier: 1, provider: 'anthropic', model: res.model },
-        };
+        vertexCfg = parseVertexEnvConfig(env);
       } catch (err) {
-        console.error('tier1_anthropic_failed', err);
-        if (err instanceof BadAiRequestError) {
-          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier1:bad_request' });
-          throw err;
-        }
-        if (err instanceof IncompleteAiResponseError) {
-          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier1:incomplete' });
-          throw err;
-        }
-        const isExhausted = err instanceof ProviderExhaustedError;
-        if (isExhausted) tripTierCooldown(1);
-        const code = isExhausted ? 'tier1:exhausted' : 'tier1:error';
-        fallbackFrom.push(code);
-        await settleOperatorSlot(env, slotId, {
-          status: isExhausted ? 'exhausted' : 'error',
-          errorCode: code,
-        });
+        console.error('tier2_vertex_config_invalid', err);
+        fallbackFrom.push('tier2:config_error');
       }
     }
-  }
-
-  // ---------------- TIER 2: hmysclaude Vertex AI (Gemini Neon XHigh) ----------------
-  let vertexCfg = null;
-  if (supabaseReady) {
-    try {
-      vertexCfg = parseVertexEnvConfig(env);
-    } catch (err) {
-      console.error('tier2_vertex_config_invalid', err);
-      fallbackFrom.push('tier2:config_error');
+    if (!supabaseReady) {
+      fallbackFrom.push('tier2:ledger_unavailable');
+      return null;
     }
-  }
+    if (!vertexCfg) {
+      if (!fallbackFrom.includes('tier2:config_error')) fallbackFrom.push('tier2:unconfigured');
+      return null;
+    }
+    if (Date.now() >= vertexCfg.creditCutoffMs) {
+      fallbackFrom.push('tier2:expired');
+      return null;
+    }
+    if (isTierInCooldown(2)) {
+      fallbackFrom.push('tier2:cooldown');
+      return null;
+    }
+    const chosenGeminiModel = resolveEffectiveModel(
+      preferences.preferredGeminiModel,
+      vertexCfg.primaryModel,
+      GEMINI_PRESET_IDS,
+      effectiveRole,
+    );
+    const effectiveVertexCfg = { ...vertexCfg, primaryModel: chosenGeminiModel };
 
-  if (!supabaseReady) {
-    fallbackFrom.push('tier2:ledger_unavailable');
-  } else if (!vertexCfg) {
-    if (!fallbackFrom.includes('tier2:config_error')) fallbackFrom.push('tier2:unconfigured');
-  } else if (Date.now() >= vertexCfg.creditCutoffMs) {
-    fallbackFrom.push('tier2:expired');
-  } else if (isTierInCooldown(2)) {
-    fallbackFrom.push('tier2:cooldown');
-  } else {
     const slotId = await reserveOperatorSlot(env, {
       teacherId,
       feature,
       tier: 2,
       provider: 'vertex',
-      model: vertexCfg.primaryModel,
+      model: effectiveVertexCfg.primaryModel,
       tierLimit: vertexLimit,
       teacherLimit,
     });
     if (!slotId) {
       fallbackFrom.push('tier2:quota_reached');
-    } else {
-      try {
-        const res = await callVertexGemini({
-          config: vertexCfg,
-          system,
-          userPrompt,
-          image,
-          maxOutputTokens: maxTokens ?? 8192,
-          deadlineMs,
-        });
-        const parsed = extractAndParseJson<T>(res.text);
-        await settleOperatorSlot(env, slotId, {
-          status: 'ok',
-          modelName: res.model,
-          inputTokens: res.inputTokens,
-          outputTokens: res.outputTokens,
-        });
-        return {
-          data: parsed,
-          meta: { tier: 2, provider: 'vertex', model: res.model, fallbackFrom },
-        };
-      } catch (err) {
-        console.error('tier2_vertex_failed', err);
-        if (err instanceof BadAiRequestError) {
-          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier2:bad_request' });
-          throw err;
-        }
-        if (err instanceof IncompleteAiResponseError) {
-          await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier2:incomplete' });
-          throw err;
-        }
-        const isExhausted = err instanceof ProviderExhaustedError;
-        if (isExhausted) tripTierCooldown(2);
-        const code = isExhausted ? 'tier2:exhausted' : 'tier2:error';
-        fallbackFrom.push(code);
-        await settleOperatorSlot(env, slotId, {
-          status: isExhausted ? 'exhausted' : 'error',
-          errorCode: code,
-        });
-      }
+      return null;
     }
+    try {
+      const res = await callVertexGemini({
+        config: effectiveVertexCfg,
+        system,
+        userPrompt,
+        image,
+        maxOutputTokens: maxTokens ?? 8192,
+        deadlineMs,
+      });
+      const parsed = extractAndParseJson<T>(res.text);
+      await settleOperatorSlot(env, slotId, {
+        status: 'ok',
+        modelName: res.model,
+        inputTokens: res.inputTokens,
+        outputTokens: res.outputTokens,
+      });
+      return {
+        data: parsed,
+        meta: {
+          tier: 2,
+          provider: 'vertex',
+          model: res.model,
+          ...(fallbackFrom.length ? { fallbackFrom } : {}),
+        },
+      };
+    } catch (err) {
+      console.error('tier2_vertex_failed', err);
+      if (err instanceof BadAiRequestError) {
+        await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier2:bad_request' });
+        throw err;
+      }
+      if (err instanceof IncompleteAiResponseError) {
+        await settleOperatorSlot(env, slotId, { status: 'error', errorCode: 'tier2:incomplete' });
+        throw err;
+      }
+      const isExhausted = err instanceof ProviderExhaustedError;
+      if (isExhausted) tripTierCooldown(2);
+      const code = isExhausted ? 'tier2:exhausted' : 'tier2:error';
+      fallbackFrom.push(code);
+      await settleOperatorSlot(env, slotId, {
+        status: isExhausted ? 'exhausted' : 'error',
+        errorCode: code,
+      });
+      return null;
+    }
+  };
+
+  // Operator pool execution order honoring approved account's provider preference & fallback setting
+  const operatorPlan: Array<'anthropic' | 'vertex'> =
+    preferences.preferredProvider === 'gemini'
+      ? preferences.allowFallback
+        ? ['vertex', 'anthropic']
+        : ['vertex']
+      : preferences.preferredProvider === 'anthropic'
+        ? preferences.allowFallback
+          ? ['anthropic', 'vertex']
+          : ['anthropic']
+        : ['anthropic', 'vertex'];
+
+  for (const step of operatorPlan) {
+    const out = step === 'anthropic' ? await tryTier1Claude() : await tryTier2Vertex();
+    if (out) return out;
   }
 
   // ---------------- TIER 3: Teacher Personal API Key (BYOK) ----------------

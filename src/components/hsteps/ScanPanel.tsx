@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArrowDownCircle, Camera, Compass, Image as ImageIcon, Receipt, Scissors } from 'lucide-react';
+import { ArrowDownCircle, Camera, Compass, ExternalLink, Image as ImageIcon, Receipt, Scissors } from 'lucide-react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
@@ -13,6 +13,12 @@ import type {
 import { formatUnitCatalogForPrompt } from '../../lib/curriculum.ts';
 import { callScanAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineScan, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
+import {
+  DEFAULT_TEACHING_LINK_URL,
+  sanitizeTeachingLinkLabel,
+  sanitizeTeachingLinkUrl,
+} from '../../lib/modelCatalog.ts';
+import { EditableMathField } from '../EditableMathField.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
@@ -28,6 +34,8 @@ export function ScanPanel({
   core,
   studentCase,
   photo,
+  teachingLinkUrl,
+  teachingLinkLabel,
   onPickImageFile,
   onRecropImage,
   onRemoveImage,
@@ -41,6 +49,8 @@ export function ScanPanel({
   core: CurriculumCoreData;
   studentCase: StudentCase;
   photo: CroppedImageResult | null;
+  teachingLinkUrl?: string;
+  teachingLinkLabel?: string;
   onPickImageFile: (file: File) => void;
   onRecropImage: () => void;
   onRemoveImage: () => void;
@@ -61,6 +71,8 @@ export function ScanPanel({
   const unitMap = new Map(core.units.map((u) => [u.id, u]));
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const scan = studentCase.scan;
+  const safeTeachingUrl = sanitizeTeachingLinkUrl(teachingLinkUrl) ?? DEFAULT_TEACHING_LINK_URL;
+  const safeTeachingLabel = sanitizeTeachingLinkLabel(teachingLinkLabel);
 
   const runScanAi = async () => {
     if (!curUnit) {
@@ -273,22 +285,18 @@ export function ScanPanel({
 
       <div className="card">
         <h3><span className="step-num">1</span>핵심 문제 입력</h3>
-        <label htmlFor="scan-problem-input" className="field-label">문제 본문 (LaTeX $...$ 수식 지원)</label>
-        <textarea
+        <div className="field-label">문제 본문</div>
+        <EditableMathField
           id="scan-problem-input"
+          label="핵심 문제"
           value={scan.problem}
-          onChange={(e) =>
-            onUpdateCase((prev) => ({ ...prev, scan: { ...prev.scan, problem: e.target.value } }))
+          onChange={(next) =>
+            onUpdateCase((prev) => ({ ...prev, scan: { ...prev.scan, problem: next } }))
           }
           placeholder="예: (-2/3) ÷ (4/9) 를 계산하시오."
           rows={3}
+          editLabel={scan.problem.trim() ? '수정' : '입력'}
         />
-        {scan.problem.includes('$') && (
-          <div className="q-guide" style={{ marginTop: 10 }}>
-            <span className="hint" style={{ display: 'block', marginBottom: 4 }}>수식 미리보기</span>
-            <MathText text={scan.problem} />
-          </div>
-        )}
         {photo && (
           <div className="photo-thumb">
             <img src={photo.url} alt="첨부한 핵심 문제" />
@@ -422,7 +430,9 @@ export function ScanPanel({
                     >
                       <div className="row" style={{ gap: 6, marginBottom: 4 }}>
                         <span className="meta-tag">{pu ? pu.gradeLabel : '선수 개념'}</span>
-                        <strong style={{ fontSize: 14.5 }}>{p.concept}</strong>
+                        <strong style={{ fontSize: 14.5 }}>
+                          <MathText text={p.concept} />
+                        </strong>
                         {p.grade && (
                           <span className="meta-tag muted">
                             {p.grade === 'direct' ? '직접 선행' : '배경 지식'}
@@ -492,21 +502,20 @@ export function ScanPanel({
                       </div>
                     </div>
 
-                    <textarea
-                      aria-label={`질문 ${qIdx + 1} 내용`}
+                    <EditableMathField
                       value={q.text}
-                      onChange={(e) => updateQuestion(q.id, { text: e.target.value })}
+                      onChange={(next) => updateQuestion(q.id, { text: next })}
+                      label={`질문 ${qIdx + 1} 내용`}
                       rows={2}
-                      style={{ minHeight: 62 }}
+                      placeholder="학생에게 건넬 질문을 입력하세요."
                     />
-                    {q.text.includes('$') && (
-                      <div style={{ marginTop: 6, fontSize: 14.5 }}>
-                        <MathText text={q.text} />
-                      </div>
-                    )}
 
                     <div className="q-guide">
-                      {q.purpose && <div><strong>질문 의도:</strong> {q.purpose}</div>}
+                      {q.purpose && (
+                        <div>
+                          <strong>질문 의도:</strong> <MathText text={q.purpose} />
+                        </div>
+                      )}
                       {q.answer && (
                         <div>
                           <strong>예상 답:</strong> <MathText text={q.answer} />
@@ -519,7 +528,13 @@ export function ScanPanel({
                       )}
                       {q.lookFor && q.lookFor.length > 0 && (
                         <div className="hint" style={{ marginTop: 4 }}>
-                          관찰 포인트: {q.lookFor.join(' · ')}
+                          관찰 포인트:{' '}
+                          {q.lookFor.map((item, li) => (
+                            <span key={li}>
+                              {li > 0 ? ' · ' : ''}
+                              <MathText text={item} />
+                            </span>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -642,12 +657,24 @@ export function ScanPanel({
               icon={<Receipt size={16} />}
               onClick={onIssueReceipt}
             />
-            <Button
-              label="다음 단계: 사고 드러내기 (E)"
-              variant="secondary"
-              size="lg"
-              onClick={() => onGoStage('express')}
-            />
+            <div className="row" style={{ gap: 8 }}>
+              <Button
+                label={`${safeTeachingLabel} 수업 열기`}
+                variant="secondary"
+                size="lg"
+                icon={<ExternalLink size={16} aria-hidden="true" />}
+                href={safeTeachingUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                tooltip={`T · 수업 실행 단계 (${safeTeachingUrl}) 새 탭으로 열기`}
+              />
+              <Button
+                label="다음 단계: 사고 드러내기 (E)"
+                variant="secondary"
+                size="lg"
+                onClick={() => onGoStage('express')}
+              />
+            </div>
           </div>
         </>
       )}

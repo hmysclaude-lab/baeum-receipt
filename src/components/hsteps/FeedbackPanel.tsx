@@ -6,8 +6,48 @@ import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, StudentCase } from '../../types/domain.ts';
 import { callFeedbackAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { splitMathSegments } from '../../lib/math.ts';
 import { buildOfflineFeedback, SAMPLE_CASE_DATA, STRATEGIES_CATALOG } from '../../lib/offlineHsteps.ts';
+import { EditableMathField } from '../EditableMathField.tsx';
 import { MathText } from '../MathText.tsx';
+
+function truncateMathSafe(text: string, maxChars = 34): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  const segments = splitMathSegments(trimmed);
+  let out = '';
+  let visibleLen = 0;
+  let truncated = false;
+
+  for (const seg of segments) {
+    if (seg.kind === 'text') {
+      const remain = maxChars - visibleLen;
+      if (remain <= 0) {
+        truncated = true;
+        break;
+      }
+      if (seg.content.length <= remain) {
+        out += seg.content;
+        visibleLen += seg.content.length;
+      } else {
+        out += seg.content.slice(0, remain).trimEnd();
+        visibleLen = maxChars;
+        truncated = true;
+        break;
+      }
+    } else {
+      const estLen = Math.min(8, Math.max(3, seg.content.length));
+      if (visibleLen > 0 && visibleLen + estLen > maxChars + 4) {
+        truncated = true;
+        break;
+      }
+      out += seg.kind === 'display' ? `$$${seg.content}$$` : `$${seg.content}$`;
+      visibleLen += estLen;
+    }
+  }
+
+  return truncated ? `${out.trimEnd()}...` : out;
+}
 
 export function FeedbackPanel({
   core,
@@ -159,11 +199,15 @@ export function FeedbackPanel({
             <strong>S 출발점 반응 연동:</strong>
             {scanSignals.length > 0 ? (
               scanSignals.map((s, i) => (
-                <Badge
+                <span
                   key={i}
-                  label={`${s.sym} ${s.text.slice(0, 22)}`}
-                  variant={s.mark === 'o' ? 'success' : s.mark === 's' ? 'warning' : 'error'}
-                />
+                  className={`meta-tag scan-signal-chip ${
+                    s.mark === 'o' ? 'ok' : s.mark === 's' ? 'warn' : 'danger'
+                  }`}
+                >
+                  <span aria-hidden="true">{s.sym}</span>
+                  <MathText text={truncateMathSafe(s.text, 34)} />
+                </span>
               ))
             ) : (
               <span className="hint">Scan 단계에서 ○·△·✕를 표시하면 P 단계 프롬프트에 자동 반영됩니다.</span>
@@ -235,11 +279,11 @@ export function FeedbackPanel({
                     placeholder="전략 이름"
                     style={{ fontWeight: 700 }}
                   />
-                  <textarea
+                  <EditableMathField
+                    label={`전략 ${idx + 1} 적용 방법`}
                     rows={2}
-                    aria-label={`전략 ${idx + 1} 적용 방법`}
                     value={st.how}
-                    onChange={(e) =>
+                    onChange={(next) =>
                       onUpdateCase((prev) => ({
                         ...prev,
                         feedback: {
@@ -248,7 +292,7 @@ export function FeedbackPanel({
                             ? {
                                 ...prev.feedback.result,
                                 strategies: prev.feedback.result.strategies.map((x, i) =>
-                                  i === idx ? { ...x, how: e.target.value } : x,
+                                  i === idx ? { ...x, how: next } : x,
                                 ),
                               }
                             : null,
@@ -334,6 +378,12 @@ export function FeedbackPanel({
                 }
                 placeholder="예: 부호와 약분은 아주 정확해요. 뒤집을 수만 한 번 더 확인해 봐요."
               />
+              {fb.teacherMessage.includes('$') && (
+                <div className="q-guide" style={{ marginTop: 10 }}>
+                  <span className="hint" style={{ display: 'block', marginBottom: 4 }}>수식 미리보기</span>
+                  <MathText text={fb.teacherMessage} />
+                </div>
+              )}
             </div>
           </div>
 

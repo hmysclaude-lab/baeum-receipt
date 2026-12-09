@@ -1,27 +1,42 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronDown,
   ClipboardList,
   Compass,
+  ExternalLink,
   FolderClock,
   Home,
   KeyRound,
   LogIn,
+  LogOut,
   Settings,
   ShieldAlert,
   UserCheck,
 } from 'lucide-react';
+import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type {
   AiProviderStatus,
   CurriculumCoreData,
   CurriculumUnit,
   HStepsStage,
+  PreferredAiProvider,
   ReceiptSnapshot,
   ReconstructedItem,
   StudentCase,
+  TeacherPreferences,
 } from './types/domain.ts';
+import {
+  CLAUDE_MODEL_PRESETS,
+  DEFAULT_TEACHING_LINK_LABEL,
+  DEFAULT_TEACHING_LINK_URL,
+  GEMINI_MODEL_PRESETS,
+  sanitizeTeachingLinkLabel,
+  sanitizeTeachingLinkUrl,
+} from './lib/modelCatalog.ts';
 import { loadCurriculumCore } from './lib/curriculum.ts';
 import {
   clearLocalStudentCache,
@@ -31,6 +46,7 @@ import {
   loadCases,
   nextReceiptSerial,
   saveCaseRecord,
+  saveTeacherPreferences,
   uploadShortTermPhoto,
 } from './lib/api.ts';
 import { computeReviewReasons } from './lib/reviewQueue.ts';
@@ -55,9 +71,43 @@ import { PublicPrivacyPage } from './components/PublicPrivacyPage.tsx';
 
 type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'settings';
 
+const LOCAL_TEACHING_LINK_KEY = 'baeum_receipt_teaching_link_v1';
+
+const DEFAULT_PREFERENCES: TeacherPreferences = {
+  preferredProvider: 'auto',
+  preferredClaudeModel: null,
+  preferredGeminiModel: null,
+  allowFallback: true,
+  teachingLinkUrl: DEFAULT_TEACHING_LINK_URL,
+  teachingLinkLabel: DEFAULT_TEACHING_LINK_LABEL,
+};
+
+function readLocalTeachingLink(): { url: string; label: string } {
+  try {
+    const raw = localStorage.getItem(LOCAL_TEACHING_LINK_KEY);
+    if (!raw) return { url: DEFAULT_TEACHING_LINK_URL, label: DEFAULT_TEACHING_LINK_LABEL };
+    const parsed = JSON.parse(raw) as { url?: unknown; label?: unknown };
+    return {
+      url: sanitizeTeachingLinkUrl(parsed.url) || DEFAULT_TEACHING_LINK_URL,
+      label: sanitizeTeachingLinkLabel(parsed.label),
+    };
+  } catch {
+    return { url: DEFAULT_TEACHING_LINK_URL, label: DEFAULT_TEACHING_LINK_LABEL };
+  }
+}
+
+function writeLocalTeachingLink(url: string, label: string): void {
+  try {
+    localStorage.setItem(LOCAL_TEACHING_LINK_KEY, JSON.stringify({ url, label }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const DEFAULT_AI_STATUS: AiProviderStatus = {
   mode: 'local-offline',
   authState: 'signed_out',
+  preferences: DEFAULT_PREFERENCES,
   tier1Claude: { configured: false, available: false, model: 'claude-opus-5-5' },
   tier2Vertex: {
     configured: false,
@@ -106,6 +156,13 @@ function TeacherWorkspaceApp() {
   const [activeCase, setActiveCase] = useState<StudentCase>(() => createBlankCase());
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>(DEFAULT_AI_STATUS);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [userDisplayName, setUserDisplayName] = useState<string | null>(null);
+  const [localTeachingLink, setLocalTeachingLink] = useState<{ url: string; label: string }>(() =>
+    readLocalTeachingLink(),
+  );
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [quickPrefBusy, setQuickPrefBusy] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [photoRetentionDays, setPhotoRetentionDays] = useState(14);
 
   // Photos (in-memory cropped preview + optional Supabase short-term photo ID)
@@ -159,8 +216,17 @@ function TeacherWorkspaceApp() {
 
     const sb = getSupabase();
     if (sb) {
+      const applyUserMeta = (user: { email?: string; user_metadata?: Record<string, unknown> } | null | undefined) => {
+        setUserEmail(user?.email || null);
+        const meta = user?.user_metadata || {};
+        const name =
+          (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
+          (typeof meta.name === 'string' && meta.name.trim()) ||
+          null;
+        setUserDisplayName(name);
+      };
       sb.auth.getSession().then(({ data }) => {
-        setUserEmail(data.session?.user?.email || null);
+        applyUserMeta(data.session?.user);
       });
       const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
         if (event === 'SIGNED_OUT') {
@@ -170,11 +236,12 @@ function TeacherWorkspaceApp() {
           setScanPhoto(null);
           setExpressPhoto(null);
           setExpressPhotoExpiresAt(null);
+          setAccountMenuOpen(false);
           setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
         } else if (event === 'SIGNED_IN') {
           setOauthError(null);
         }
-        setUserEmail(session?.user?.email || null);
+        applyUserMeta(session?.user);
         loadCases().then((list) => setCases(list));
         refreshStatus();
       });
@@ -185,6 +252,24 @@ function TeacherWorkspaceApp() {
     }
     return () => window.removeEventListener('pageshow', onPageShow);
   }, [refreshStatus, showToast]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAccountMenuOpen(false);
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [accountMenuOpen]);
 
   const handleQuickGoogleLogin = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -212,9 +297,60 @@ function TeacherWorkspaceApp() {
     if (sb) await sb.auth.signOut();
     clearLocalStudentCache();
     setUserEmail(null);
+    setUserDisplayName(null);
+    setAccountMenuOpen(false);
     setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
     showToast('로그아웃하고 이 기기의 임시 학생 캐시를 비웠습니다.');
   }, [showToast]);
+
+  const effectivePreferences: TeacherPreferences = useMemo(() => {
+    if (userEmail && aiStatus.authState === 'authorized' && aiStatus.preferences) {
+      return aiStatus.preferences;
+    }
+    return {
+      ...DEFAULT_PREFERENCES,
+      teachingLinkUrl: localTeachingLink.url,
+      teachingLinkLabel: localTeachingLink.label,
+    };
+  }, [userEmail, aiStatus.authState, aiStatus.preferences, localTeachingLink]);
+
+  const handleSavePreferences = useCallback(
+    async (patch: Partial<TeacherPreferences>) => {
+      if (userEmail && aiStatus.authState === 'authorized') {
+        setQuickPrefBusy(true);
+        try {
+          const res = await saveTeacherPreferences(patch);
+          setAiStatus((prev) => ({ ...prev, preferences: res.preferences }));
+          await refreshStatus();
+          showToast('계정 설정을 저장했습니다.');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : '계정 설정 저장에 실패했습니다.');
+          throw err;
+        } finally {
+          setQuickPrefBusy(false);
+        }
+        return;
+      }
+      if (patch.teachingLinkUrl !== undefined || patch.teachingLinkLabel !== undefined) {
+        const nextUrl =
+          patch.teachingLinkUrl !== undefined
+            ? sanitizeTeachingLinkUrl(patch.teachingLinkUrl)
+            : localTeachingLink.url;
+        if (!nextUrl) {
+          showToast('https:// 또는 http://로 시작하는 올바른 주소를 입력해 주세요.');
+          return;
+        }
+        const nextLabel =
+          patch.teachingLinkLabel !== undefined
+            ? sanitizeTeachingLinkLabel(patch.teachingLinkLabel)
+            : localTeachingLink.label;
+        writeLocalTeachingLink(nextUrl, nextLabel);
+        setLocalTeachingLink({ url: nextUrl, label: nextLabel });
+        showToast(`로컬 설정에 T 단계 링크(${nextLabel})를 저장했습니다.`);
+      }
+    },
+    [userEmail, aiStatus.authState, localTeachingLink, refreshStatus, showToast],
+  );
 
   const persistCase = useCallback((next: StudentCase) => {
     saveCaseRecord(next)
@@ -562,25 +698,17 @@ function TeacherWorkspaceApp() {
     setReceiptSnapshot(snap);
   };
 
-  const activeTierLabel =
-    aiStatus.activeTier === 1
-      ? 'Claude Opus 5.5'
-      : aiStatus.activeTier === 2
-        ? 'Vertex Gemini Neon'
-        : aiStatus.activeTier === 3
-          ? '개인 API 키'
-          : '오프라인 · 키 설정';
-
-  const activeTierShortLabel =
-    aiStatus.activeTier === 1
-      ? 'Opus 5.5'
-      : aiStatus.activeTier === 2
-        ? 'Gemini'
-        : aiStatus.activeTier === 3
-          ? '개인 키'
-          : 'AI 설정';
-
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
+  const accountLabelFull = userDisplayName || (userEmail ? userEmail.split('@')[0] : '');
+  const accountLabelShort = accountLabelFull.length > 10 ? `${accountLabelFull.slice(0, 9)}…` : accountLabelFull;
+  const activeModelSummary =
+    aiStatus.activeTier === 1
+      ? `Claude · ${aiStatus.tier1Claude.model}`
+      : aiStatus.activeTier === 2
+        ? `Gemini · ${aiStatus.tier2Vertex.model}`
+        : aiStatus.activeTier === 3
+          ? '개인 API 키 사용 중'
+          : '오프라인 · 키 설정 필요';
 
   return (
     <>
@@ -703,34 +831,148 @@ function TeacherWorkspaceApp() {
                 <span className="auth-label-full">{authBusy ? '이동 중...' : 'Google 로그인'}</span>
                 <span className="auth-label-short">{authBusy ? '이동' : '로그인'}</span>
               </button>
-            ) : isUnauthorizedAccount ? (
-              <button
-                type="button"
-                className="auth-quick-btn is-warning"
-                onClick={() => setNav('settings')}
-                aria-label={`미승인 계정 ${userEmail} 설정 보기`}
-              >
-                <ShieldAlert size={15} aria-hidden="true" />
-                <span className="auth-label-full">미승인 계정</span>
-                <span className="auth-label-short">미승인</span>
-              </button>
             ) : (
-              <button
-                type="button"
-                className="auth-quick-btn is-authed"
-                onClick={() => setNav('settings')}
-                aria-label={`로그인 계정 ${userEmail} 설정 보기`}
-              >
-                <UserCheck size={15} aria-hidden="true" />
-                <span className="auth-label-full">{aiStatus.userRole === 'master' ? '마스터' : '교사 계정'}</span>
-                <span className="auth-label-short">{aiStatus.userRole === 'master' ? '마스터' : '교사'}</span>
-              </button>
+              <div className="account-menu-wrap" ref={accountMenuRef}>
+                <button
+                  type="button"
+                  className={`auth-quick-btn ${isUnauthorizedAccount ? 'is-warning' : 'is-authed'}`}
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="dialog"
+                  aria-label={`로그인 계정 ${accountLabelFull} 메뉴 열기`}
+                  onClick={() => setAccountMenuOpen((v) => !v)}
+                >
+                  {isUnauthorizedAccount ? (
+                    <ShieldAlert size={15} aria-hidden="true" />
+                  ) : (
+                    <span className={`tier-dot ${aiStatus.activeTier ? `t${aiStatus.activeTier}` : ''}`} aria-hidden="true" />
+                  )}
+                  <span className="auth-label-full">{accountLabelFull}</span>
+                  <span className="auth-label-short">{accountLabelShort}</span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </button>
+
+                {accountMenuOpen && (
+                  <div className="account-popover" role="dialog" aria-label="계정 및 AI 모델 빠른 전환">
+                    <div className="account-popover-head">
+                      <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                        <UserCheck size={15} color="var(--accent)" aria-hidden="true" />
+                        <strong style={{ fontSize: 14 }}>{accountLabelFull}</strong>
+                        {isUnauthorizedAccount ? (
+                          <Badge label="미승인" variant="warning" />
+                        ) : aiStatus.userRole === 'master' ? (
+                          <Badge label="마스터" variant="info" />
+                        ) : (
+                          <Badge label="승인 교사" variant="success" />
+                        )}
+                      </div>
+                      <div className="hint" style={{ wordBreak: 'break-all' }}>{userEmail}</div>
+                      <div className="hint" style={{ marginTop: 4 }}>현재 활성: {activeModelSummary}</div>
+                    </div>
+
+                    {!isUnauthorizedAccount && (
+                      <div className="account-popover-section">
+                        <div className="field-label" style={{ marginBottom: 6 }}>빠른 AI 제공자 전환</div>
+                        <SegmentedControl
+                          label="빠른 AI 제공자 선택"
+                          size="md"
+                          value={effectivePreferences.preferredProvider}
+                          onChange={(val) => {
+                            const next: PreferredAiProvider =
+                              val === 'anthropic' || val === 'gemini' ? val : 'auto';
+                            handleSavePreferences({ preferredProvider: next }).catch(() => {});
+                          }}
+                        >
+                          <SegmentedControlItem value="auto" label="자동" />
+                          <SegmentedControlItem value="anthropic" label="Claude" />
+                          <SegmentedControlItem value="gemini" label="Gemini" />
+                        </SegmentedControl>
+
+                        {effectivePreferences.preferredProvider !== 'gemini' && (
+                          <div style={{ marginTop: 10 }}>
+                            <label htmlFor="quick-claude-model" className="field-label">Claude 모델</label>
+                            <select
+                              id="quick-claude-model"
+                              disabled={quickPrefBusy}
+                              value={effectivePreferences.preferredClaudeModel || aiStatus.tier1Claude.model}
+                              onChange={(e) =>
+                                handleSavePreferences({ preferredClaudeModel: e.target.value }).catch(() => {})
+                              }
+                            >
+                              {CLAUDE_MODEL_PRESETS.map((m) => (
+                                <option key={m.id} value={m.id}>{m.label}</option>
+                              ))}
+                              {effectivePreferences.preferredClaudeModel &&
+                                !CLAUDE_MODEL_PRESETS.some((m) => m.id === effectivePreferences.preferredClaudeModel) && (
+                                  <option value={effectivePreferences.preferredClaudeModel}>
+                                    {effectivePreferences.preferredClaudeModel} (직접 지정)
+                                  </option>
+                                )}
+                            </select>
+                          </div>
+                        )}
+
+                        {effectivePreferences.preferredProvider !== 'anthropic' && (
+                          <div style={{ marginTop: 10 }}>
+                            <label htmlFor="quick-gemini-model" className="field-label">Gemini 모델</label>
+                            <select
+                              id="quick-gemini-model"
+                              disabled={quickPrefBusy}
+                              value={effectivePreferences.preferredGeminiModel || aiStatus.tier2Vertex.model}
+                              onChange={(e) =>
+                                handleSavePreferences({ preferredGeminiModel: e.target.value }).catch(() => {})
+                              }
+                            >
+                              {GEMINI_MODEL_PRESETS.map((m) => (
+                                <option key={m.id} value={m.id}>{m.label}</option>
+                              ))}
+                              {effectivePreferences.preferredGeminiModel &&
+                                !GEMINI_MODEL_PRESETS.some((m) => m.id === effectivePreferences.preferredGeminiModel) && (
+                                  <option value={effectivePreferences.preferredGeminiModel}>
+                                    {effectivePreferences.preferredGeminiModel} (직접 지정)
+                                  </option>
+                                )}
+                            </select>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="account-popover-section">
+                      <a
+                        className="account-popover-link"
+                        href={effectivePreferences.teachingLinkUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => setAccountMenuOpen(false)}
+                      >
+                        <ExternalLink size={15} aria-hidden="true" />
+                        <span>T 단계 · {effectivePreferences.teachingLinkLabel} 새 탭 열기</span>
+                      </a>
+                    </div>
+
+                    <div className="account-popover-foot">
+                      <Button
+                        label="설정 열기"
+                        variant="secondary"
+                        size="md"
+                        icon={<Settings size={14} />}
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          setNav('settings');
+                        }}
+                      />
+                      <Button
+                        label="로그아웃"
+                        variant="ghost"
+                        size="md"
+                        icon={<LogOut size={14} />}
+                        onClick={handleSignOut}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
-            <button type="button" className="tier-status-btn" onClick={() => setNav('settings')}>
-              <span className={`tier-dot ${aiStatus.activeTier ? `t${aiStatus.activeTier}` : ''}`} aria-hidden="true" />
-              <span className="tier-status-label tier-label-full">{activeTierLabel}</span>
-              <span className="tier-status-label tier-label-short">{activeTierShortLabel}</span>
-            </button>
           </div>
         </header>
 
@@ -780,6 +1022,8 @@ function TeacherWorkspaceApp() {
                 <HomeView
                   core={core}
                   cases={cases}
+                  teachingLinkUrl={effectivePreferences.teachingLinkUrl}
+                  teachingLinkLabel={effectivePreferences.teachingLinkLabel}
                   onStartFromFile={handleStartFromHomeFile}
                   onStartDirect={() => {
                     setActiveCase(createBlankCase(activeCase.unitId));
@@ -801,6 +1045,8 @@ function TeacherWorkspaceApp() {
                   scanPhoto={scanPhoto}
                   expressPhoto={expressPhoto}
                   expressPhotoExpiresAt={expressPhotoExpiresAt}
+                  teachingLinkUrl={effectivePreferences.teachingLinkUrl}
+                  teachingLinkLabel={effectivePreferences.teachingLinkLabel}
                   onPickPhoto={handlePickPhoto}
                   onRecropPhoto={(slot) => {
                     const p = slot === 'scan' ? scanPhoto : expressPhoto;
@@ -882,8 +1128,10 @@ function TeacherWorkspaceApp() {
                 <SettingsView
                   aiStatus={aiStatus}
                   userEmail={userEmail}
+                  preferences={effectivePreferences}
                   photoRetentionDays={photoRetentionDays}
                   onChangeRetentionLocal={setPhotoRetentionDays}
+                  onSavePreferences={handleSavePreferences}
                   onRefreshStatus={refreshStatus}
                   onToast={showToast}
                 />

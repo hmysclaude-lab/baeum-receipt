@@ -8,6 +8,39 @@ export type ScanMark = '' | 'o' | 's' | 'x';
 export type VariantDifficulty = 'same' | 'similar' | 'harder';
 export type VariantResponseKind = 'multiple-choice' | 'math-input' | 'text-input' | 'essay';
 export type AiFeature = 'scan' | 'express' | 'feedback' | 'simpler_question' | 'reconstruct';
+export type PreferredAiProvider = 'auto' | 'anthropic' | 'gemini';
+
+export interface TeacherPreferences {
+  preferredProvider: PreferredAiProvider;
+  preferredClaudeModel: string | null;
+  preferredGeminiModel: string | null;
+  allowFallback: boolean;
+  teachingLinkUrl: string;
+  teachingLinkLabel: string;
+}
+
+export interface VariantStrokePoint {
+  x: number;
+  y: number;
+}
+
+export interface VariantStroke {
+  id: string;
+  tool: 'pen' | 'highlighter' | 'line' | 'rect' | 'ellipse';
+  color: string;
+  width: number;
+  points: VariantStrokePoint[];
+}
+
+export interface VariantAttemptState {
+  value?: string;
+  selectedId?: string;
+  checked: boolean;
+  correct: boolean | null;
+  selfVerdict?: 'correct' | 'wrong' | null;
+  checkedAt?: string | null;
+  strokes: VariantStroke[];
+}
 
 export interface OfficialCourse {
   id: string;
@@ -268,6 +301,7 @@ export interface ReconstructedItem {
   figure?: FigureSpec | null;
   figureGuardWarning?: string | null;
   needsRecheck?: boolean;
+  attempt?: VariantAttemptState;
   providerTier?: 1 | 2 | 3 | 0;
   modelUsed?: string;
   createdAt?: string;
@@ -276,6 +310,7 @@ export interface ReconstructedItem {
 export interface ReflectState {
   originalProblem: string;
   difficulty: VariantDifficulty;
+  responseKind?: VariantResponseKind | 'auto';
   batchCount: number;
   items: ReconstructedItem[];
   selectedItemId: string | null;
@@ -385,6 +420,8 @@ export interface AiProviderStatus {
   mode: 'live' | 'local-offline';
   authState?: 'authorized' | 'unauthorized' | 'signed_out' | 'network_error';
   userRole?: 'master' | 'teacher';
+  userEmail?: string;
+  preferences?: TeacherPreferences;
   tier1Claude: {
     configured: boolean;
     available: boolean;

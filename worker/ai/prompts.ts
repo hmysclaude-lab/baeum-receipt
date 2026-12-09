@@ -258,10 +258,15 @@ export function buildReconstructPrompt(input: {
   diagnosis?: string;
   correctAnswer?: string;
   difficulty: VariantDifficulty;
+  responseKind?: 'auto' | 'multiple-choice' | 'math-input' | 'text-input' | 'essay';
   count: number;
   existingSummaries: string[];
 }): string {
   const figureExemplarJson = JSON.stringify(PROMPT_FIGURE_EXEMPLAR);
+  const responseKindRule =
+    input.responseKind && input.responseKind !== 'auto'
+      ? `2. responseKind는 반드시 "${input.responseKind}" 로 고정해 출제한다.`
+      : '2. responseKind는 문제 성격에 맞춰 선택: "multiple-choice", "math-input", "text-input", "essay" 중 하나.';
   return `[단원] ${input.unitLabel}
 [원본 문제]
 ${fenceUntrusted('original_problem', input.originalProblem || '(첨부 사진 속 문제를 읽는다. 학생 풀이는 무시)')}
@@ -273,7 +278,7 @@ ${fenceUntrusted('original_problem', input.originalProblem || '(첨부 사진 �
 
 Atimath 동형문항 재구성 규칙:
 1. 모든 수식은 KaTeX 표준 LaTeX($...$)로 작성한다. JSON 문자열 안의 역슬래시는 반드시 두 번(\\\\times, \\\\frac, \\\\sqrt, \\\\begin 등) 이스케이프한다.
-2. responseKind는 문제 성격에 맞춰 선택: "multiple-choice", "math-input", "text-input", "essay" 중 하나.
+${responseKindRule}
    - multiple-choice이면 choices에 id "1"~"4"(또는 "5") 보기 4~5개와 answer.choiceId 지정. 아니면 choices=[], answer.choiceId="".
 3. 출제 전 스스로 끝까지 검산하여 정답·보기·해설에 오류가 없게 한다. 순수 수 계산이면 checkExpr에 오직 숫자, 공백, + - * / ( ) . 만 사용하여 사칙연산 검산식을 넣는다(음수는 괄호로 감싸기 예: "(-4/5)/(8/15)", 암묵적 곱셈 2(3+4) 금지).
 4. hint(정답 미노출 첫 실마리 1문장), analysis({strategy, commonMistake}), solutionSteps(2~5단계), explanation(핵심 정리), keptCondition(유지/변형 조건 30자 안팎)을 모두 채운다.

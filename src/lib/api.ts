@@ -9,7 +9,9 @@ import type {
   ScanResult,
   StoredReceipt,
   StudentCase,
+  TeacherPreferences,
   VariantDifficulty,
+  VariantResponseKind,
 } from '../types/domain.ts';
 import { getAccessToken, getSupabase, isSupabaseConfigured } from './supabase.ts';
 import { verifyCalculationExpr } from './math.ts';
@@ -297,6 +299,7 @@ export async function callReconstructAi(payload: {
   diagnosis?: string;
   correctAnswer?: string;
   difficulty: VariantDifficulty;
+  responseKind?: VariantResponseKind | 'auto';
   count: number;
   existingSummaries: string[];
   image?: { base64: string; mimeType: string } | null;
@@ -312,6 +315,7 @@ export async function callReconstructAi(payload: {
       diagnosis: payload.diagnosis,
       correctAnswer: payload.correctAnswer,
       difficulty: payload.difficulty,
+      responseKind: payload.responseKind || 'auto',
       count: payload.count,
       existingSummaries: payload.existingSummaries,
       image: payload.image,
@@ -825,5 +829,14 @@ export async function savePhotoRetentionDays(photoRetentionDays: number): Promis
   await apiFetch('/api/settings/retention', {
     method: 'PUT',
     body: JSON.stringify({ photoRetentionDays }),
+  });
+}
+
+export async function saveTeacherPreferences(
+  patch: Partial<TeacherPreferences>,
+): Promise<{ ok: boolean; preferences: TeacherPreferences }> {
+  return apiFetch('/api/settings/preferences', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
   });
 }

@@ -24,6 +24,7 @@ import type {
 import { formatUnitCatalogForPrompt, getPrereqLevels } from '../../lib/curriculum.ts';
 import { callExpressAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineExpress, ERROR_TYPES, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
+import { EditableMathField } from '../EditableMathField.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
@@ -272,15 +273,17 @@ export function ExpressPanel({
       <div className="grid-2">
         <div className="card">
           <h3><span className="step-num">1</span>문제 <span className="hint">(선택)</span></h3>
-          <label htmlFor="express-problem-input" className="field-label">학생이 푼 문제</label>
-          <textarea
+          <div className="field-label">학생이 푼 문제</div>
+          <EditableMathField
             id="express-problem-input"
+            label="학생이 푼 문제"
             value={ex.problem}
-            onChange={(e) =>
-              onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, problem: e.target.value } }))
+            onChange={(next) =>
+              onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, problem: next } }))
             }
             placeholder="학생이 푼 문제를 적거나 Scan 단계에서 가져오세요."
             rows={3}
+            editLabel={ex.problem.trim() ? '수정' : '입력'}
           />
           <div className="row" style={{ marginTop: 10 }}>
             <Button
@@ -454,22 +457,25 @@ export function ExpressPanel({
                       <span>실제 학생 풀이와 대조 확인함</span>
                     </label>
                   </div>
-                  <textarea
+                  <EditableMathField
                     id="express-transcript-input"
+                    label="손글씨 인식 원문"
+                    editLabel="원문 수정"
+                    rows={4}
+                    monospace
                     value={ex.result.transcript}
-                    onChange={(e) =>
+                    onChange={(next) =>
                       onUpdateCase((prev) => ({
                         ...prev,
                         express: {
                           ...prev.express,
                           result: prev.express.result
-                            ? { ...prev.express.result, transcript: e.target.value, transcriptConfirmed: false }
+                            ? { ...prev.express.result, transcript: next, transcriptConfirmed: false }
                             : null,
                         },
                       }))
                     }
-                    rows={4}
-                    style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13.5 }}
+                    placeholder="인식된 학생 풀이 원문이 여기에 표시됩니다."
                   />
                   <div style={{ marginTop: 10 }}>
                     <Button
@@ -490,8 +496,14 @@ export function ExpressPanel({
                   {ex.result.understandingEvidence.map((ev, i) => (
                     <div key={i} className="evidence-quote">
                       <Badge label={`${ev.segmentId} · 이해 근거`} variant="success" />
-                      <blockquote>{ev.quote}</blockquote>
-                      <div>{ev.interpretation}</div>
+                      <blockquote>
+                        <MathText text={ev.quote} />
+                      </blockquote>
+                      {ev.interpretation && (
+                        <div>
+                          <MathText text={ev.interpretation} />
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -503,7 +515,14 @@ export function ExpressPanel({
                   {ex.result.errorObservations.map((obs, i) => (
                     <div key={i} className="evidence-quote err">
                       <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-                        <Badge label={`${obs.segmentId} · ${obs.label}`} variant="error" />
+                        <Badge
+                          label={
+                            <>
+                              {obs.segmentId} · <MathText text={obs.label} />
+                            </>
+                          }
+                          variant="error"
+                        />
                         <div className="row" style={{ gap: 6 }}>
                           <button
                             type="button"
@@ -553,8 +572,12 @@ export function ExpressPanel({
                           </button>
                         </div>
                       </div>
-                      <blockquote>{obs.quote}</blockquote>
-                      <div>{obs.reason}</div>
+                      <blockquote>
+                        <MathText text={obs.quote} />
+                      </blockquote>
+                      <div>
+                        <MathText text={obs.reason} />
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -605,38 +628,44 @@ export function ExpressPanel({
                     >
                       학생 답
                     </label>
-                    <input
+                    <EditableMathField
                       id="express-student-answer"
-                      type="text"
+                      label="학생 답"
+                      multiline={false}
+                      compact
                       value={ex.result.studentAnswer}
-                      onChange={(e) =>
+                      onChange={(next) =>
                         onUpdateCase((prev) => ({
                           ...prev,
                           express: {
                             ...prev.express,
-                            result: prev.express.result ? { ...prev.express.result, studentAnswer: e.target.value } : null,
+                            result: prev.express.result ? { ...prev.express.result, studentAnswer: next } : null,
                           },
                         }))
                       }
+                      placeholder="학생 답"
                     />
                   </div>
                   <div>
                     <label htmlFor="express-correct-answer" className="field-label" style={{ color: 'var(--ok)' }}>
                       정답 (교사 검산 필수)
                     </label>
-                    <input
+                    <EditableMathField
                       id="express-correct-answer"
-                      type="text"
+                      label="정답 (교사 검산 필수)"
+                      multiline={false}
+                      compact
                       value={ex.result.correctAnswer}
-                      onChange={(e) =>
+                      onChange={(next) =>
                         onUpdateCase((prev) => ({
                           ...prev,
                           express: {
                             ...prev.express,
-                            result: prev.express.result ? { ...prev.express.result, correctAnswer: e.target.value } : null,
+                            result: prev.express.result ? { ...prev.express.result, correctAnswer: next } : null,
                           },
                         }))
                       }
+                      placeholder="정답"
                     />
                   </div>
                 </div>
@@ -668,19 +697,21 @@ export function ExpressPanel({
 
                 <div>
                   <label htmlFor="express-diagnosis" className="field-label">1. 왜 틀렸지? (관찰 가설)</label>
-                  <textarea
+                  <EditableMathField
                     id="express-diagnosis"
+                    label="1. 왜 틀렸지? (관찰 가설)"
                     rows={2}
                     value={ex.result.diagnosis}
-                    onChange={(e) =>
+                    onChange={(next) =>
                       onUpdateCase((prev) => ({
                         ...prev,
                         express: {
                           ...prev.express,
-                          result: prev.express.result ? { ...prev.express.result, diagnosis: e.target.value } : null,
+                          result: prev.express.result ? { ...prev.express.result, diagnosis: next } : null,
                         },
                       }))
                     }
+                    placeholder="관찰된 오류 가설을 입력하세요."
                   />
                 </div>
 
@@ -711,24 +742,31 @@ export function ExpressPanel({
                       ) : null;
                     })}
                   </select>
-                  {ex.result.rootConcept && <div className="hint" style={{ marginTop: 4 }}>{ex.result.rootConcept}</div>}
+                  {ex.result.rootConcept && (
+                    <div className="hint" style={{ marginTop: 4 }}>
+                      <MathText text={ex.result.rootConcept} />
+                    </div>
+                  )}
                 </div>
 
                 <div>
                   <label htmlFor="express-remedy" className="field-label">3. 무엇을 보완할까?</label>
-                  <input
+                  <EditableMathField
                     id="express-remedy"
-                    type="text"
+                    label="3. 무엇을 보완할까?"
+                    multiline={false}
+                    compact
                     value={ex.result.remedy}
-                    onChange={(e) =>
+                    onChange={(next) =>
                       onUpdateCase((prev) => ({
                         ...prev,
                         express: {
                           ...prev.express,
-                          result: prev.express.result ? { ...prev.express.result, remedy: e.target.value } : null,
+                          result: prev.express.result ? { ...prev.express.result, remedy: next } : null,
                         },
                       }))
                     }
+                    placeholder="보완할 학습 내용을 입력하세요."
                   />
                 </div>
               </div>
@@ -739,21 +777,24 @@ export function ExpressPanel({
               <label htmlFor="express-student-analysis" className="field-label">
                 영수증 한마디 <span className="hint">(학생 열람용 · 정답 미노출)</span>
               </label>
-              <textarea
-                id="express-student-analysis"
-                rows={2}
-                value={ex.result.analysis}
-                onChange={(e) =>
-                  onUpdateCase((prev) => ({
-                    ...prev,
-                    express: {
-                      ...prev.express,
-                      result: prev.express.result ? { ...prev.express.result, analysis: e.target.value } : null,
-                    },
-                  }))
-                }
-                style={{ marginBottom: 14 }}
-              />
+              <div style={{ marginBottom: 14 }}>
+                <EditableMathField
+                  id="express-student-analysis"
+                  label="영수증 한마디"
+                  rows={2}
+                  value={ex.result.analysis}
+                  onChange={(next) =>
+                    onUpdateCase((prev) => ({
+                      ...prev,
+                      express: {
+                        ...prev.express,
+                        result: prev.express.result ? { ...prev.express.result, analysis: next } : null,
+                      },
+                    }))
+                  }
+                  placeholder="학생 영수증 상단에 표시할 안내 문구"
+                />
+              </div>
 
               {ex.result.questions.map((q, qIdx) => {
                 const checked = ex.selectedIds.includes(q.id);
@@ -782,11 +823,11 @@ export function ExpressPanel({
                       <span className="meta-tag">{q.kind}</span>
                       {qu && <span className="meta-tag muted">{qu.shortGrade} {qu.name}</span>}
                     </div>
-                    <textarea
-                      aria-label={`질문 ${qIdx + 1} 내용`}
+                    <EditableMathField
+                      label={`질문 ${qIdx + 1} 내용`}
                       rows={2}
                       value={q.text}
-                      onChange={(e) =>
+                      onChange={(next) =>
                         onUpdateCase((prev) => ({
                           ...prev,
                           express: {
@@ -795,22 +836,21 @@ export function ExpressPanel({
                               ? {
                                   ...prev.express.result,
                                   questions: prev.express.result.questions.map((x) =>
-                                    x.id === q.id ? { ...x, text: e.target.value } : x,
+                                    x.id === q.id ? { ...x, text: next } : x,
                                   ),
                                 }
                               : null,
                           },
                         }))
                       }
-                      style={{ minHeight: 62 }}
+                      placeholder="학생에게 던질 질문을 입력하세요."
                     />
-                    {q.text.includes('$') && (
-                      <div style={{ marginTop: 6, fontSize: 14.5 }}>
-                        <MathText text={q.text} />
-                      </div>
-                    )}
                     <div className="q-guide">
-                      {q.purpose && <div><strong>의도:</strong> {q.purpose}</div>}
+                      {q.purpose && (
+                        <div>
+                          <strong>의도:</strong> <MathText text={q.purpose} />
+                        </div>
+                      )}
                       {q.answer && (
                         <div>
                           <strong>예상 답:</strong> <MathText text={q.answer} />
@@ -914,6 +954,33 @@ export function ExpressPanel({
                   </div>
                 </div>
               )}
+
+              {ex.customQuestions.map((cq, ci) => (
+                <div key={ci} className="q-card">
+                  <div className="q-head">
+                    <span className="meta-tag muted">교사 질문</span>
+                    <div style={{ marginLeft: 'auto' }}>
+                      <Button
+                        label="삭제"
+                        variant="ghost"
+                        size="lg"
+                        onClick={() =>
+                          onUpdateCase((prev) => ({
+                            ...prev,
+                            express: {
+                              ...prev.express,
+                              customQuestions: prev.express.customQuestions.filter((_, i) => i !== ci),
+                            },
+                          }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <div style={{ fontWeight: 650 }}>
+                    <MathText text={cq} />
+                  </div>
+                </div>
+              ))}
 
               <div className="row" style={{ marginTop: 12 }}>
                 <input

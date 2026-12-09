@@ -14,7 +14,9 @@ import { decryptPersonalKey, encryptPersonalKey, verifyTeacherAuth } from '../wo
 import { detectImageMime, safeStoragePath } from '../worker/routes/photos.ts';
 import { pickStudentSafeSnapshot } from '../worker/routes/receipts.ts';
 import { handleAiRoute } from '../worker/routes/ai.ts';
+import { handleSettingsRoute } from '../worker/routes/settings.ts';
 import { buildSecurityHeaders } from '../worker/securityHeaders.ts';
+import { sanitizeTeachingLinkUrl, sanitizeTeachingLinkLabel } from '../src/lib/modelCatalog.ts';
 import { PROMPT_FIGURE_EXEMPLAR } from '../worker/ai/prompts.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../src/lib/reviewQueue.ts';
 import { createBlankCase, SAMPLE_CASE_DATA } from '../src/lib/offlineHsteps.ts';
@@ -296,7 +298,7 @@ describe('Security: AI route authentication & fail-closed waterfall (A1-1, A1-2,
     expect(data.ok).toBe(true);
     expect(meta.tier).toBe(1);
     expect(meta.provider).toBe('anthropic');
-    expect(fetchSpy).toHaveBeenCalledTimes(3); // reserve -> anthropic -> settle
+    expect(fetchSpy).toHaveBeenCalledTimes(4); // preferences -> reserve -> anthropic -> settle
   });
 
   it('does NOT cascade HTTP 400 BadAiRequestError from Tier 1 to Tier 2 or Tier 3 (A1-3)', async () => {
@@ -731,5 +733,175 @@ describe('Google OAuth PKCE UX, In-App WebView Detection & Unapproved Account Ha
     );
     const netErr = await fetchAiStatus();
     expect(netErr.authState).toBe('network_error');
+  });
+});
+
+describe('Phase 2: Teaching Link Sanitizer, Preferences RBAC & Multi-Provider Routing', () => {
+  it('allows only http(s) URLs for T-stage teaching links and blocks javascript:/data: payloads', () => {
+    expect(sanitizeTeachingLinkUrl('https://atimath.app')).toBe('https://atimath.app/');
+    expect(sanitizeTeachingLinkUrl('https://math.school.kr/lesson?id=3')).toBe('https://math.school.kr/lesson?id=3');
+    expect(sanitizeTeachingLinkUrl('javascript:alert(1)')).toBeNull();
+    expect(sanitizeTeachingLinkUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(sanitizeTeachingLinkUrl('ftp://example.com')).toBeNull();
+    expect(sanitizeTeachingLinkUrl('not-a-url')).toBeNull();
+    expect(sanitizeTeachingLinkLabel('  ATIMATH   수업  ')).toBe('ATIMATH 수업');
+    expect(sanitizeTeachingLinkLabel('')).toBe('ATIMATH');
+  });
+
+  it('blocks non-master custom model IDs (403) and invalid T-links (400), while allowing master custom models', async () => {
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+    } as WorkerEnv;
+
+    // 1) Regular teacher trying custom non-preset model -> 403
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: '44444444-4444-4444-8444-444444444444',
+          email: 'teacher@school.kr',
+          email_confirmed_at: '2026-12-09T00:00:00Z',
+          app_metadata: { role: 'teacher' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const forbiddenRes = await handleSettingsRoute(
+      new Request('https://example.com/api/settings/preferences', {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer teacher-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferredProvider: 'anthropic', preferredClaudeModel: 'claude-experimental-99' }),
+      }),
+      env,
+      '/preferences',
+    );
+    expect(forbiddenRes.status).toBe(403);
+
+    // 2) Master trying javascript: T-link -> 400
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: '3b42e3ba-f94b-48c6-b78b-22fdd6bc4b11',
+          email: 'hotdeli88@gmail.com',
+          email_confirmed_at: '2026-12-09T00:00:00Z',
+          app_metadata: { role: 'master', is_master: true },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const badUrlRes = await handleSettingsRoute(
+      new Request('https://example.com/api/settings/preferences', {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer master-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ teachingLinkUrl: 'javascript:alert(1)' }),
+      }),
+      env,
+      '/preferences',
+    );
+    expect(badUrlRes.status).toBe(400);
+
+    // 3) Master saving custom Claude model + custom T-link -> 200
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: '3b42e3ba-f94b-48c6-b78b-22fdd6bc4b11',
+            email: 'hotdeli88@gmail.com',
+            email_confirmed_at: '2026-12-09T00:00:00Z',
+            app_metadata: { role: 'master', is_master: true },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              preferred_provider: 'anthropic',
+              preferred_claude_model: 'claude-opus-5-5',
+              preferred_gemini_model: 'gemini-4-neon',
+              allow_fallback: true,
+              teaching_link_url: 'https://atimath.app',
+              teaching_link_label: 'ATIMATH',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    const okRes = await handleSettingsRoute(
+      new Request('https://example.com/api/settings/preferences', {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer master-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          preferredProvider: 'anthropic',
+          preferredClaudeModel: 'claude-opus-5-5',
+          teachingLinkUrl: 'https://atimath.app',
+          teachingLinkLabel: 'ATIMATH',
+        }),
+      }),
+      env,
+      '/preferences',
+    );
+    expect(okRes.status).toBe(200);
+  });
+
+  it('respects teacher preferred_provider=anthropic with custom chosen Claude model in runWaterfallJson', async () => {
+    let sentModel = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/teacher_profiles')) {
+        return new Response(
+          JSON.stringify([
+            {
+              photo_retention_days: 14,
+              preferred_provider: 'anthropic',
+              preferred_claude_model: 'claude-sonnet-5-5',
+              preferred_gemini_model: null,
+              allow_fallback: false,
+              teaching_link_url: 'https://atimath.app',
+              teaching_link_label: 'ATIMATH',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('dddddddd-dddd-4ddd-8ddd-dddddddddddd'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        sentModel = JSON.parse(String(init?.body || '{}')).model;
+        return new Response(
+          JSON.stringify({
+            model: 'claude-sonnet-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: '{"ok":true}' }],
+            usage: { input_tokens: 10, output_tokens: 4 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test-ok',
+    } as WorkerEnv;
+
+    const { meta } = await runWaterfallJson({
+      env,
+      teacherId: '44444444-4444-4444-8444-444444444444',
+      userRole: 'teacher',
+      feature: 'scan',
+      system: 'sys',
+      userPrompt: 'usr',
+    });
+    expect(sentModel).toBe('claude-sonnet-5-5');
+    expect(meta.model).toBe('claude-sonnet-5-5');
   });
 });

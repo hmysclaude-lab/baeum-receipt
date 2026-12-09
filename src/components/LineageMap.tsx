@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Network } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { BaeumLineageGraphModal } from './BaeumLineageGraphModal.tsx';
 import type {
   CurriculumCoreData,
   CurriculumUnit,
@@ -40,6 +41,7 @@ export function LineageMap({
   const [typeLoading, setTypeLoading] = useState(false);
   const [activeType, setActiveType] = useState<LearningTypeNode | null>(null);
   const [detailUnitId, setDetailUnitId] = useState<string | null>(unitId);
+  const [graphModalOpen, setGraphModalOpen] = useState(false);
 
   const unitMap = useMemo(() => new Map(core.units.map((u) => [u.id, u])), [core]);
   const stdMap = useMemo(() => new Map(core.standards.map((s) => [s.id, s])), [core]);
@@ -148,9 +150,18 @@ export function LineageMap({
           </SegmentedControl>
         </div>
 
-        <span className="hint" style={{ fontSize: 12.5 }}>
-          카드를 선택하면 연결 근거와 공식 성취기준이 아래에 표시됩니다.
-        </span>
+        <div className="row" style={{ gap: 10 }}>
+          <Button
+            label="배움잇다 계통도 맵으로 보기"
+            variant="primary"
+            size="lg"
+            icon={<Network size={16} />}
+            onClick={() => setGraphModalOpen(true)}
+          />
+          <span className="hint" style={{ fontSize: 12.5 }}>
+            카드를 선택하면 연결 근거와 공식 성취기준이 아래에 표시됩니다.
+          </span>
+        </div>
       </div>
 
       {mode === 'unit' ? (
@@ -411,6 +422,31 @@ export function LineageMap({
             </div>
           )}
         </div>
+      )}
+
+      {graphModalOpen && (
+        <BaeumLineageGraphModal
+          core={core}
+          unitId={unitId}
+          typeItems={typeItems}
+          activeType={activeType}
+          initialMode={mode}
+          initialLinkFilter={linkFilter}
+          onSelectUnit={
+            onSelectUnit
+              ? (unit) => {
+                  setDetailUnitId(unit.id);
+                  onSelectUnit(unit);
+                }
+              : undefined
+          }
+          onSelectType={(tid) => {
+            const matched = tid ? typeById.get(tid) ?? null : null;
+            if (matched) setActiveType(matched);
+            onSelectType?.(tid);
+          }}
+          onClose={() => setGraphModalOpen(false)}
+        />
       )}
     </div>
   );

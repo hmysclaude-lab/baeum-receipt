@@ -312,6 +312,271 @@
   margin: 0 auto;
 }
 
+/* ===== 우측 상단 계정 메뉴 팝오버 ===== */
+.account-menu-wrap {
+  position: relative;
+}
+
+.account-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(328px, calc(100vw - 24px));
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  z-index: 80;
+  overflow: hidden;
+}
+
+.account-popover-head {
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.account-popover-section {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.account-popover-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid #9cb9e6;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 13.5px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.account-popover-link:hover {
+  background: #e1ecfb;
+}
+
+.account-popover-foot {
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ===== Atimath 동형문항 · 배치 · 풀이 · 필기 연습장 ===== */
+.variant-toolbar-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(140px, 0.8fr) minmax(130px, 0.7fr);
+  gap: 12px;
+  margin-top: 14px;
+  align-items: end;
+}
+
+.variant-batch-panel {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.variant-batch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.variant-batch-progress {
+  width: 100%;
+  height: 8px;
+  margin-top: 10px;
+  accent-color: var(--accent);
+}
+
+.variant-batch-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.variant-batch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.variant-pill-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.variant-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.variant-pill-btn.active {
+  border-color: var(--accent);
+  background: var(--soft);
+  color: var(--accent);
+}
+
+.variant-pill-idx {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+}
+
+.variant-pill-btn.active .variant-pill-idx {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.variant-pill-title {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.variant-verdict-dot {
+  font-weight: 800;
+  font-size: 13px;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.variant-verdict-dot.ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.variant-verdict-dot.err {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+.variant-prompt-box {
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+  font-size: 15.5px;
+  line-height: 1.74;
+  color: var(--ink);
+}
+
+.variant-figure-text {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.variant-solve-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+.variant-choices-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.variant-choice-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 10px 13px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.variant-choice-btn.picked {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.variant-choice-btn.is-correct {
+  border-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.variant-choice-btn.is-wrong {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.variant-choice-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  display: grid;
+  place-items: center;
+  font-size: 12.5px;
+  font-weight: 800;
+  flex: none;
+}
+
+.variant-scratchpad-wrap {
+  margin-top: 14px;
+}
+
+.journey-step-t-link:hover {
+  background: var(--soft) !important;
+}
+
 .tier-status-btn:hover {
   background: var(--soft);
   border-color: #9cb9e6;
@@ -583,10 +848,22 @@
 
 .stage-stepper {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: stretch;
   gap: 8px;
   margin-bottom: 18px;
+}
+
+.stage-btn.stage-t-link {
+  border-style: dashed;
+  border-color: #6b8ec9;
+  background: #f8fbff;
+}
+
+.stage-btn.stage-t-link:hover {
+  background: var(--soft);
+  border-style: solid;
+  border-color: var(--accent);
 }
 
 .stage-btn {
@@ -1137,8 +1414,11 @@
   .stage-stepper {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .stage-t-chip {
-    display: none;
+  .stage-stepper > :last-child {
+    grid-column: 1 / -1;
+  }
+  .variant-toolbar-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1322,8 +1602,12 @@
     gap: 8px;
   }
 
-  .stage-t-chip {
-    display: none;
+  .stage-stepper > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .variant-toolbar-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .stage-btn {
@@ -1380,8 +1664,9 @@
     bottom: calc(74px + env(safe-area-inset-bottom));
   }
 
-  /* 모바일 터치 타겟 최소 44x44px 보장 (Astryx 버튼·세그먼트 포함) */
+  /* 모바일 터치 타겟 최소 44x44px 보장 (Astryx 버튼·링크버튼·세그먼트 포함) */
   [data-astryx-theme="baeum"] button:not(.student-check-btn),
+  [data-astryx-theme="baeum"] a[target="_blank"],
   [data-astryx-theme="baeum"] [role="radio"] {
     min-height: 44px;
     min-width: 44px;

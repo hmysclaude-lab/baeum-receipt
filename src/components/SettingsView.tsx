@@ -1,25 +1,37 @@
-import { useState } from 'react';
-import { KeyRound, LogIn, LogOut, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ExternalLink, KeyRound, Link2, LogIn, LogOut, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
-import type { AiProviderStatus } from '../types/domain.ts';
+import type { AiProviderStatus, PreferredAiProvider, TeacherPreferences } from '../types/domain.ts';
 import { clearLocalStudentCache, deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
+import {
+  CLAUDE_MODEL_PRESETS,
+  DEFAULT_TEACHING_LINK_LABEL,
+  DEFAULT_TEACHING_LINK_URL,
+  GEMINI_MODEL_PRESETS,
+  sanitizeTeachingLinkLabel,
+  sanitizeTeachingLinkUrl,
+} from '../lib/modelCatalog.ts';
 import { getSupabase, isEmbeddedInAppBrowser, isSupabaseConfigured, startGoogleSignIn } from '../lib/supabase.ts';
 
 export function SettingsView({
   aiStatus,
   userEmail,
+  preferences,
   photoRetentionDays,
   onChangeRetentionLocal,
+  onSavePreferences,
   onRefreshStatus,
   onToast,
 }: {
   aiStatus: AiProviderStatus;
   userEmail: string | null;
+  preferences: TeacherPreferences;
   photoRetentionDays: number;
   onChangeRetentionLocal: (days: number) => void;
+  onSavePreferences: (patch: Partial<TeacherPreferences>) => Promise<void>;
   onRefreshStatus: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -27,12 +39,113 @@ export function SettingsView({
   const [apiKey, setApiKey] = useState('');
   const [modelOverride, setModelOverride] = useState('');
   const [busy, setBusy] = useState(false);
+  const [prefBusy, setPrefBusy] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
 
+  // Per-account AI provider & model preference form state
+  const [prefProvider, setPrefProvider] = useState<PreferredAiProvider>(preferences.preferredProvider);
+  const [prefClaude, setPrefClaude] = useState<string>(
+    preferences.preferredClaudeModel || aiStatus.tier1Claude.model || 'claude-opus-5-5',
+  );
+  const [prefGemini, setPrefGemini] = useState<string>(
+    preferences.preferredGeminiModel || aiStatus.tier2Vertex.model || 'gemini-4-neon',
+  );
+  const [customClaude, setCustomClaude] = useState<string>('');
+  const [customGemini, setCustomGemini] = useState<string>('');
+  const [allowFallback, setAllowFallback] = useState<boolean>(preferences.allowFallback);
+
+  // Per-account H-STEPS T (Teaching) stage custom link form state
+  const [teachingUrl, setTeachingUrl] = useState<string>(preferences.teachingLinkUrl);
+  const [teachingLabel, setTeachingLabel] = useState<string>(preferences.teachingLinkLabel);
+
+  useEffect(() => {
+    setPrefProvider(preferences.preferredProvider);
+    const cModel = preferences.preferredClaudeModel || aiStatus.tier1Claude.model || 'claude-opus-5-5';
+    const gModel = preferences.preferredGeminiModel || aiStatus.tier2Vertex.model || 'gemini-4-neon';
+    if (CLAUDE_MODEL_PRESETS.some((m) => m.id === cModel)) {
+      setPrefClaude(cModel);
+      setCustomClaude('');
+    } else {
+      setPrefClaude('__custom__');
+      setCustomClaude(cModel);
+    }
+    if (GEMINI_MODEL_PRESETS.some((m) => m.id === gModel)) {
+      setPrefGemini(gModel);
+      setCustomGemini('');
+    } else {
+      setPrefGemini('__custom__');
+      setCustomGemini(gModel);
+    }
+    setAllowFallback(preferences.allowFallback);
+    setTeachingUrl(preferences.teachingLinkUrl);
+    setTeachingLabel(preferences.teachingLinkLabel);
+  }, [preferences, aiStatus.tier1Claude.model, aiStatus.tier2Vertex.model]);
+
   const inAppBrowser = isEmbeddedInAppBrowser();
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
+  const isApprovedAccount = Boolean(userEmail && aiStatus.authState === 'authorized');
+  const isMaster = aiStatus.userRole === 'master';
+
+  const handleSaveAiPrefs = async () => {
+    const resolvedClaude = prefClaude === '__custom__' ? customClaude.trim() : prefClaude;
+    const resolvedGemini = prefGemini === '__custom__' ? customGemini.trim() : prefGemini;
+    if (prefClaude === '__custom__' && !resolvedClaude) {
+      onToast('직접 입력할 Claude 모델 ID를 적어 주세요.');
+      return;
+    }
+    if (prefGemini === '__custom__' && !resolvedGemini) {
+      onToast('직접 입력할 Gemini 모델 ID를 적어 주세요.');
+      return;
+    }
+    setPrefBusy(true);
+    try {
+      await onSavePreferences({
+        preferredProvider: prefProvider,
+        preferredClaudeModel: resolvedClaude || null,
+        preferredGeminiModel: resolvedGemini || null,
+        allowFallback,
+      });
+    } finally {
+      setPrefBusy(false);
+    }
+  };
+
+  const handleSaveTeachingLink = async () => {
+    const valid = sanitizeTeachingLinkUrl(teachingUrl);
+    if (!valid) {
+      onToast('T 단계 링크는 https:// 또는 http://로 시작하는 올바른 주소여야 합니다.');
+      return;
+    }
+    const cleanLabel = sanitizeTeachingLinkLabel(teachingLabel);
+    setLinkBusy(true);
+    try {
+      await onSavePreferences({
+        teachingLinkUrl: valid,
+        teachingLinkLabel: cleanLabel,
+      });
+      setTeachingUrl(valid);
+      setTeachingLabel(cleanLabel);
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const handleResetTeachingLink = async () => {
+    setTeachingUrl(DEFAULT_TEACHING_LINK_URL);
+    setTeachingLabel(DEFAULT_TEACHING_LINK_LABEL);
+    setLinkBusy(true);
+    try {
+      await onSavePreferences({
+        teachingLinkUrl: DEFAULT_TEACHING_LINK_URL,
+        teachingLinkLabel: DEFAULT_TEACHING_LINK_LABEL,
+      });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
 
   const handleGoogleLogin = async () => {
     setOauthBusy(true);
@@ -210,6 +323,176 @@ export function SettingsView({
         <div className="hint" style={{ marginTop: 12 }}>
           오늘 공용 풀 사용량: <strong>{aiStatus.teacherDailyUsed} / {aiStatus.teacherDailyLimit}</strong>회
           {userEmail && aiStatus.userRole === 'master' ? ' · 마스터 승인 계정' : ''}
+        </div>
+      </div>
+
+      {/* 1-B. 승인 계정 AI 제공자·모델 선택 & T 단계 커스텀 링크 */}
+      <div className="grid-2">
+        <div className="card">
+          <h3>
+            <SlidersHorizontal size={18} color="var(--accent)" aria-hidden="true" />
+            AI 제공자 및 모델 선택
+          </h3>
+          {!isApprovedAccount ? (
+            <Banner
+              status="info"
+              title="승인된 교사 계정에서 선택 가능"
+              description="승인된 계정으로 로그인하면 공용 Claude와 Vertex Gemini 중 원하는 제공자와 모델을 계정별로 선택해 저장할 수 있습니다."
+            />
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <div className="field-label">우선 사용할 AI 제공자</div>
+                <SegmentedControl
+                  label="우선 AI 제공자 선택"
+                  size="lg"
+                  value={prefProvider}
+                  onChange={(val) => setPrefProvider(val === 'anthropic' || val === 'gemini' ? val : 'auto')}
+                >
+                  <SegmentedControlItem value="auto" label="자동 폴백" />
+                  <SegmentedControlItem value="anthropic" label="Claude" />
+                  <SegmentedControlItem value="gemini" label="Gemini" />
+                </SegmentedControl>
+              </div>
+
+              <div className="grid-2" style={{ gap: 10 }}>
+                <div>
+                  <label htmlFor="pref-claude-model" className="field-label">Claude 모델</label>
+                  <select
+                    id="pref-claude-model"
+                    value={prefClaude}
+                    onChange={(e) => setPrefClaude(e.target.value)}
+                  >
+                    {CLAUDE_MODEL_PRESETS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} ({m.note})
+                      </option>
+                    ))}
+                    {isMaster && <option value="__custom__">직접 모델명 입력 (마스터)</option>}
+                  </select>
+                  {isMaster && prefClaude === '__custom__' && (
+                    <input
+                      type="text"
+                      aria-label="마스터 커스텀 Claude 모델 ID"
+                      value={customClaude}
+                      onChange={(e) => setCustomClaude(e.target.value)}
+                      placeholder="예: claude-opus-5-5"
+                      style={{ marginTop: 8 }}
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="pref-gemini-model" className="field-label">Gemini 모델</label>
+                  <select
+                    id="pref-gemini-model"
+                    value={prefGemini}
+                    onChange={(e) => setPrefGemini(e.target.value)}
+                  >
+                    {GEMINI_MODEL_PRESETS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} ({m.note})
+                      </option>
+                    ))}
+                    {isMaster && <option value="__custom__">직접 모델명 입력 (마스터)</option>}
+                  </select>
+                  {isMaster && prefGemini === '__custom__' && (
+                    <input
+                      type="text"
+                      aria-label="마스터 커스텀 Gemini 모델 ID"
+                      value={customGemini}
+                      onChange={(e) => setCustomGemini(e.target.value)}
+                      placeholder="예: gemini-4-neon"
+                      style={{ marginTop: 8 }}
+                    />
+                  )}
+                </div>
+              </div>
+
+              <label className="checkbox-label-hit">
+                <input
+                  type="checkbox"
+                  checked={allowFallback}
+                  onChange={(e) => setAllowFallback(e.target.checked)}
+                />
+                <span>선택한 제공자가 한도 도달 또는 일시 장애일 때 다른 공용 제공자로 자동 전환</span>
+              </label>
+
+              <div className="row" style={{ justifyContent: 'flex-end' }}>
+                <Button
+                  label="AI 제공자·모델 저장"
+                  variant="primary"
+                  size="lg"
+                  isLoading={prefBusy}
+                  onClick={handleSaveAiPrefs}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="card">
+          <h3>
+            <Link2 size={18} color="var(--accent)" aria-hidden="true" />
+            H-STEPS T(수업) 단계 연동 링크
+          </h3>
+          <p className="hint" style={{ marginTop: 0 }}>
+            H-STEPS의 <strong>T(Teaching · 수업 실행)</strong> 버튼을 누르면 즉시 새 탭으로 열리는 수업 도구 주소를
+            계정마다 자유롭게 설정할 수 있습니다. (기본값: ATIMATH)
+          </p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div>
+              <label htmlFor="pref-teaching-label" className="field-label">표시 이름</label>
+              <input
+                id="pref-teaching-label"
+                type="text"
+                value={teachingLabel}
+                onChange={(e) => setTeachingLabel(e.target.value)}
+                placeholder="예: ATIMATH, 알지오매스, 클래스룸"
+                maxLength={32}
+              />
+            </div>
+            <div>
+              <label htmlFor="pref-teaching-url" className="field-label">이동 주소 (https://)</label>
+              <input
+                id="pref-teaching-url"
+                type="url"
+                value={teachingUrl}
+                onChange={(e) => setTeachingUrl(e.target.value)}
+                placeholder="https://atimath.app"
+              />
+            </div>
+            <div className="row" style={{ gap: 8, justifyContent: 'space-between', marginTop: 4 }}>
+              <div className="row" style={{ gap: 8 }}>
+                <Button
+                  label="T 링크 저장"
+                  variant="primary"
+                  size="lg"
+                  isLoading={linkBusy}
+                  onClick={handleSaveTeachingLink}
+                />
+                <Button
+                  label="ATIMATH 기본값"
+                  variant="secondary"
+                  size="lg"
+                  isDisabled={linkBusy}
+                  onClick={handleResetTeachingLink}
+                />
+              </div>
+              {sanitizeTeachingLinkUrl(teachingUrl) && (
+                <a
+                  href={sanitizeTeachingLinkUrl(teachingUrl)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="chip-toggle"
+                  style={{ textDecoration: 'none' }}
+                >
+                  <ExternalLink size={14} aria-hidden="true" />
+                  <span>새 탭 열기</span>
+                </a>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

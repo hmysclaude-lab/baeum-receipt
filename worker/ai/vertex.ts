@@ -242,9 +242,12 @@ async function callSingleVertexModel(params: {
     if (!res.ok) {
       const msg = data?.error?.message || `HTTP ${res.status}`;
       const st = data?.error?.status || '';
-      // If XHIGH thinkingLevel isn't accepted by the publisher model, retry once with HIGH
-      if (res.status === 400 && params.thinkingLevel === 'XHIGH' && /thinking/i.test(msg)) {
-        return callSingleVertexModel({ ...params, thinkingLevel: 'HIGH' });
+      // If thinkingLevel isn't accepted by the publisher model, step down XHIGH -> HIGH -> none
+      if (res.status === 400 && params.thinkingLevel && /thinking/i.test(msg)) {
+        return callSingleVertexModel({
+          ...params,
+          thinkingLevel: params.thinkingLevel === 'XHIGH' ? 'HIGH' : undefined,
+        });
       }
       if (res.status === 400 || res.status === 413) {
         throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);

@@ -84,7 +84,7 @@ export async function handleAiRoute(
       return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
     }
     try {
-      const status = await getAiProviderStatus(env, teacherId, user.role);
+      const status = await getAiProviderStatus(env, teacherId, user.role, user.email);
       return jsonResponse(status);
     } catch (err) {
       console.error('ai_status_error', err);
@@ -220,6 +220,11 @@ export async function handleAiRoute(
       const rawDiff = clip(body.difficulty || 'same', 20);
       const difficulty: VariantDifficulty =
         rawDiff === 'similar' || rawDiff === 'harder' ? rawDiff : 'same';
+      const rawKind = clip(body.responseKind || 'auto', 30);
+      const responseKind =
+        rawKind === 'multiple-choice' || rawKind === 'math-input' || rawKind === 'text-input' || rawKind === 'essay'
+          ? rawKind
+          : 'auto';
       const count = Math.max(1, Math.min(5, Number(body.count) || 1));
       const existingSummaries = Array.isArray(body.existingSummaries)
         ? body.existingSummaries.map((s) => clip(s, 180)).slice(0, 8)
@@ -231,6 +236,7 @@ export async function handleAiRoute(
         diagnosis: body.diagnosis ? clip(body.diagnosis, 2_000) : undefined,
         correctAnswer: body.correctAnswer ? clip(body.correctAnswer, 1_000) : undefined,
         difficulty,
+        responseKind,
         count,
         existingSummaries,
       });

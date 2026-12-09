@@ -84,22 +84,31 @@ try {
   await page.getByRole('button', { name: /중1 유리수 예시 체험/ }).click();
   await page.waitForSelector('button[data-stage="reflect"]', { timeout: 8000 });
 
-  // 2. Navigate to Reflect (S 성찰 · 재구성) tab & verify SVG data-URL figure + live BigInt CSP-safe verifier
+  // 2. Navigate to Reflect (S 성찰 · 재구성) tab & verify Atimath author BigInt verifier + SVG figure + 배움잇다 Graph Map
   await page.locator('button[data-stage="reflect"]').click();
+  await page.waitForSelector('.variant-pill-btn', { timeout: 8000 });
+
+  // Open Atimath Author Editor on first variant -> test live BigInt CSP-safe verifier
+  await page.getByRole('radio', { name: /문항 편집 · 저작/ }).click();
+  const canonicalInput = page.locator('input[id^="author-canonical-"]').first();
+  await canonicalInput.fill('99');
+  await page.waitForSelector('text=경고: 검산 불일치', { timeout: 5000 });
+  await canonicalInput.fill('$-\\frac{3}{2}$');
+  await page.waitForSelector('text=검산 일치', { timeout: 5000 });
+  await page.getByRole('radio', { name: /문제 풀기 · 연습장/ }).click();
+
+  // Open 배움잇다 interactive lineage graph modal & close with Escape
+  await page.getByRole('button', { name: '배움잇다 계통도 맵으로 보기' }).click();
+  await page.waitForSelector('[role="dialog"] svg path', { timeout: 5000 });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+
+  // Switch to 2nd variant (SVG linear-function graph) & verify strict-CSP data:image/svg+xml
+  await page.locator('.variant-pill-btn').nth(1).click();
   await page.waitForSelector('.variant-card figure.ac-figure img[src^="data:image/svg+xml"]', { timeout: 8000 });
 
-  // Edit first variant's answer to a wrong value ("99") -> BigInt warning renders LIVE under strict CSP
-  const firstAnswerInput = page.locator('.variant-card').first().locator('input[type="text"]');
-  await firstAnswerInput.fill('99');
-  await page.waitForSelector('text=정답 검산 경고', { timeout: 5000 });
-  // Restore correct answer ("$-\\frac{3}{2}$") -> warning clears
-  await firstAnswerInput.fill('$-\\frac{3}{2}$');
-  await page.waitForTimeout(200);
-  const warnCountAfterFix = await page.locator('.variant-card').first().locator('text=정답 검산 경고').count();
-  if (warnCountAfterFix !== 0) throw new Error('Expected warning to clear after restoring -3/2');
-
   // 3. Issue Variant Receipt -> QR link -> Verify PNG canvas (html2canvas under strict CSP) -> Open /r/:token
-  await page.locator('.variant-card').nth(1).getByRole('button', { name: /이 문항으로 영수증 발급/ }).click();
+  await page.locator('.variant-card').getByRole('button', { name: /이 문항으로 영수증 발급/ }).click();
   await page.waitForSelector('.receipt-paper figure.ac-figure img[src^="data:image/svg+xml"]', { timeout: 8000 });
   await page.getByRole('button', { name: /QR·학생 링크 발급/ }).click();
   await page.waitForSelector('.receipt-qr-row img[src^="data:image/png"]', { timeout: 8000 });

@@ -11,6 +11,15 @@ import {
 import { jsonResponse } from '../securityHeaders.ts';
 import { callAnthropicMessages } from '../ai/anthropic.ts';
 import { callPersonalGeminiApi } from '../ai/vertex.ts';
+import {
+  CLAUDE_PRESET_IDS,
+  DEFAULT_TEACHING_LINK_LABEL,
+  DEFAULT_TEACHING_LINK_URL,
+  GEMINI_PRESET_IDS,
+  sanitizeTeachingLinkLabel,
+  sanitizeTeachingLinkUrl,
+} from '../../src/lib/modelCatalog.ts';
+import type { PreferredAiProvider, TeacherPreferences } from '../../src/types/domain.ts';
 
 const MODEL_NAME_RE = /^[\w.\-]{1,80}$/;
 
@@ -53,6 +62,130 @@ export async function handleSettingsRoute(
     });
     if (!res.ok) return jsonResponse({ error: '보관 기간 저장에 실패했습니다.' }, 500);
     return jsonResponse({ ok: true, photoRetentionDays: days });
+  }
+
+  // GET /api/settings/preferences — Reads per-account AI provider/model & T-stage custom link
+  if (subpath === '/preferences' && request.method === 'GET') {
+    const res = await sbAdminFetch(
+      env,
+      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(user.id)}&select=preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label`,
+    );
+    const rows = res.ok
+      ? ((await res.json().catch(() => [])) as Array<{
+          preferred_provider?: string | null;
+          preferred_claude_model?: string | null;
+          preferred_gemini_model?: string | null;
+          allow_fallback?: boolean | null;
+          teaching_link_url?: string | null;
+          teaching_link_label?: string | null;
+        }>)
+      : [];
+    const r = rows[0];
+    const preferredProvider: PreferredAiProvider =
+      r?.preferred_provider === 'anthropic' || r?.preferred_provider === 'gemini' ? r.preferred_provider : 'auto';
+    const preferences: TeacherPreferences = {
+      preferredProvider,
+      preferredClaudeModel: r?.preferred_claude_model || null,
+      preferredGeminiModel: r?.preferred_gemini_model || null,
+      allowFallback: r?.allow_fallback !== false,
+      teachingLinkUrl: sanitizeTeachingLinkUrl(r?.teaching_link_url) || DEFAULT_TEACHING_LINK_URL,
+      teachingLinkLabel: sanitizeTeachingLinkLabel(r?.teaching_link_label || DEFAULT_TEACHING_LINK_LABEL),
+    };
+    return jsonResponse({ ok: true, preferences, userRole: user.role });
+  }
+
+  // PUT /api/settings/preferences — Saves per-account AI provider/model & T-stage custom link
+  if (subpath === '/preferences' && request.method === 'PUT') {
+    if (!checkRateLimit(`pref:${user.id}`, 20, 60_000)) {
+      return jsonResponse({ error: '설정 변경 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
+    const body = (await request.json().catch(() => null)) as Partial<TeacherPreferences> | null;
+    if (!body || typeof body !== 'object') {
+      return jsonResponse({ error: '잘못된 설정 요청입니다.' }, 400);
+    }
+
+    const patch: Record<string, unknown> = {
+      id: user.id,
+      email: user.email,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (body.preferredProvider !== undefined) {
+      if (body.preferredProvider !== 'auto' && body.preferredProvider !== 'anthropic' && body.preferredProvider !== 'gemini') {
+        return jsonResponse({ error: 'AI 제공자는 auto, anthropic, gemini 중 하나여야 합니다.' }, 400);
+      }
+      patch.preferred_provider = body.preferredProvider;
+    }
+
+    if (body.preferredClaudeModel !== undefined) {
+      const raw = body.preferredClaudeModel === null ? '' : String(body.preferredClaudeModel).trim();
+      if (!raw) {
+        patch.preferred_claude_model = null;
+      } else if (!MODEL_NAME_RE.test(raw)) {
+        return jsonResponse({ error: 'Claude 모델명 형식이 올바르지 않습니다.' }, 400);
+      } else if (user.role !== 'master' && !CLAUDE_PRESET_IDS.has(raw)) {
+        return jsonResponse({ error: '직접 모델명 입력은 마스터 계정에서만 허용됩니다.' }, 403);
+      } else {
+        patch.preferred_claude_model = raw;
+      }
+    }
+
+    if (body.preferredGeminiModel !== undefined) {
+      const raw = body.preferredGeminiModel === null ? '' : String(body.preferredGeminiModel).trim();
+      if (!raw) {
+        patch.preferred_gemini_model = null;
+      } else if (!MODEL_NAME_RE.test(raw)) {
+        return jsonResponse({ error: 'Gemini 모델명 형식이 올바르지 않습니다.' }, 400);
+      } else if (user.role !== 'master' && !GEMINI_PRESET_IDS.has(raw)) {
+        return jsonResponse({ error: '직접 모델명 입력은 마스터 계정에서만 허용됩니다.' }, 403);
+      } else {
+        patch.preferred_gemini_model = raw;
+      }
+    }
+
+    if (body.allowFallback !== undefined) {
+      patch.allow_fallback = Boolean(body.allowFallback);
+    }
+
+    if (body.teachingLinkUrl !== undefined) {
+      const cleanUrl = sanitizeTeachingLinkUrl(body.teachingLinkUrl);
+      if (!cleanUrl) {
+        return jsonResponse({ error: 'T 단계 링크는 https:// 또는 http://로 시작하는 올바른 주소여야 합니다.' }, 400);
+      }
+      patch.teaching_link_url = cleanUrl;
+    }
+
+    if (body.teachingLinkLabel !== undefined) {
+      patch.teaching_link_label = sanitizeTeachingLinkLabel(body.teachingLinkLabel);
+    }
+
+    const res = await sbAdminFetch(env, '/rest/v1/teacher_profiles', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) {
+      return jsonResponse({ error: '계정 환경설정 저장에 실패했습니다.' }, 500);
+    }
+    const savedRows = (await res.json().catch(() => [])) as Array<{
+      preferred_provider?: string | null;
+      preferred_claude_model?: string | null;
+      preferred_gemini_model?: string | null;
+      allow_fallback?: boolean | null;
+      teaching_link_url?: string | null;
+      teaching_link_label?: string | null;
+    }>;
+    const r = savedRows[0];
+    const preferences: TeacherPreferences = {
+      preferredProvider:
+        r?.preferred_provider === 'anthropic' || r?.preferred_provider === 'gemini' ? r.preferred_provider : 'auto',
+      preferredClaudeModel: r?.preferred_claude_model || null,
+      preferredGeminiModel: r?.preferred_gemini_model || null,
+      allowFallback: r?.allow_fallback !== false,
+      teachingLinkUrl: sanitizeTeachingLinkUrl(r?.teaching_link_url) || DEFAULT_TEACHING_LINK_URL,
+      teachingLinkLabel: sanitizeTeachingLinkLabel(r?.teaching_link_label || DEFAULT_TEACHING_LINK_LABEL),
+    };
+    return jsonResponse({ ok: true, preferences });
   }
 
   // POST /api/settings/personal-key
