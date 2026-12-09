@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type {
   CurriculumCoreData,
   CurriculumUnit,
@@ -14,10 +17,6 @@ import {
   unitRank,
 } from '../lib/curriculum.ts';
 
-/**
- * H-STEPS Reflect의 배움 지도 기능을 계승하면서,
- * 배움잇다의 프로스티드 글래스 선행→현재→후속 계통도 및 13,002 검증 세부유형 탐색을 흡수한 통합 지도 컴포넌트.
- */
 export function LineageMap({
   core,
   unitId,
@@ -127,33 +126,37 @@ export function LineageMap({
   return (
     <div className="lineage-shell">
       <div className="lineage-bar">
-        <div className="row" style={{ gap: 8 }}>
-          <div className="lineage-seg" role="group" aria-label="지도 보기 전환">
-            <button type="button" aria-pressed={mode === 'unit'} onClick={() => setMode('unit')}>
-              단원 배움 지도
-            </button>
-            <button type="button" aria-pressed={mode === 'type'} onClick={() => setMode('type')}>
-              검증 세부유형 계통도 ({core.counts.typesTotal.toLocaleString()}개)
-            </button>
-          </div>
-          <div className="lineage-seg" role="group" aria-label="연결 깊이">
-            <button type="button" aria-pressed={linkFilter === 'direct'} onClick={() => setLinkFilter('direct')}>
-              직접 연결
-            </button>
-            <button type="button" aria-pressed={linkFilter === 'all'} onClick={() => setLinkFilter('all')}>
-              전체 연결
-            </button>
-          </div>
+        <div className="row" style={{ gap: 10 }}>
+          <SegmentedControl
+            label="배움 지도 보기 모드"
+            size="lg"
+            value={mode}
+            onChange={(val) => setMode(val === 'type' ? 'type' : 'unit')}
+          >
+            <SegmentedControlItem value="unit" label="단원 배움 지도" />
+            <SegmentedControlItem value="type" label={`세부유형 (${core.counts.typesTotal.toLocaleString()})`} />
+          </SegmentedControl>
+
+          <SegmentedControl
+            label="연결 깊이"
+            size="lg"
+            value={linkFilter}
+            onChange={(val) => setLinkFilter(val === 'all' ? 'all' : 'direct')}
+          >
+            <SegmentedControlItem value="direct" label="직접 연결" />
+            <SegmentedControlItem value="all" label="전체 연결" />
+          </SegmentedControl>
         </div>
-        <span className="hint" style={{ fontSize: 12 }}>
-          선행 배움 → 지금 단원·유형 → 후속 연결 (카드를 누르면 근거와 성취기준이 열려요)
+
+        <span className="hint" style={{ fontSize: 12.5 }}>
+          카드를 선택하면 연결 근거와 공식 성취기준이 아래에 표시됩니다.
         </span>
       </div>
 
       {mode === 'unit' ? (
         !curUnit ? (
           <div style={{ padding: 28, textAlign: 'center' }} className="hint">
-            먼저 단원을 고르면 초·중·고 배움 지도(선수 → 지금 → 후속)가 열립니다.
+            단원을 고르면 선행, 현재, 후속 배움 지도가 표시됩니다.
           </div>
         ) : (
           <>
@@ -161,7 +164,7 @@ export function LineageMap({
               <div className="lineage-col">
                 <div className="lineage-col-head">앞선 배움 (선수)</div>
                 {prereqUnits.length === 0 ? (
-                  <div className="hint" style={{ textAlign: 'center', padding: 12 }}>기초 출발 단원이에요</div>
+                  <div className="hint" style={{ textAlign: 'center', padding: 12 }}>기초 출발 단원입니다.</div>
                 ) : (
                   prereqUnits.map((u) => (
                     <button
@@ -178,7 +181,12 @@ export function LineageMap({
                 )}
               </div>
 
-              <div className="lineage-arrow" aria-hidden="true">→</div>
+              <div className="lineage-sep lineage-sep-desktop" aria-hidden="true">
+                <ChevronRight size={20} />
+              </div>
+              <div className="lineage-sep-mobile" aria-hidden="true">
+                <ChevronDown size={18} />
+              </div>
 
               <div className="lineage-col">
                 <div className="lineage-col-head current">지금 단원</div>
@@ -195,12 +203,17 @@ export function LineageMap({
                 </button>
               </div>
 
-              <div className="lineage-arrow" aria-hidden="true">→</div>
+              <div className="lineage-sep lineage-sep-desktop" aria-hidden="true">
+                <ChevronRight size={20} />
+              </div>
+              <div className="lineage-sep-mobile" aria-hidden="true">
+                <ChevronDown size={18} />
+              </div>
 
               <div className="lineage-col">
                 <div className="lineage-col-head">다음 배움 (후속)</div>
                 {succUnits.length === 0 ? (
-                  <div className="hint" style={{ textAlign: 'center', padding: 12 }}>심화·선택 과목으로 이어져요</div>
+                  <div className="hint" style={{ textAlign: 'center', padding: 12 }}>심화·선택 과목으로 이어집니다.</div>
                 ) : (
                   succUnits.map((u) => (
                     <button
@@ -220,18 +233,21 @@ export function LineageMap({
 
             {detailUnit && (
               <div className="lineage-detail-box">
-                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                  <div>
-                    <span className="pill" style={{ marginRight: 8 }}>{detailUnit.gradeLabel}</span>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span className="meta-tag">{detailUnit.gradeLabel}</span>
                     <strong>{detailUnit.name}</strong>
                   </div>
                   {onSelectUnit && detailUnit.id !== curUnit.id && (
-                    <button type="button" className="sm primary" onClick={() => onSelectUnit(detailUnit)}>
-                      이 단원으로 전환
-                    </button>
+                    <Button
+                      label="이 단원으로 전환"
+                      variant="primary"
+                      size="lg"
+                      onClick={() => onSelectUnit(detailUnit)}
+                    />
                   )}
                 </div>
-                <div className="hint" style={{ marginBottom: 6 }}>
+                <div className="hint" style={{ marginBottom: 8 }}>
                   {detailUnit.standardIds.map((sid) => (
                     <div key={sid}>
                       <strong>[{sid}]</strong> {stdMap.get(sid)?.text || ''}
@@ -239,7 +255,7 @@ export function LineageMap({
                   ))}
                 </div>
                 {detailUnit.rootQuestion && (
-                  <div style={{ fontSize: 13, color: '#213754', background: '#f1f6fe', padding: '8px 12px', borderRadius: 10 }}>
+                  <div className="q-guide" style={{ marginTop: 6 }}>
                     <strong>뿌리 개념 확인 질문:</strong> {detailUnit.rootQuestion}
                   </div>
                 )}
@@ -249,36 +265,37 @@ export function LineageMap({
         )
       ) : (
         <div>
-          <div style={{ padding: '12px 16px', background: 'rgba(255,255,255,0.75)', borderBottom: '1px solid var(--hairline)' }}>
-            <div className="row" style={{ gap: 8 }}>
-              {(['elementary', 'middle', 'high'] as SchoolLevel[]).map((lvl) => (
-                <button
-                  key={lvl}
-                  type="button"
-                  className={typeLevel === lvl ? 'primary sm' : 'sm'}
-                  onClick={() => setTypeLevel(lvl)}
-                >
-                  {lvl === 'elementary' ? '초등 유형' : lvl === 'middle' ? '중학 유형' : '고등 유형'}
-                </button>
-              ))}
+          <div className="lineage-type-bar">
+            <div className="row" style={{ gap: 10 }}>
+              <SegmentedControl
+                label="학교급 선택"
+                size="lg"
+                value={typeLevel}
+                onChange={(val) => setTypeLevel(val as SchoolLevel)}
+              >
+                <SegmentedControlItem value="elementary" label="초등" />
+                <SegmentedControlItem value="middle" label="중학" />
+                <SegmentedControlItem value="high" label="고등" />
+              </SegmentedControl>
               <input
                 type="search"
+                aria-label="세부유형 검색"
                 value={typeQuery}
                 onChange={(e) => setTypeQuery(e.target.value)}
-                placeholder="세부유형 검색 (예: 역수, 일차함수 기울기, 인수분해, 정적분)"
-                style={{ flex: 1, minWidth: 200, minHeight: 38, padding: '6px 12px' }}
+                placeholder="세부유형 검색 (예: 역수, 일차함수 기울기, 인수분해)"
+                style={{ flex: '1 1 220px' }}
               />
             </div>
             {!compact && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 10, maxHeight: 96, overflowY: 'auto' }}>
+              <div className="lineage-type-list">
                 {typeLoading ? (
-                  <span className="hint">세부유형 데이터를 불러오는 중…</span>
+                  <span className="hint">세부유형 데이터를 불러오는 중입니다.</span>
                 ) : (
                   searchedTypes.slice(0, 12).map((item) => (
                     <button
                       key={item.id}
                       type="button"
-                      className={activeType?.id === item.id ? 'primary sm' : 'sm'}
+                      className={`chip-toggle ${activeType?.id === item.id ? 'active' : ''}`}
                       onClick={() => {
                         setActiveType(item);
                         onSelectType?.(item.id);
@@ -296,9 +313,9 @@ export function LineageMap({
             <>
               <div className="lineage-lanes">
                 <div className="lineage-col">
-                  <div className="lineage-col-head">검증된 선행 유형 ({activeTypePrereqs.length})</div>
+                  <div className="lineage-col-head">검증 선행 유형 ({activeTypePrereqs.length})</div>
                   {activeTypePrereqs.length === 0 ? (
-                    <div className="hint" style={{ textAlign: 'center', padding: 12 }}>연결된 선행 유형이 없어요</div>
+                    <div className="hint" style={{ textAlign: 'center', padding: 12 }}>연결된 선행 유형이 없습니다.</div>
                   ) : (
                     activeTypePrereqs.map((link, idx) => {
                       const target = typeById.get(link.targetId);
@@ -320,7 +337,12 @@ export function LineageMap({
                   )}
                 </div>
 
-                <div className="lineage-arrow" aria-hidden="true">→</div>
+                <div className="lineage-sep lineage-sep-desktop" aria-hidden="true">
+                  <ChevronRight size={20} />
+                </div>
+                <div className="lineage-sep-mobile" aria-hidden="true">
+                  <ChevronDown size={18} />
+                </div>
 
                 <div className="lineage-col">
                   <div className="lineage-col-head current">선택한 세부유형</div>
@@ -329,16 +351,25 @@ export function LineageMap({
                       {activeType.gradeLabel} · {activeType.unitLabel}
                     </span>
                     <span className="lineage-node-title">{activeType.label}</span>
-                    {activeType.core && <span className="lineage-node-reason"><strong>풀이 핵심:</strong> {activeType.core}</span>}
+                    {activeType.core && (
+                      <span className="lineage-node-reason">
+                        <strong>풀이 핵심:</strong> {activeType.core}
+                      </span>
+                    )}
                   </div>
                 </div>
 
-                <div className="lineage-arrow" aria-hidden="true">→</div>
+                <div className="lineage-sep lineage-sep-desktop" aria-hidden="true">
+                  <ChevronRight size={20} />
+                </div>
+                <div className="lineage-sep-mobile" aria-hidden="true">
+                  <ChevronDown size={18} />
+                </div>
 
                 <div className="lineage-col">
                   <div className="lineage-col-head">후속 활용 유형 ({activeTypeSuccs.length})</div>
                   {activeTypeSuccs.length === 0 ? (
-                    <div className="hint" style={{ textAlign: 'center', padding: 12 }}>후속 연결이 없어요</div>
+                    <div className="hint" style={{ textAlign: 'center', padding: 12 }}>후속 연결이 없습니다.</div>
                   ) : (
                     activeTypeSuccs.map((link, idx) => {
                       const target = typeById.get(link.targetId);

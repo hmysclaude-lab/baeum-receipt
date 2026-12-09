@@ -1,5 +1,8 @@
-import { useState } from 'react';
-import { Camera, Image as ImageIcon, Receipt, Sparkles, ArrowDownCircle } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { ArrowDownCircle, Camera, Compass, Image as ImageIcon, Receipt, Scissors } from 'lucide-react';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type {
   CurriculumCoreData,
   DiagnosticQuestion,
@@ -14,7 +17,7 @@ import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
 const SUPPORT_OPTIONS: Array<{ value: SupportLevel; label: string }> = [
-  { value: 'unselected', label: '도움 조건 선택…' },
+  { value: 'unselected', label: '도움 조건 선택' },
   { value: 'independent', label: '도움 없이 독립 수행' },
   { value: 'hint', label: '힌트·질문 후 수행' },
   { value: 'worked_example', label: '풀이 예시 참고 후 수행' },
@@ -52,6 +55,8 @@ export function ScanPanel({
   const [simplerBusyId, setSimplerBusyId] = useState<string | null>(null);
   const [customText, setCustomText] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
   const unitMap = new Map(core.units.map((u) => [u.id, u]));
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
@@ -59,7 +64,7 @@ export function ScanPanel({
 
   const runScanAi = async () => {
     if (!curUnit) {
-      onToast('먼저 단원을 골라 주세요.');
+      onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
       return;
     }
@@ -104,7 +109,7 @@ export function ScanPanel({
 
   const runOfflineBasic = () => {
     if (!curUnit) {
-      onToast('먼저 단원을 골라 주세요.');
+      onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
       return;
     }
@@ -119,7 +124,7 @@ export function ScanPanel({
         marks: {},
       },
     }));
-    onToast('교육과정 선수 계열 기반 기본 질문을 불러왔어요.');
+    onToast('교육과정 선수 계열 기반 기본 질문을 불러왔습니다.');
   };
 
   const loadSample = () => {
@@ -139,7 +144,7 @@ export function ScanPanel({
         basicMode: false,
       },
     }));
-    onToast('체험용 Scan 예시를 불러왔어요 (중1 정수와 유리수)');
+    onToast('체험용 Scan 예시를 불러왔습니다 (중1 정수와 유리수).');
   };
 
   const handleSimpler = async (q: DiagnosticQuestion) => {
@@ -169,12 +174,11 @@ export function ScanPanel({
           },
         };
       });
-      onToast(`한 단계 쉬운 질문 추가됨 (Tier ${meta.tier})`);
+      onToast(`한 단계 쉬운 질문을 추가했습니다 (Tier ${meta.tier}).`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
       } else {
-        // Offline ladder fallback
         const fallbackText = q.ifStuck || '더 작은 자연수 예시로 먼저 뜻을 말해 볼까요?';
         const simplerQ: DiagnosticQuestion = {
           id: `q_simpler_off_${Date.now()}`,
@@ -201,7 +205,7 @@ export function ScanPanel({
             },
           };
         });
-        onToast('오프라인 기초 사다리 질문을 아래에 추가했어요.');
+        onToast('오프라인 기초 사다리 질문을 아래에 추가했습니다.');
       }
     } finally {
       setSimplerBusyId(null);
@@ -228,9 +232,10 @@ export function ScanPanel({
     onUpdateCase((prev) => {
       const cur = prev.scan.marks[qid] || '';
       const nextMark: ScanMark = cur === mark ? '' : mark;
-      const stale = prev.feedback.result && !prev.staleStages.includes('feedback')
-        ? [...prev.staleStages, 'feedback' as const]
-        : prev.staleStages;
+      const stale =
+        prev.feedback.result && !prev.staleStages.includes('feedback')
+          ? [...prev.staleStages, 'feedback' as const]
+          : prev.staleStages;
       return {
         ...prev,
         staleStages: stale,
@@ -255,29 +260,31 @@ export function ScanPanel({
       }}
     >
       <div className="stage-banner">
-        <div className="stage-banner-icon" style={{ background: 'var(--scan)' }}>S</div>
+        <div className="stage-banner-icon" aria-hidden="true">S</div>
         <div>
-          <h2>출발점 진단 · Scan</h2>
-          <p>이번 수업의 핵심 문제를 넣으면 초·중·고 교육과정 선수 개념을 거슬러 올라가 확인 질문을 만듭니다.</p>
+          <h2>출발점 진단 (Scan)</h2>
+          <p>핵심 문제를 입력하면 초·중·고 교육과정 선수 개념을 거슬러 올라가 확인 질문을 구성합니다.</p>
           <div className="row" style={{ gap: 6 }}>
-            <span className="pill">H · 핵심 문제와 질문 선택은 선생님이</span>
-            <span className="pill muted">학생 반응 ○△✕는 E·P 단계에 자동 연동</span>
+            <span className="meta-tag">질문 선택과 판단은 교사가 결정</span>
+            <span className="meta-tag muted">학생 반응(○·△·✕)은 E·P 단계에 연동</span>
           </div>
         </div>
       </div>
 
       <div className="card">
         <h3><span className="step-num">1</span>핵심 문제 입력</h3>
+        <label htmlFor="scan-problem-input" className="field-label">문제 본문 (LaTeX $...$ 수식 지원)</label>
         <textarea
+          id="scan-problem-input"
           value={scan.problem}
           onChange={(e) =>
             onUpdateCase((prev) => ({ ...prev, scan: { ...prev.scan, problem: e.target.value } }))
           }
-          placeholder="예: (-2/3) ÷ (4/9) 를 계산하시오. (수식은 $...$ LaTeX 입력 지원 · 캡처 후 Ctrl+V 붙여넣기 가능)"
+          placeholder="예: (-2/3) ÷ (4/9) 를 계산하시오."
           rows={3}
         />
         {scan.problem.includes('$') && (
-          <div className="q-guide" style={{ marginTop: 8 }}>
+          <div className="q-guide" style={{ marginTop: 10 }}>
             <span className="hint" style={{ display: 'block', marginBottom: 4 }}>수식 미리보기</span>
             <MathText text={scan.problem} />
           </div>
@@ -286,70 +293,105 @@ export function ScanPanel({
           <div className="photo-thumb">
             <img src={photo.url} alt="첨부한 핵심 문제" />
             <div className="photo-thumb-acts">
-              <button type="button" className="sm" onClick={onRecropImage}>✂ 다시 자르기</button>
-              <button type="button" className="sm danger-btn" onClick={onRemoveImage}>삭제</button>
+              <Button label="다시 자르기" variant="secondary" size="lg" icon={<Scissors size={14} />} onClick={onRecropImage} />
+              <Button label="삭제" variant="destructive" size="lg" onClick={onRemoveImage} />
             </div>
           </div>
         )}
         <div className="row" style={{ marginTop: 12 }}>
-          <label className="sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', border: '1px solid var(--line)', borderRadius: 10, cursor: 'pointer', fontWeight: 650, fontSize: 13 }}>
-            <Camera size={15} /> 문제 촬영
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              hidden
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onPickImageFile(f);
-                e.target.value = '';
-              }}
-            />
-          </label>
-          <label className="sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', border: '1px solid var(--line)', borderRadius: 10, cursor: 'pointer', fontWeight: 650, fontSize: 13 }}>
-            <ImageIcon size={15} /> 사진 선택
-            <input
-              type="file"
-              accept="image/*"
-              hidden
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onPickImageFile(f);
-                e.target.value = '';
-              }}
-            />
-          </label>
-          <span className="hint">글 입력, 사진 촬영/선택, 캡처 후 Ctrl+V 모두 지원해요.</span>
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPickImageFile(f);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) onPickImageFile(f);
+              e.target.value = '';
+            }}
+          />
+          <Button
+            label="문제 촬영"
+            variant="secondary"
+            size="lg"
+            icon={<Camera size={16} />}
+            onClick={() => cameraInputRef.current?.click()}
+          />
+          <Button
+            label="사진 선택"
+            variant="secondary"
+            size="lg"
+            icon={<ImageIcon size={16} />}
+            onClick={() => galleryInputRef.current?.click()}
+          />
+          <span className="hint">글 입력, 사진 촬영·선택, 데스크톱 붙여넣기(Ctrl+V)를 지원합니다.</span>
         </div>
       </div>
 
       <div className="row" style={{ marginBottom: 16 }}>
-        <button type="button" className="primary" onClick={runScanAi} disabled={loading}>
-          <Sparkles size={16} />
-          {loading ? '선수 개념 거슬러 올라가는 중…' : '선수 질문 만들기 (AI)'}
-        </button>
-        <button type="button" onClick={runOfflineBasic} disabled={loading}>
-          AI 없이 기본 질문 보기
-        </button>
-        <button type="button" className="ghost" onClick={loadSample} disabled={loading}>
-          예시 불러오기
-        </button>
+        <Button
+          label={loading ? '선수 개념 분석 중' : '선수 질문 만들기 (AI)'}
+          variant="primary"
+          size="lg"
+          icon={<Compass size={16} />}
+          isLoading={loading}
+          onClick={runScanAi}
+        />
+        <Button
+          label="AI 없이 기본 질문 보기"
+          variant="secondary"
+          size="lg"
+          isDisabled={loading}
+          onClick={runOfflineBasic}
+        />
+        <Button
+          label="예시 불러오기"
+          variant="ghost"
+          size="lg"
+          isDisabled={loading}
+          onClick={loadSample}
+        />
       </div>
 
-      {error && <div className="notice danger">{error}</div>}
+      {error && (
+        <div style={{ marginBottom: 16 }}>
+          <Banner status="error" title="분석 오류" description={error} />
+        </div>
+      )}
 
       {!scan.result ? (
-        <div className="card" style={{ textAlign: 'center', padding: 34 }}>
-          <p className="hint" style={{ margin: 0 }}>
-            단원을 고르고 핵심 문제를 넣은 뒤 <strong>선수 질문 만들기</strong>를 눌러 주세요.<br />
-            API 크레딧이 없어도 <strong>AI 없이 기본 질문 보기</strong>로 초·중·고 선수 계열 질문을 바로 만들 수 있어요.
-          </p>
+        <div className="card">
+          <EmptyState
+            title="아직 생성된 선수 질문이 없습니다"
+            description="단원을 고르고 핵심 문제를 입력한 뒤 선수 질문 만들기를 눌러 보세요. API 없이도 기본 질문 보기로 바로 구성할 수 있습니다."
+            isCompact
+            actions={<Button label="중1 예시 불러오기" variant="secondary" size="lg" onClick={loadSample} />}
+          />
         </div>
       ) : (
         <>
           {scan.result.__sample && (
-            <div className="notice">체험용 예시 데이터입니다. 실제 AI 호출 없이 전체 흐름을 테스트할 수 있어요.</div>
+            <div style={{ marginBottom: 16 }}>
+              <Banner
+                status="info"
+                title="체험용 예시 데이터"
+                description="실제 AI 호출 없이 전체 진단 흐름과 영수증 발급을 테스트할 수 있습니다."
+              />
+            </div>
           )}
+
           <div className="grid-2">
             <div className="card">
               <h3><span className="step-num">2</span>이전에 배웠던 선수 개념</h3>
@@ -373,16 +415,16 @@ export function ScanPanel({
                       key={idx}
                       style={{
                         padding: '12px 14px',
-                        borderRadius: 14,
-                        background: '#f6f9ff',
-                        border: '1px solid #dce7fa',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--soft)',
+                        border: '1px solid #c5d9f5',
                       }}
                     >
                       <div className="row" style={{ gap: 6, marginBottom: 4 }}>
-                        <span className="pill">{pu ? pu.gradeLabel : '선수 개념'}</span>
+                        <span className="meta-tag">{pu ? pu.gradeLabel : '선수 개념'}</span>
                         <strong style={{ fontSize: 14.5 }}>{p.concept}</strong>
                         {p.grade && (
-                          <span className="pill muted" style={{ fontSize: 11 }}>
+                          <span className="meta-tag muted">
                             {p.grade === 'direct' ? '직접 선행' : '배경 지식'}
                           </span>
                         )}
@@ -400,9 +442,10 @@ export function ScanPanel({
             <div className="card">
               <h3>
                 <span className="step-num">3</span>학생에게 건넬 질문 고르기
-                <span className="hint" style={{ fontWeight: 400 }}>체크한 질문만 영수증에 들어가요</span>
+                <span className="hint" style={{ fontWeight: 450 }}>선택한 질문만 영수증에 포함됩니다</span>
               </h3>
-              {scan.result.questions.map((q) => {
+
+              {scan.result.questions.map((q, qIdx) => {
                 const checked = scan.selectedIds.includes(q.id);
                 const qu = q.unitId ? unitMap.get(q.unitId) : null;
                 const mk = scan.marks[q.id] || '';
@@ -412,32 +455,34 @@ export function ScanPanel({
                 return (
                   <div key={q.id} className={`q-card ${checked ? '' : 'off'} ${q.simplerDepth ? 'simpler' : ''}`}>
                     <div className="q-head">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) =>
-                          onUpdateCase((prev) => ({
-                            ...prev,
-                            scan: {
-                              ...prev.scan,
-                              selectedIds: e.target.checked
-                                ? [...new Set([...prev.scan.selectedIds, q.id])]
-                                : prev.scan.selectedIds.filter((id) => id !== q.id),
-                            },
-                          }))
-                        }
-                        aria-label="영수증에 질문 포함"
-                        style={{ width: 18, height: 18, accentColor: 'var(--workspace-blue)' }}
-                      />
-                      <span className="pill">{q.kind}</span>
-                      {qu && <span className="pill muted">{qu.shortGrade} {qu.name}</span>}
-                      <div className="mark-group" style={{ marginLeft: 'auto' }}>
-                        <span className="hint" style={{ fontSize: 11.5 }}>반응</span>
+                      <label className="checkbox-hit" title="영수증에 질문 포함">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            onUpdateCase((prev) => ({
+                              ...prev,
+                              scan: {
+                                ...prev.scan,
+                                selectedIds: e.target.checked
+                                  ? [...new Set([...prev.scan.selectedIds, q.id])]
+                                  : prev.scan.selectedIds.filter((id) => id !== q.id),
+                              },
+                            }))
+                          }
+                          aria-label={`질문 ${qIdx + 1} 영수증에 포함`}
+                        />
+                      </label>
+                      <span className="meta-tag">{q.kind}</span>
+                      {qu && <span className="meta-tag muted">{qu.shortGrade} {qu.name}</span>}
+                      <div className="mark-group" role="group" aria-label={`질문 ${qIdx + 1} 학생 반응`}>
                         {(['o', 's', 'x'] as const).map((v) => (
                           <button
                             key={v}
                             type="button"
                             className={`mark-btn ${mk === v ? `on-${v}` : ''}`}
+                            aria-pressed={mk === v}
+                            aria-label={v === 'o' ? '이해 보임' : v === 's' ? '부분 이해 또는 망설임' : '어려움 관찰'}
                             onClick={() => setMark(q.id, v)}
                             title={v === 'o' ? '이해 보임' : v === 's' ? '부분 이해/망설임' : '어려움 관찰'}
                           >
@@ -448,6 +493,7 @@ export function ScanPanel({
                     </div>
 
                     <textarea
+                      aria-label={`질문 ${qIdx + 1} 내용`}
                       value={q.text}
                       onChange={(e) => updateQuestion(q.id, { text: e.target.value })}
                       rows={2}
@@ -479,9 +525,10 @@ export function ScanPanel({
                     </div>
 
                     <div className="q-response-box">
-                      <div className="row" style={{ gap: 8 }}>
+                      <div className="q-response-grid">
                         <input
                           type="text"
+                          aria-label={`질문 ${qIdx + 1} 학생 응답`}
                           value={q.studentResponse || ''}
                           onChange={(e) =>
                             updateQuestion(q.id, {
@@ -489,20 +536,15 @@ export function ScanPanel({
                               responseUpdatedAt: new Date().toISOString(),
                             })
                           }
-                          placeholder="학생의 실제 말이나 짧은 답을 기록해 두세요 (선택)"
-                          style={{ flex: 1, minHeight: 38 }}
+                          placeholder="학생의 실제 말이나 짧은 답 기록 (선택)"
                         />
                         <select
                           value={q.supportLevel || 'unselected'}
                           onChange={(e) =>
                             updateQuestion(q.id, { supportLevel: e.target.value as SupportLevel })
                           }
-                          style={{
-                            width: 195,
-                            minHeight: 38,
-                            borderColor: needsSupportWarn ? 'var(--warn)' : undefined,
-                          }}
-                          aria-label="도움 조건 선택"
+                          style={{ borderColor: needsSupportWarn ? 'var(--warn)' : undefined }}
+                          aria-label={`질문 ${qIdx + 1} 도움 조건`}
                         >
                           {SUPPORT_OPTIONS.map((opt) => (
                             <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -510,20 +552,22 @@ export function ScanPanel({
                         </select>
                       </div>
                       {needsSupportWarn && (
-                        <span style={{ fontSize: 12, color: 'var(--warn)', fontWeight: 650 }}>
-                          ⚠ 학생 응답을 입력했습니다. 독립 수행인지 힌트 후 응답인지 도움 조건을 선택해 주세요.
-                        </span>
+                        <Banner
+                          status="warning"
+                          title="도움 조건을 선택해 주세요"
+                          description="학생 응답이 독립 수행인지 힌트 후 응답인지 표시해야 정확히 기록됩니다."
+                        />
                       )}
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
-                        <button
-                          type="button"
-                          className="sm ghost"
-                          disabled={simplerBusyId === q.id || (q.simplerDepth || 0) >= 2}
+                        <Button
+                          label={simplerBusyId === q.id ? '쉬운 질문 생성 중' : '막혔을 때 한 단계 쉬운 질문'}
+                          variant="ghost"
+                          size="lg"
+                          icon={<ArrowDownCircle size={15} />}
+                          isLoading={simplerBusyId === q.id}
+                          isDisabled={(q.simplerDepth || 0) >= 2}
                           onClick={() => handleSimpler(q)}
-                        >
-                          <ArrowDownCircle size={14} />
-                          {simplerBusyId === q.id ? '쉬운 질문 생성 중…' : '막혔어요 · 한 단계 쉬운 질문'}
-                        </button>
+                        />
                       </div>
                     </div>
                   </div>
@@ -533,35 +577,36 @@ export function ScanPanel({
               {scan.customQuestions.map((cq, ci) => (
                 <div key={ci} className="q-card">
                   <div className="q-head">
-                    <span className="pill muted">교사 질문</span>
-                    <button
-                      type="button"
-                      className="sm ghost"
-                      style={{ marginLeft: 'auto' }}
-                      onClick={() =>
-                        onUpdateCase((prev) => ({
-                          ...prev,
-                          scan: {
-                            ...prev.scan,
-                            customQuestions: prev.scan.customQuestions.filter((_, i) => i !== ci),
-                          },
-                        }))
-                      }
-                    >
-                      삭제
-                    </button>
+                    <span className="meta-tag muted">교사 질문</span>
+                    <div style={{ marginLeft: 'auto' }}>
+                      <Button
+                        label="삭제"
+                        variant="ghost"
+                        size="lg"
+                        onClick={() =>
+                          onUpdateCase((prev) => ({
+                            ...prev,
+                            scan: {
+                              ...prev.scan,
+                              customQuestions: prev.scan.customQuestions.filter((_, i) => i !== ci),
+                            },
+                          }))
+                        }
+                      />
+                    </div>
                   </div>
                   <div style={{ fontWeight: 650 }}><MathText text={cq} /></div>
                 </div>
               ))}
 
-              <div className="row" style={{ marginTop: 10 }}>
+              <div className="row" style={{ marginTop: 12 }}>
                 <input
                   type="text"
+                  aria-label="교사 질문 직접 추가"
                   value={customText}
                   onChange={(e) => setCustomText(e.target.value)}
                   placeholder="선생님 질문 직접 추가"
-                  style={{ flex: 1 }}
+                  style={{ flex: '1 1 200px' }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && customText.trim()) {
                       onUpdateCase((prev) => ({
@@ -572,8 +617,10 @@ export function ScanPanel({
                     }
                   }}
                 />
-                <button
-                  type="button"
+                <Button
+                  label="추가"
+                  variant="secondary"
+                  size="lg"
                   onClick={() => {
                     if (!customText.trim()) return;
                     onUpdateCase((prev) => ({
@@ -582,20 +629,25 @@ export function ScanPanel({
                     }));
                     setCustomText('');
                   }}
-                >
-                  추가
-                </button>
+                />
               </div>
             </div>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 6 }}>
-            <button type="button" className="primary" onClick={onIssueReceipt}>
-              <Receipt size={16} /> Scan 질문 영수증 발급 (PNG · QR 링크)
-            </button>
-            <button type="button" onClick={() => onGoStage('express')}>
-              다음 단계: E 사고 드러내기 →
-            </button>
+          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
+            <Button
+              label="Scan 질문 영수증 발급 (PNG · QR)"
+              variant="primary"
+              size="lg"
+              icon={<Receipt size={16} />}
+              onClick={onIssueReceipt}
+            />
+            <Button
+              label="다음 단계: 사고 드러내기 (E)"
+              variant="secondary"
+              size="lg"
+              onClick={() => onGoStage('express')}
+            />
           </div>
         </>
       )}

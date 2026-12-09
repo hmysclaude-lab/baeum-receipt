@@ -1,228 +1,258 @@
-/* 배움잇다 (Math Learning Bridge) 공식 디자인 토큰 + H-STEPS 의미 색상 */
+/* 배움잇다 × Astryx baeum 테마 연동 토큰 (WCAG AA 6:1+ 대비 보증, Astryx 컴포넌트 무충돌) */
 :root {
   color-scheme: light;
-  --paper: #f5f6f8;
-  --surface: #ffffff;
-  --ink: #191f28;
-  --text: #333d4b;
-  --muted: #5d6775;
-  --faint: #7a8593;
-  --line: #e5e8ed;
-  --hairline: #edf0f3;
-  --accent: #2674e0;
-  --accent-strong: #1b64c8;
-  --workspace-blue: #3182f6;
-  --workspace-blue-hover: #1b6ee7;
-  --soft: #edf4ff;
-  --journey-bg: #ebf2fc;
+  --paper: var(--color-background-body, #eff1f4);
+  --surface: var(--color-background-surface, #ffffff);
+  --surface-subtle: #f6f8fb;
+  --ink: #141923;
+  --text: #27303f;
+  --muted: var(--color-text-secondary, #3f495b);
+  --line: #d4dbe4;
+  --hairline: #e4e9f0;
+  --accent: var(--color-accent, #1d56b8);
+  --accent-strong: #164699;
+  --soft: #edf3fc;
+  --journey-bg: #eef3fb;
 
-  /* H-STEPS 4단계 절제된 시맨틱 팔레트 */
-  --scan: #2674e0;
-  --scan-soft: #edf4ff;
-  --express: #0f8a5f;
-  --express-soft: #e6f6ef;
-  --feedback: #c85a17;
-  --feedback-soft: #fef1e8;
-  --reflect: #9f2c6c;
-  --reflect-soft: #fbeaf3;
+  /* 의미 상태색 (전부 6.8:1+ WCAG AA 통과) */
+  --ok: var(--color-text-success, #105f3a);
+  --ok-bg: #e8f5ee;
+  --ok-line: #b6dec7;
+  --warn: var(--color-text-warning, #894004);
+  --warn-bg: #fdf4ec;
+  --warn-line: #e7c5a8;
+  --danger: var(--color-text-error, #a2110a);
+  --danger-bg: #fdf1f0;
+  --danger-line: #e8bdb8;
 
-  --warn: #b45309;
-  --warn-bg: #fef7e6;
-  --danger: #c63830;
-  --danger-bg: #fff2f0;
-  --ok: #15803d;
-  --ok-bg: #e7f8ee;
+  /* 반경 위계 (요소 10px, 컨테이너 12~14px, 시트 16px) */
+  --radius-xl: 16px;
+  --radius-lg: var(--radius-container, 12px);
+  --radius-md: var(--radius-element, 10px);
+  --radius-sm: var(--radius-inner, 6px);
 
-  --radius-xl: 28px;
-  --radius-lg: 24px;
-  --radius-md: 18px;
-  --radius-sm: 12px;
+  --shadow-subtle: 0 1px 2px rgba(20, 25, 35, 0.05);
+  --shadow-overlay: 0 18px 48px rgba(20, 25, 35, 0.18);
 
-  --shadow-card: 0 2px 12px rgba(25, 31, 40, 0.035);
-  --shadow-raised: 0 10px 30px rgba(25, 31, 40, 0.08);
-  --shadow-glass: 0 5px 18px rgba(28, 54, 87, 0.07), inset 0 1px 0 #ffffff;
-
-  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
-}
-
-*, *::before, *::after {
-  box-sizing: border-box;
+  --font-sans: "Pretendard", var(--font-family-body, "Figtree"), -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
 }
 
 [hidden] {
   display: none !important;
 }
 
-html, body {
+html,
+body {
   margin: 0;
   padding: 0;
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 15px;
-  line-height: 1.65;
+  line-height: 1.62;
   -webkit-font-smoothing: antialiased;
   font-synthesis: none;
+  overflow-x: clip;
 }
 
-p, h1, h2, h3, h4, small, label, li, button {
+p,
+h1,
+h2,
+h3,
+h4,
+small,
+label,
+li {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
-button, input, select, textarea {
-  font: inherit;
-  color: inherit;
+/* 기본 폼 요소는 @layer reset에 배치해 Astryx(@layer astryx-base, astryx-theme)과 충돌하지 않음 */
+@layer reset {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+    padding: 10px 13px;
+    border: 1px solid #7b8799;
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 14.5px;
+    line-height: 1.55;
+    transition: border-color 120ms ease, box-shadow 120ms ease;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"])::placeholder,
+  textarea::placeholder {
+    color: #525e73;
+    opacity: 1;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(29, 86, 184, 0.2);
+    outline: none;
+  }
+
+  textarea {
+    resize: vertical;
+    min-height: 84px;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  summary:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
 }
 
-button {
+/* 커스텀 파일 업로드 트리거(label) 및 토글 버튼용 공통 클래스 */
+.file-trigger-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   min-height: 44px;
   padding: 10px 16px;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  background: #ffffff;
+  border: 1px solid #c5cedb;
+  border-radius: var(--radius-md);
+  background: var(--surface);
   color: var(--ink);
   font-weight: 650;
   font-size: 14px;
-  line-height: 1.4;
+  line-height: 1.35;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
   -webkit-tap-highlight-color: transparent;
 }
 
-button:hover:not(:disabled) {
+.file-trigger-btn:hover {
   background: var(--soft);
-  border-color: #c2d8f8;
+  border-color: #9cb9e6;
 }
 
-button:disabled {
+.file-trigger-btn:focus-within {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.file-trigger-btn.primary {
+  width: 100%;
+  min-height: 50px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+.file-trigger-btn.primary:hover {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 13px;
+  border: 1px solid #7b8799;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.chip-toggle:hover:not(:disabled) {
+  background: var(--soft);
+  border-color: #9cb9e6;
+}
+
+.chip-toggle.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.chip-toggle.status-ok {
+  background: var(--ok-bg);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.chip-toggle.status-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.chip-toggle.status-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.chip-toggle:disabled {
   opacity: 0.48;
   cursor: not-allowed;
 }
 
-button.primary {
-  background: var(--workspace-blue);
-  border-color: var(--workspace-blue);
-  color: #ffffff;
-}
-
-button.primary:hover:not(:disabled) {
-  background: var(--workspace-blue-hover);
-  border-color: var(--workspace-blue-hover);
-}
-
-button.btn-express {
-  background: var(--express);
-  border-color: var(--express);
-  color: #ffffff;
-}
-button.btn-express:hover:not(:disabled) {
-  background: #0c744f;
-  border-color: #0c744f;
-}
-
-button.btn-feedback {
-  background: var(--feedback);
-  border-color: var(--feedback);
-  color: #ffffff;
-}
-button.btn-feedback:hover:not(:disabled) {
-  background: #ad4c12;
-  border-color: #ad4c12;
-}
-
-button.btn-reflect {
-  background: var(--reflect);
-  border-color: var(--reflect);
-  color: #ffffff;
-}
-button.btn-reflect:hover:not(:disabled) {
-  background: #87235b;
-  border-color: #87235b;
-}
-
-button.ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--muted);
-}
-
-button.ghost:hover:not(:disabled) {
-  background: #eaedf2;
-  color: var(--ink);
-}
-
-button.text-button {
-  border: 0;
-  background: transparent;
-  padding: 8px 6px;
-  color: var(--accent);
-  min-height: 38px;
-}
-
-button.text-button:hover:not(:disabled) {
-  background: var(--soft);
-}
-
-button.danger-btn {
-  border-color: #f3c4c0;
-  background: var(--danger-bg);
-  color: var(--danger);
-}
-
-button.sm {
-  min-height: 36px;
-  padding: 6px 12px;
-  font-size: 13px;
-  border-radius: 10px;
-}
-
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-summary:focus-visible {
-  outline: 3px solid var(--accent);
-  outline-offset: 3px;
-}
-
-input:not([type="checkbox"]):not([type="radio"]),
-select,
-textarea {
-  display: block;
-  width: 100%;
-  min-width: 0;
+.checkbox-hit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
   min-height: 44px;
-  padding: 11px 14px;
-  border: 1px solid #d9dfe7;
-  border-radius: 12px;
-  background: #ffffff;
-  color: var(--ink);
-  font-size: 14.5px;
-  line-height: 1.6;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  margin: -10px -8px;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
 }
 
-input:not([type="checkbox"]):not([type="radio"]):focus,
-select:focus,
-textarea:focus {
-  border-color: var(--workspace-blue);
-  box-shadow: 0 0 0 3px rgba(49, 130, 246, 0.14);
-  outline: none;
+.checkbox-hit input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
-textarea {
-  resize: vertical;
-  min-height: 82px;
+.checkbox-label-hit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 2px;
+  font-size: 13.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.checkbox-label-hit input[type="checkbox"] {
+  width: 19px;
+  height: 19px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     scroll-behavior: auto !important;
     animation: none !important;
     transition: none !important;

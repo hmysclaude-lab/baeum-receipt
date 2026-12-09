@@ -29,9 +29,9 @@ export const STRATEGY_BY_ERROR: Record<string, string[]> = {
 };
 
 export const RESULT_STYLES: Record<'정답' | '부분 정답' | '오답', { color: string; bg: string; label: string }> = {
-  정답: { color: '#15803d', bg: '#dcfce7', label: '✔ 잘 풀었어요' },
-  '부분 정답': { color: '#b45309', bg: '#fef3c7', label: '△ 거의 다 왔어요' },
-  오답: { color: '#b91c1c', bg: '#fee2e2', label: '✕ 다시 살펴봐요' },
+  정답: { color: '#105f3a', bg: '#e8f5ee', label: '잘 풀었어요' },
+  '부분 정답': { color: '#894004', bg: '#fdf4ec', label: '거의 다 왔어요' },
+  오답: { color: '#a2110a', bg: '#fdf1f0', label: '다시 살펴봐요' },
 };
 
 export { STRATEGIES_CATALOG };
@@ -255,7 +255,7 @@ export const SAMPLE_CASE_DATA: {
   memo: "역수를 어디에 취하냐고 물었더니 '앞에 있는 걸 뒤집는다'고 함",
   scan: {
     __sample: true,
-    problemSummary: '부호가 있는 유리수의 나눗셈 — 몫의 부호 정하기 + 나누는 수의 역수 곱하기 + 약분',
+    problemSummary: '부호가 있는 유리수의 나눗셈: 몫의 부호 정하기, 나누는 수의 역수 곱하기, 약분',
     steps: [
       '몫의 부호 정하기 (음수 ÷ 양수 = 음수)',
       '나누는 수 $\\frac{4}{9}$를 역수 $\\frac{9}{4}$로 바꾸어 곱하기',

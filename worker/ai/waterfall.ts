@@ -195,10 +195,12 @@ async function loadTeacherPersonalKeys(env: WorkerEnv, teacherId: string): Promi
 export async function getAiProviderStatus(
   env: WorkerEnv,
   teacherId: string,
+  userRole: 'master' | 'teacher' = 'teacher',
 ): Promise<AiProviderStatus> {
   const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
   const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
-  const teacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
+  const baseTeacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
+  const teacherLimit = userRole === 'master' ? Math.max(baseTeacherLimit, claudeLimit) : baseTeacherLimit;
   const defaultRetention = intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30);
 
   let teacherDailyUsed = 0;
@@ -232,7 +234,7 @@ export async function getAiProviderStatus(
   const keys = await loadTeacherPersonalKeys(env, teacherId);
 
   const claudeConfigured = Boolean(env.ANTHROPIC_API_KEY?.trim()) && hasSupabaseConfig(env);
-  const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-sonnet-4-6').trim();
+  const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
 
   let vertexConfig = null;
   try {
@@ -268,6 +270,7 @@ export async function getAiProviderStatus(
 
   return {
     mode: hasSupabaseConfig(env) && (claudeConfigured || Boolean(vertexConfig) || tier3Avail) ? 'live' : 'local-offline',
+    userRole,
     tier1Claude: {
       configured: claudeConfigured,
       available: tier1Avail,
@@ -302,16 +305,18 @@ export async function getAiProviderStatus(
 export async function runWaterfallJson<T = Record<string, unknown>>(params: {
   env: WorkerEnv;
   teacherId: string;
+  userRole?: 'master' | 'teacher';
   feature: AiFeature;
   system: string;
   userPrompt: string;
   image?: AiImageInput | null;
   maxTokens?: number;
 }): Promise<{ data: T; meta: AiResponseMeta }> {
-  const { env, teacherId, feature, system, userPrompt, image, maxTokens } = params;
+  const { env, teacherId, userRole, feature, system, userPrompt, image, maxTokens } = params;
   const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
   const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
-  const teacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
+  const baseTeacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
+  const teacherLimit = userRole === 'master' ? Math.max(baseTeacherLimit, claudeLimit) : baseTeacherLimit;
   const fallbackFrom: string[] = [];
   const deadlineMs = Date.now() + 90_000;
 
@@ -319,7 +324,7 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
 
   // ---------------- TIER 1: Operator Anthropic Claude ----------------
   const claudeKey = env.ANTHROPIC_API_KEY?.trim();
-  const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-sonnet-4-6').trim();
+  const claudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
   if (!supabaseReady) {
     fallbackFrom.push('tier1:ledger_unavailable');
   } else if (!claudeKey) {

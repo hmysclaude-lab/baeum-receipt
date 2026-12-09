@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { Receipt, Sparkles } from 'lucide-react';
+import { ListChecks, Receipt, X } from 'lucide-react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, StudentCase } from '../../types/domain.ts';
 import { callFeedbackAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineFeedback, SAMPLE_CASE_DATA, STRATEGIES_CATALOG } from '../../lib/offlineHsteps.ts';
@@ -32,7 +36,6 @@ export function FeedbackPanel({
   const ex = studentCase.express.result;
   const fb = studentCase.feedback;
 
-  // Scan ○△✕ 반응 요약 (기존 zippy-sprite에서 누락됐던 Scan -> P 연동 복원!)
   const scanSignals = (studentCase.scan.result?.questions || [])
     .map((q) => {
       const mk = studentCase.scan.marks[q.id];
@@ -51,7 +54,7 @@ export function FeedbackPanel({
 
   const runFeedbackAi = async () => {
     if (!curUnit) {
-      onToast('먼저 단원을 골라 주세요.');
+      onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
       return;
     }
@@ -99,7 +102,7 @@ export function FeedbackPanel({
       staleStages: prev.staleStages.filter((s) => s !== 'feedback'),
       feedback: { ...prev.feedback, result },
     }));
-    onToast('오류 유형에 맞는 기본 전략을 넣었어요.');
+    onToast('오류 유형에 맞는 기본 전략을 추가했습니다.');
   };
 
   const loadSample = () => {
@@ -108,10 +111,10 @@ export function FeedbackPanel({
       unitId: prev.unitId || SAMPLE_CASE_DATA.unitId,
       feedback: {
         result: JSON.parse(JSON.stringify(SAMPLE_CASE_DATA.feedback)),
-        teacherMessage: prev.feedback.teacherMessage || '부호 처리와 약분은 아주 정확했어요. 뒤집을 수만 확인하면 완벽해요!',
+        teacherMessage: prev.feedback.teacherMessage || '부호 처리와 약분은 아주 정확했어요. 뒤집을 수만 확인하면 완벽해요.',
       },
     }));
-    onToast('맞춤 피드백 예시를 불러왔어요.');
+    onToast('맞춤 피드백 예시를 불러왔습니다.');
   };
 
   const usedNames = new Set((fb.result?.strategies || []).map((s) => s.name));
@@ -119,97 +122,99 @@ export function FeedbackPanel({
   return (
     <div>
       <div className="stage-banner">
-        <div className="stage-banner-icon" style={{ background: 'var(--feedback)' }}>P</div>
+        <div className="stage-banner-icon" aria-hidden="true">P</div>
         <div>
-          <h2>맞춤 피드백 · Personalized feedback</h2>
-          <p>Scan의 출발점 반응(○△✕)과 Express 진단을 결합해 학생이 스스로 해결할 수 있는 <strong>수학 문제해결 전략</strong>을 제안합니다.</p>
-          <span className="pill">H · 전략 고르기와 따뜻한 한마디는 선생님이</span>
+          <h2>맞춤 피드백 (Personalized)</h2>
+          <p>
+            Scan의 출발점 반응(○·△·✕)과 Express 진단을 결합해 학생이 스스로 해결할 수 있는 수학 문제해결 전략을 제안합니다.
+          </p>
+          <span className="meta-tag">전략 선택과 선생님 한마디는 교사가 최종 확정</span>
         </div>
       </div>
 
       {studentCase.staleStages.includes('feedback') && (
-        <div className="notice warn">
-          앞 단계(Scan 반응 또는 Express 진단)가 변경되었습니다. 필요하면 해결 전략을 다시 생성해 최신화해 주세요.
+        <div style={{ marginBottom: 14 }}>
+          <Banner
+            status="warning"
+            title="앞 단계 진단 내용이 변경되었습니다"
+            description="Scan 반응 또는 Express 진단이 수정되었습니다. 필요하면 해결 전략을 다시 생성해 최신화해 주세요."
+          />
         </div>
       )}
 
-      <div className="card" style={{ background: '#f8fafd' }}>
-        <div style={{ fontSize: 13.5, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="card" style={{ background: 'var(--surface-subtle)' }}>
+        <div style={{ fontSize: 13.5, display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div>
             <strong>E 진단 요약:</strong>{' '}
             {ex ? (
               <>
                 <MathText text={ex.diagnosis || '-'} />{' '}
-                {ex.errorType && <span className="pill muted">{ex.errorType}</span>}
+                {ex.errorType && <Badge label={ex.errorType} variant="neutral" />}
               </>
             ) : (
               <span className="hint">E 단계에서 풀이를 진단하면 여기에 자동으로 연결됩니다.</span>
             )}
           </div>
-          <div>
-            <strong>S 출발점 반응(○△✕) 연동:</strong>{' '}
+          <div className="row" style={{ gap: 6 }}>
+            <strong>S 출발점 반응 연동:</strong>
             {scanSignals.length > 0 ? (
               scanSignals.map((s, i) => (
-                <span key={i} className={`pill ${s.mark === 'o' ? 'ok' : s.mark === 's' ? 'warn' : 'danger'}`} style={{ marginRight: 6 }}>
-                  {s.sym} {s.text.slice(0, 22)}
-                </span>
+                <Badge
+                  key={i}
+                  label={`${s.sym} ${s.text.slice(0, 22)}`}
+                  variant={s.mark === 'o' ? 'success' : s.mark === 's' ? 'warning' : 'error'}
+                />
               ))
             ) : (
-              <span className="hint">Scan 단계에서 ○△✕를 체크하면 P 단계 프롬프트에 자동 반영됩니다.</span>
+              <span className="hint">Scan 단계에서 ○·△·✕를 표시하면 P 단계 프롬프트에 자동 반영됩니다.</span>
             )}
           </div>
         </div>
       </div>
 
       <div className="row" style={{ marginBottom: 16 }}>
-        <button type="button" className="btn-feedback" onClick={runFeedbackAi} disabled={loading}>
-          <Sparkles size={16} />
-          {loading ? '맞춤 해결 전략 만드는 중…' : '해결 전략 만들기 (AI)'}
-        </button>
-        <button type="button" onClick={runManual} disabled={loading}>
-          AI 없이 전략 고르기
-        </button>
-        <button type="button" className="ghost" onClick={loadSample} disabled={loading}>
-          예시 불러오기
-        </button>
+        <Button
+          label={loading ? '맞춤 해결 전략 생성 중' : '해결 전략 만들기 (AI)'}
+          variant="primary"
+          size="lg"
+          icon={<ListChecks size={16} />}
+          isLoading={loading}
+          onClick={runFeedbackAi}
+        />
+        <Button label="AI 없이 전략 고르기" variant="secondary" size="lg" isDisabled={loading} onClick={runManual} />
+        <Button label="예시 불러오기" variant="ghost" size="lg" isDisabled={loading} onClick={loadSample} />
       </div>
 
-      {error && <div className="notice danger">{error}</div>}
+      {error && (
+        <div style={{ marginBottom: 16 }}>
+          <Banner status="error" title="전략 생성 오류" description={error} />
+        </div>
+      )}
 
       {!fb.result ? (
-        <div className="card" style={{ textAlign: 'center', padding: 34 }}>
-          <p className="hint" style={{ margin: 0 }}>
-            E 진단을 바탕으로 <strong>해결 전략 만들기</strong>를 누르거나, <strong>AI 없이 전략 고르기</strong>로 바로 선택해 보세요.
-          </p>
+        <div className="card">
+          <EmptyState
+            title="선택된 해결 전략이 아직 없습니다"
+            description="E 진단을 바탕으로 해결 전략 만들기를 누르거나, AI 없이 전략 고르기로 바로 선택해 보세요."
+            isCompact
+            actions={<Button label="기본 전략 넣기" variant="secondary" size="lg" onClick={runManual} />}
+          />
         </div>
       ) : (
         <>
           <div className="card">
             <h3>
               <span className="step-num">1</span>맞춤 해결 전략
-              <span className="hint">(고쳐 쓰면 그대로 영수증에 반영 · 최대 3개)</span>
+              <span className="hint" style={{ fontWeight: 450 }}>수정 내용은 영수증에 바로 반영됩니다 (최대 3개)</span>
             </h3>
 
             {fb.result.strategies.map((st, idx) => (
-              <div
-                key={idx}
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: '32px minmax(0, 1fr) auto',
-                  gap: 10,
-                  alignItems: 'start',
-                  padding: 14,
-                  borderRadius: 16,
-                  border: '1px solid var(--line)',
-                  marginBottom: 10,
-                }}
-              >
-                <div className="step-num" style={{ background: 'var(--feedback-soft)', color: 'var(--feedback)', marginTop: 6 }}>
-                  {idx + 1}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div key={idx} className="strategy-row">
+                <div className="step-num" style={{ marginTop: 8 }}>{idx + 1}</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <input
                     type="text"
+                    aria-label={`전략 ${idx + 1} 이름`}
                     value={st.name}
                     onChange={(e) =>
                       onUpdateCase((prev) => ({
@@ -232,6 +237,7 @@ export function FeedbackPanel({
                   />
                   <textarea
                     rows={2}
+                    aria-label={`전략 ${idx + 1} 적용 방법`}
                     value={st.how}
                     onChange={(e) =>
                       onUpdateCase((prev) => ({
@@ -252,9 +258,12 @@ export function FeedbackPanel({
                     placeholder="이 문제에 바로 쓰는 방법 한 문장"
                   />
                 </div>
-                <button
-                  type="button"
-                  className="sm ghost"
+                <Button
+                  label={`전략 ${idx + 1} 삭제`}
+                  variant="ghost"
+                  size="lg"
+                  isIconOnly
+                  icon={<X size={16} />}
                   onClick={() =>
                     onUpdateCase((prev) => ({
                       ...prev,
@@ -269,23 +278,21 @@ export function FeedbackPanel({
                       },
                     }))
                   }
-                >
-                  ×
-                </button>
+                />
               </div>
             ))}
 
             {fb.result.strategies.length < 3 && (
-              <div style={{ marginTop: 12 }}>
-                <div className="hint" style={{ marginBottom: 6 }}>17종 수학 문제해결 전략 더하기</div>
-                <div className="row" style={{ gap: 6 }}>
+              <div style={{ marginTop: 14 }}>
+                <div className="field-label">17종 수학 문제해결 전략 더하기</div>
+                <div className="row" style={{ gap: 8 }}>
                   {Object.keys(STRATEGIES_CATALOG)
                     .filter((k) => !usedNames.has(k))
                     .map((k) => (
                       <button
                         key={k}
                         type="button"
-                        className="sm"
+                        className="chip-toggle"
                         onClick={() =>
                           onUpdateCase((prev) => ({
                             ...prev,
@@ -312,10 +319,11 @@ export function FeedbackPanel({
             )}
 
             <div style={{ marginTop: 18 }}>
-              <label style={{ fontSize: 13, fontWeight: 750, display: 'block', marginBottom: 6 }}>
-                선생님 한마디 <span className="hint">(영수증 하단에 표시 · 선택)</span>
+              <label htmlFor="feedback-teacher-message" className="field-label">
+                선생님 한마디 <span className="hint">(영수증 하단 표시 · 선택)</span>
               </label>
               <textarea
+                id="feedback-teacher-message"
                 rows={2}
                 value={fb.teacherMessage}
                 onChange={(e) =>
@@ -324,18 +332,25 @@ export function FeedbackPanel({
                     feedback: { ...prev.feedback, teacherMessage: e.target.value },
                   }))
                 }
-                placeholder="예: 부호와 약분은 아주 정확해요. 뒤집을 수만 한 번 더 확인해 봐요!"
+                placeholder="예: 부호와 약분은 아주 정확해요. 뒤집을 수만 한 번 더 확인해 봐요."
               />
             </div>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 6 }}>
-            <button type="button" className="btn-feedback" onClick={onIssueReceipt}>
-              <Receipt size={16} /> 맞춤 피드백 영수증 발급 (PNG · QR 링크)
-            </button>
-            <button type="button" onClick={() => onGoStage('reflect')}>
-              다음 단계: S 메타인지 성찰 & 문항 재구성 →
-            </button>
+          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
+            <Button
+              label="맞춤 피드백 영수증 발급 (PNG · QR)"
+              variant="primary"
+              size="lg"
+              icon={<Receipt size={16} />}
+              onClick={onIssueReceipt}
+            />
+            <Button
+              label="다음 단계: 성찰·문항 재구성 (S)"
+              variant="secondary"
+              size="lg"
+              onClick={() => onGoStage('reflect')}
+            />
           </div>
         </>
       )}

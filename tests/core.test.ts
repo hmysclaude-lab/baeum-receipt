@@ -10,7 +10,7 @@ import {
   runWaterfallJson,
 } from '../worker/ai/waterfall.ts';
 import { BadAiRequestError } from '../worker/ai/anthropic.ts';
-import { decryptPersonalKey, encryptPersonalKey } from '../worker/auth.ts';
+import { decryptPersonalKey, encryptPersonalKey, verifyTeacherAuth } from '../worker/auth.ts';
 import { detectImageMime, safeStoragePath } from '../worker/routes/photos.ts';
 import { pickStudentSafeSnapshot } from '../worker/routes/receipts.ts';
 import { handleAiRoute } from '../worker/routes/ai.ts';
@@ -257,7 +257,7 @@ describe('Security: AI route authentication & fail-closed waterfall (A1-1, A1-2,
       if (url.includes('api.anthropic.com')) {
         return new Response(
           JSON.stringify({
-            model: 'claude-sonnet-4-6',
+            model: 'claude-opus-5-5',
             stop_reason: 'end_turn',
             content: [{ type: 'text', text: '{"ok":true,"msg":"ready"}' }],
             usage: { input_tokens: 12, output_tokens: 8 },
@@ -566,5 +566,79 @@ describe('Compiled 배움잇다 2022 Curriculum Shards', () => {
     expect(core.counts.standards).toBe(435);
     expect(core.counts.typesTotal).toBeGreaterThan(12900);
     expect(core.counts.verifiedLinksTotal).toBe(29448);
+  });
+});
+
+describe('Master Role Authorization & Claude Opus 5.5 Default', () => {
+  it('authorizes confirmed master accounts via app_metadata.role and returns role="master"', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: '3b42e3ba-f94b-48c6-b78b-22fdd6bc4b11',
+          email: 'hotdeli88@gmail.com',
+          email_confirmed_at: '2026-12-09T14:30:00Z',
+          app_metadata: { role: 'master', is_master: true },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+    } as WorkerEnv;
+    const req = new Request('https://example.com/api/ai/status', {
+      headers: { Authorization: 'Bearer fake-jwt' },
+    });
+    const user = await verifyTeacherAuth(req, env);
+    expect(user).toEqual({
+      id: '3b42e3ba-f94b-48c6-b78b-22fdd6bc4b11',
+      email: 'hotdeli88@gmail.com',
+      role: 'master',
+      accessToken: 'fake-jwt',
+    });
+  });
+
+  it('defaults Tier 1 Claude model to claude-opus-5-5 when ANTHROPIC_DEFAULT_MODEL is unset', async () => {
+    let sentModel = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('cccccccc-cccc-4ccc-8ccc-cccccccccccc'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        const parsed = JSON.parse(String(init?.body || '{}'));
+        sentModel = parsed.model;
+        return new Response(
+          JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: '{"ok":true}' }],
+            usage: { input_tokens: 10, output_tokens: 4 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test-ok',
+    } as WorkerEnv;
+
+    const { meta } = await runWaterfallJson({
+      env,
+      teacherId: '3b42e3ba-f94b-48c6-b78b-22fdd6bc4b11',
+      userRole: 'master',
+      feature: 'scan',
+      system: 'sys',
+      userPrompt: 'usr',
+    });
+    expect(sentModel).toBe('claude-opus-5-5');
+    expect(meta.model).toBe('claude-opus-5-5');
   });
 });

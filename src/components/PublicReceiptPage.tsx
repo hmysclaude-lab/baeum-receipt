@@ -1,13 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Printer } from 'lucide-react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { ReceiptSnapshot } from '../types/domain.ts';
 import { fetchPublicReceipt, updatePublicReceiptChecks } from '../lib/api.ts';
 import { ReceiptPaperContent } from './ReceiptModal.tsx';
 
-/**
- * 학생용 읽기전용 영수증 화면 (`/r/:token`).
- * 로그인 불필요, 교사용 정답·내부 메모 완전 배제, KaTeX 수식 + 검증된 SVG 도형 + 자가 체크 저장 지원.
- */
 export function PublicReceiptPage({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
   const [snapshot, setSnapshot] = useState<ReceiptSnapshot | null>(null);
@@ -41,33 +40,33 @@ export function PublicReceiptPage({ token }: { token: string }) {
 
   if (loading) {
     return (
-      <div className="public-receipt-page">
-        <div className="card" style={{ maxWidth: 420, width: '100%', textAlign: 'center' }}>
-          질문 영수증을 불러오고 있어요…
+      <main className="public-receipt-page">
+        <div className="card" style={{ maxWidth: 420, width: '100%', textAlign: 'center' }} role="status">
+          질문 영수증을 불러오는 중입니다.
         </div>
-      </div>
+      </main>
     );
   }
 
   if (!snapshot) {
     return (
-      <div className="public-receipt-page">
-        <div className="card" style={{ maxWidth: 440, width: '100%', textAlign: 'center' }}>
-          <h2 style={{ marginTop: 0 }}>영수증을 찾을 수 없어요</h2>
-          <p className="hint">공유 기한이 지났거나 주소가 잘못되었을 수 있어요. 선생님께 새 QR 코드를 요청해 주세요.</p>
-          <a href="/" style={{ fontWeight: 700, color: 'var(--accent)' }}>← 배움잇다 홈으로</a>
+      <main className="public-receipt-page">
+        <div className="card" style={{ maxWidth: 440, width: '100%' }}>
+          <EmptyState
+            title="영수증을 찾을 수 없습니다"
+            description="공유 기한이 지났거나 주소가 잘못되었을 수 있습니다. 선생님께 새 QR 코드를 요청해 주세요."
+            actions={<Button label="배움잇다 홈으로 이동" variant="primary" size="lg" href="/" />}
+          />
         </div>
-      </div>
+      </main>
     );
   }
 
   return (
-    <div className="public-receipt-page">
+    <main className="public-receipt-page">
       <div style={{ maxWidth: 410, width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="pill">학생용 질문 영수증</span>
-        <button type="button" className="sm" onClick={() => window.print()}>
-          <Printer size={14} /> 인쇄
-        </button>
+        <Badge label="학생용 질문 영수증" variant="info" />
+        <Button label="인쇄" variant="secondary" size="lg" icon={<Printer size={15} />} onClick={() => window.print()} />
       </div>
 
       <ReceiptPaperContent
@@ -77,9 +76,9 @@ export function PublicReceiptPage({ token }: { token: string }) {
       />
 
       <p className="hint" style={{ textAlign: 'center', maxWidth: 400 }}>
-        질문 왼쪽 네모 칸을 눌러 완료 표시를 남길 수 있어요.
+        질문 왼쪽 네모 칸을 눌러 완료 표시를 남길 수 있습니다.
         {expiresAt && ` (열람 만료: ${new Date(expiresAt).toLocaleDateString('ko-KR')})`}
       </p>
-    </div>
+    </main>
   );
 }

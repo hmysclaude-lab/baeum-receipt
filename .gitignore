@@ -10,3 +10,7 @@ dist/
 .env.*.local
 *.log
 .DS_Store
+themes/*/preview.html
+themes/*/preview.png
+themes/*/sheet*.html
+themes/*/sheet*.png

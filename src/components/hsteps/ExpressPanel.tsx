@@ -1,5 +1,20 @@
-import { useState } from 'react';
-import { ArrowDownCircle, Camera, CheckCircle2, Image as ImageIcon, Receipt, RotateCw, Sparkles, XCircle } from 'lucide-react';
+import { useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowDownCircle,
+  Camera,
+  CheckCircle2,
+  Image as ImageIcon,
+  Receipt,
+  RotateCw,
+  ScanText,
+  Scissors,
+  XCircle,
+} from 'lucide-react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type {
   CurriculumCoreData,
   DiagnosticQuestion,
@@ -8,7 +23,7 @@ import type {
 } from '../../types/domain.ts';
 import { formatUnitCatalogForPrompt, getPrereqLevels } from '../../lib/curriculum.ts';
 import { callExpressAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
-import { buildOfflineExpress, ERROR_TYPES, RESULT_STYLES, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
+import { buildOfflineExpress, ERROR_TYPES, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
@@ -46,6 +61,8 @@ export function ExpressPanel({
   const [customText, setCustomText] = useState('');
   const [drag, setDrag] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
   const unitMap = new Map(core.units.map((u) => [u.id, u]));
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
@@ -58,7 +75,7 @@ export function ExpressPanel({
         const mk = studentCase.scan.marks[q.id];
         if (!mk && !q.studentResponse) return '';
         const sym = mk === 'o' ? '○' : mk === 's' ? '△' : mk === 'x' ? '✕' : '-';
-        return `[${sym}] ${q.text}${q.studentResponse ? ` -> 학생답: "${q.studentResponse}" (${q.supportLevel || '미선택'})` : ''}`;
+        return `[${sym}] ${q.text}${q.studentResponse ? ` | 학생답: "${q.studentResponse}" (${q.supportLevel || '미선택'})` : ''}`;
       })
       .filter(Boolean)
       .join(' / ');
@@ -66,13 +83,13 @@ export function ExpressPanel({
 
   const runExpressAi = async (fromFixedText: boolean) => {
     if (!curUnit) {
-      onToast('먼저 단원을 골라 주세요.');
+      onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
       return;
     }
     const fixed = fromFixedText ? (ex.result?.transcript || '').trim() : '';
     if (fromFixedText && !fixed) {
-      onToast('손글씨 전사 칸이 비어 있어요.');
+      onToast('손글씨 전사 칸이 비어 있습니다.');
       return;
     }
     if (!fromFixedText && !photo && !ex.memo.trim()) {
@@ -122,7 +139,7 @@ export function ExpressPanel({
 
   const runManual = () => {
     if (!curUnit) {
-      onToast('먼저 단원을 골라 주세요.');
+      onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
       return;
     }
@@ -136,7 +153,7 @@ export function ExpressPanel({
         selectedIds: result.questions.slice(0, 3).map((q) => q.id),
       },
     }));
-    onToast('직접 선택 모드를 열었어요.');
+    onToast('직접 선택 모드를 열었습니다.');
   };
 
   const loadSample = () => {
@@ -155,7 +172,7 @@ export function ExpressPanel({
         manualMode: false,
       },
     }));
-    onToast('체험용 Express 풀이 진단 예시를 불러왔어요.');
+    onToast('체험용 Express 풀이 진단 예시를 불러왔습니다.');
   };
 
   const handleSimpler = async (q: DiagnosticQuestion) => {
@@ -185,7 +202,7 @@ export function ExpressPanel({
           },
         };
       });
-      onToast(`한 단계 쉬운 질문 추가됨 (Tier ${meta.tier})`);
+      onToast(`한 단계 쉬운 질문을 추가했습니다 (Tier ${meta.tier}).`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -215,7 +232,7 @@ export function ExpressPanel({
             },
           };
         });
-        onToast('오프라인 기초 사다리 질문을 추가했어요.');
+        onToast('오프라인 기초 사다리 질문을 추가했습니다.');
       }
     } finally {
       setSimplerBusyId(null);
@@ -239,13 +256,15 @@ export function ExpressPanel({
       }}
     >
       <div className="stage-banner">
-        <div className="stage-banner-icon" style={{ background: 'var(--express)' }}>E</div>
+        <div className="stage-banner-icon" aria-hidden="true">E</div>
         <div>
-          <h2>사고 드러내기 · Express</h2>
-          <p>학생 풀이를 올리면 <strong>원응답 인용 근거</strong>와 함께 <strong>❶ 왜 틀렸지 · ❷ 전에 무엇을 배웠지 · ❸ 무엇을 보완할까</strong>를 진단합니다.</p>
+          <h2>사고 드러내기 (Express)</h2>
+          <p>
+            학생 풀이를 올리면 원응답 인용 근거와 함께 왜 틀렸는지, 전에 무엇을 배웠는지, 무엇을 보완할지 정리합니다.
+          </p>
           <div className="row" style={{ gap: 6 }}>
-            <span className="pill">H · 전사 확인과 오류 판단 승인은 선생님이</span>
-            <span className="pill muted">풀이 사진은 설정 기간(7~30일) 후 자동 삭제</span>
+            <span className="meta-tag">전사 확인과 오류 채택은 교사가 결정</span>
+            <span className="meta-tag muted">풀이 사진은 설정 기간(7~30일) 후 자동 삭제</span>
           </div>
         </div>
       </div>
@@ -253,39 +272,41 @@ export function ExpressPanel({
       <div className="grid-2">
         <div className="card">
           <h3><span className="step-num">1</span>문제 <span className="hint">(선택)</span></h3>
+          <label htmlFor="express-problem-input" className="field-label">학생이 푼 문제</label>
           <textarea
+            id="express-problem-input"
             value={ex.problem}
             onChange={(e) =>
               onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, problem: e.target.value } }))
             }
-            placeholder="학생이 푼 문제를 적거나 Scan에서 가져오세요."
+            placeholder="학생이 푼 문제를 적거나 Scan 단계에서 가져오세요."
             rows={3}
           />
           <div className="row" style={{ marginTop: 10 }}>
-            <button
-              type="button"
-              className="sm"
+            <Button
+              label="Scan 핵심 문제 가져오기"
+              variant="secondary"
+              size="lg"
+              icon={<ArrowDown size={15} />}
               onClick={() => {
                 if (!studentCase.scan.problem.trim()) {
-                  onToast('Scan 단계에 적힌 핵심 문제가 없어요.');
+                  onToast('Scan 단계에 적힌 핵심 문제가 없습니다.');
                   return;
                 }
                 onUpdateCase((prev) => ({
                   ...prev,
                   express: { ...prev.express, problem: prev.scan.problem },
                 }));
-                onToast('Scan의 핵심 문제를 가져왔어요.');
+                onToast('Scan의 핵심 문제를 가져왔습니다.');
               }}
-            >
-              ↓ Scan 핵심 문제 가져오기
-            </button>
+            />
           </div>
         </div>
 
         <div className="card">
           <h3><span className="step-num">2</span>학생 풀이 사진</h3>
           <div
-            className={`paste-zone ${drag ? 'drag' : ''}`}
+            className={`paste-zone desktop-only ${drag ? 'drag' : ''}`}
             onDragOver={(e) => {
               e.preventDefault();
               setDrag(true);
@@ -298,48 +319,57 @@ export function ExpressPanel({
               if (f) onPickImageFile(f);
             }}
           >
-            여기를 클릭하고 Ctrl+V (⌘V)로 캡처 풀이 붙여넣기<br />
-            <span className="hint">또는 사진 파일을 끌어다 놓으세요</span>
+            여기를 클릭하고 Ctrl+V (Cmd+V)로 캡처 풀이를 붙여넣거나 사진 파일을 끌어다 놓으세요.
           </div>
 
           {photo && (
             <div className="photo-thumb">
               <img src={photo.url} alt="첨부한 학생 풀이" />
               <div className="photo-thumb-acts">
-                <button type="button" className="sm" onClick={onRecropImage}>✂ 다시 자르기</button>
-                <button type="button" className="sm danger-btn" onClick={onRemoveImage}>즉시 삭제</button>
+                <Button label="다시 자르기" variant="secondary" size="lg" icon={<Scissors size={14} />} onClick={onRecropImage} />
+                <Button label="즉시 삭제" variant="destructive" size="lg" onClick={onRemoveImage} />
               </div>
             </div>
           )}
 
-          <div className="row" style={{ marginTop: 10 }}>
-            <label className="sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', border: '1px solid var(--express)', background: 'var(--express-soft)', color: 'var(--express)', borderRadius: 10, cursor: 'pointer', fontWeight: 700, fontSize: 13 }}>
-              <Camera size={15} /> 풀이 촬영
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onPickImageFile(f);
-                  e.target.value = '';
-                }}
-              />
-            </label>
-            <label className="sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', border: '1px solid var(--line)', borderRadius: 10, cursor: 'pointer', fontWeight: 650, fontSize: 13 }}>
-              <ImageIcon size={15} /> 사진 선택
-              <input
-                type="file"
-                accept="image/*"
-                hidden
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) onPickImageFile(f);
-                  e.target.value = '';
-                }}
-              />
-            </label>
+          <div className="row" style={{ marginTop: 12 }}>
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onPickImageFile(f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onPickImageFile(f);
+                e.target.value = '';
+              }}
+            />
+            <Button
+              label="풀이 촬영"
+              variant="secondary"
+              size="lg"
+              icon={<Camera size={16} />}
+              onClick={() => cameraInputRef.current?.click()}
+            />
+            <Button
+              label="사진 선택"
+              variant="secondary"
+              size="lg"
+              icon={<ImageIcon size={16} />}
+              onClick={() => galleryInputRef.current?.click()}
+            />
           </div>
           <p className="hint" style={{ margin: '8px 0 0' }}>
             학생 실명이 보이지 않게 촬영해 주세요.
@@ -350,7 +380,9 @@ export function ExpressPanel({
 
       <div className="card">
         <h3><span className="step-num">3</span>면담·관찰 메모 <span className="hint">(선택)</span></h3>
+        <label htmlFor="express-memo-input" className="field-label">학생 설명 또는 교사 관찰 메모</label>
         <textarea
+          id="express-memo-input"
           value={ex.memo}
           onChange={(e) =>
             onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, memo: e.target.value } }))
@@ -361,37 +393,48 @@ export function ExpressPanel({
       </div>
 
       <div className="row" style={{ marginBottom: 16 }}>
-        <button type="button" className="btn-express" onClick={() => runExpressAi(false)} disabled={loading}>
-          <Sparkles size={16} />
-          {loading ? '손글씨 읽고 근거 찾는 중…' : '풀이 분석하기 (AI)'}
-        </button>
-        <button type="button" onClick={runManual} disabled={loading}>
-          AI 없이 직접 고르기
-        </button>
-        <button type="button" className="ghost" onClick={loadSample} disabled={loading}>
-          예시 불러오기
-        </button>
+        <Button
+          label={loading ? '손글씨 읽고 근거 찾는 중' : '풀이 분석하기 (AI)'}
+          variant="primary"
+          size="lg"
+          icon={<ScanText size={16} />}
+          isLoading={loading}
+          onClick={() => runExpressAi(false)}
+        />
+        <Button label="AI 없이 직접 고르기" variant="secondary" size="lg" isDisabled={loading} onClick={runManual} />
+        <Button label="예시 불러오기" variant="ghost" size="lg" isDisabled={loading} onClick={loadSample} />
       </div>
 
-      {error && <div className="notice danger">{error}</div>}
+      {error && (
+        <div style={{ marginBottom: 16 }}>
+          <Banner status="error" title="분석 오류" description={error} />
+        </div>
+      )}
 
       {!ex.result ? (
-        <div className="card" style={{ textAlign: 'center', padding: 34 }}>
-          <p className="hint" style={{ margin: 0 }}>
-            학생 풀이 사진이나 면담 메모를 넣고 <strong>풀이 분석하기</strong>를 눌러 주세요.
-          </p>
+        <div className="card">
+          <EmptyState
+            title="아직 분석된 풀이가 없습니다"
+            description="학생 풀이 사진이나 면담 메모를 넣고 풀이 분석하기를 눌러 보세요."
+            isCompact
+            actions={<Button label="중1 예시 불러오기" variant="secondary" size="lg" onClick={loadSample} />}
+          />
         </div>
       ) : (
         <>
           <div className="grid-2">
-            {/* 왼쪽: 전사 확인 + 배움잇다 근거 인용 + H-STEPS 3대 질문 */}
             <div className="card">
               <h3><span className="step-num">4</span>{ex.manualMode ? '선생님 진단' : '전사 원문과 근거 진단'}</h3>
               {!ex.manualMode && (
-                <div style={{ marginBottom: 14 }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                    <label style={{ fontSize: 13, fontWeight: 700 }}>손글씨 인식 원문</label>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 650, color: ex.result.transcriptConfirmed ? 'var(--ok)' : 'var(--warn)', cursor: 'pointer' }}>
+                <div style={{ marginBottom: 16 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                    <label htmlFor="express-transcript-input" className="field-label" style={{ marginBottom: 0 }}>
+                      손글씨 인식 원문
+                    </label>
+                    <label
+                      className="checkbox-label-hit"
+                      style={{ color: ex.result.transcriptConfirmed ? 'var(--ok)' : 'var(--warn)' }}
+                    >
                       <input
                         type="checkbox"
                         checked={Boolean(ex.result.transcriptConfirmed)}
@@ -408,10 +451,11 @@ export function ExpressPanel({
                           }))
                         }
                       />
-                      실제 학생 풀이와 대조 확인함
+                      <span>실제 학생 풀이와 대조 확인함</span>
                     </label>
                   </div>
                   <textarea
+                    id="express-transcript-input"
                     value={ex.result.transcript}
                     onChange={(e) =>
                       onUpdateCase((prev) => ({
@@ -427,27 +471,25 @@ export function ExpressPanel({
                     rows={4}
                     style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13.5 }}
                   />
-                  <button
-                    type="button"
-                    className="sm"
-                    style={{ marginTop: 8 }}
-                    onClick={() => runExpressAi(true)}
-                    disabled={loading}
-                  >
-                    <RotateCw size={13} /> 고친 원문으로 다시 진단
-                  </button>
+                  <div style={{ marginTop: 10 }}>
+                    <Button
+                      label="고친 원문으로 다시 진단"
+                      variant="secondary"
+                      size="lg"
+                      icon={<RotateCw size={14} />}
+                      isLoading={loading}
+                      onClick={() => runExpressAi(true)}
+                    />
+                  </div>
                 </div>
               )}
 
-              {/* 배움잇다: 이해 근거 & 오류 관찰 제안 (교사 승인/기각) */}
               {ex.result.understandingEvidence.length > 0 && (
-                <div style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 800, color: '#265c9c', marginBottom: 6 }}>
-                    관찰된 이해의 근거 (배움잇다)
-                  </div>
+                <div style={{ marginBottom: 16 }}>
+                  <div className="field-label" style={{ color: 'var(--accent)' }}>관찰된 이해의 근거</div>
                   {ex.result.understandingEvidence.map((ev, i) => (
                     <div key={i} className="evidence-quote">
-                      <span className="pill ok" style={{ fontSize: 11 }}>{ev.segmentId} · 이해 근거</span>
+                      <Badge label={`${ev.segmentId} · 이해 근거`} variant="success" />
                       <blockquote>{ev.quote}</blockquote>
                       <div>{ev.interpretation}</div>
                     </div>
@@ -456,18 +498,17 @@ export function ExpressPanel({
               )}
 
               {ex.result.errorObservations.length > 0 && (
-                <div style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--danger)', marginBottom: 6 }}>
-                    AI 오류 관찰 제안 (교사 확인 필요)
-                  </div>
+                <div style={{ marginBottom: 16 }}>
+                  <div className="field-label" style={{ color: 'var(--danger)' }}>AI 오류 관찰 제안 (교사 확인 필요)</div>
                   {ex.result.errorObservations.map((obs, i) => (
                     <div key={i} className="evidence-quote err">
-                      <div className="row" style={{ justifyContent: 'space-between' }}>
-                        <span className="pill danger" style={{ fontSize: 11 }}>{obs.segmentId} · {obs.label}</span>
-                        <div className="row" style={{ gap: 4 }}>
+                      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                        <Badge label={`${obs.segmentId} · ${obs.label}`} variant="error" />
+                        <div className="row" style={{ gap: 6 }}>
                           <button
                             type="button"
-                            className={`sm ${obs.teacherDecision === 'accepted' ? 'btn-express' : ''}`}
+                            className={`chip-toggle ${obs.teacherDecision === 'accepted' ? 'status-ok' : ''}`}
+                            aria-pressed={obs.teacherDecision === 'accepted'}
                             onClick={() =>
                               onUpdateCase((prev) => ({
                                 ...prev,
@@ -485,11 +526,12 @@ export function ExpressPanel({
                               }))
                             }
                           >
-                            <CheckCircle2 size={13} /> 채택
+                            <CheckCircle2 size={15} aria-hidden="true" /> 채택
                           </button>
                           <button
                             type="button"
-                            className={`sm ${obs.teacherDecision === 'rejected' ? 'danger-btn' : ''}`}
+                            className={`chip-toggle ${obs.teacherDecision === 'rejected' ? 'status-danger' : ''}`}
+                            aria-pressed={obs.teacherDecision === 'rejected'}
                             onClick={() =>
                               onUpdateCase((prev) => ({
                                 ...prev,
@@ -507,7 +549,7 @@ export function ExpressPanel({
                               }))
                             }
                           >
-                            <XCircle size={13} /> 보류·기각
+                            <XCircle size={15} aria-hidden="true" /> 보류·기각
                           </button>
                         </div>
                       </div>
@@ -518,48 +560,53 @@ export function ExpressPanel({
                 </div>
               )}
 
-              {/* H-STEPS 결과 · 답 비교 · 3대 핵심 질문 */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div>
-                  <div className="hint" style={{ fontWeight: 700, marginBottom: 4 }}>풀이 결과</div>
-                  <div className="row" style={{ gap: 6 }}>
-                    {(['정답', '부분 정답', '오답'] as const).map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        className="sm"
-                        style={
-                          ex.result?.result === k
-                            ? {
-                                background: RESULT_STYLES[k].bg,
-                                borderColor: RESULT_STYLES[k].color,
-                                color: RESULT_STYLES[k].color,
-                                fontWeight: 800,
-                              }
-                            : undefined
-                        }
-                        onClick={() =>
-                          onUpdateCase((prev) => ({
-                            ...prev,
-                            express: {
-                              ...prev.express,
-                              result: prev.express.result ? { ...prev.express.result, result: k } : null,
-                            },
-                          }))
-                        }
-                      >
-                        {k}
-                      </button>
-                    ))}
+                  <div className="field-label">풀이 결과</div>
+                  <div className="row" style={{ gap: 8 }}>
+                    {(['정답', '부분 정답', '오답'] as const).map((k) => {
+                      const activeClass =
+                        ex.result?.result === k
+                          ? k === '정답'
+                            ? 'status-ok'
+                            : k === '부분 정답'
+                              ? 'status-warn'
+                              : 'status-danger'
+                          : '';
+                      return (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`chip-toggle ${activeClass}`}
+                          aria-pressed={ex.result?.result === k}
+                          onClick={() =>
+                            onUpdateCase((prev) => ({
+                              ...prev,
+                              express: {
+                                ...prev.express,
+                                result: prev.express.result ? { ...prev.express.result, result: k } : null,
+                              },
+                            }))
+                          }
+                        >
+                          {k}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
                 <div className="grid-2" style={{ gap: 10 }}>
                   <div>
-                    <label style={{ fontSize: 12, fontWeight: 700, color: ex.result.result === '정답' ? 'var(--ok)' : 'var(--danger)' }}>
+                    <label
+                      htmlFor="express-student-answer"
+                      className="field-label"
+                      style={{ color: ex.result.result === '정답' ? 'var(--ok)' : 'var(--danger)' }}
+                    >
                       학생 답
                     </label>
                     <input
+                      id="express-student-answer"
                       type="text"
                       value={ex.result.studentAnswer}
                       onChange={(e) =>
@@ -574,8 +621,11 @@ export function ExpressPanel({
                     />
                   </div>
                   <div>
-                    <label style={{ fontSize: 12, fontWeight: 700, color: 'var(--ok)' }}>정답 (교사 검산 필수)</label>
+                    <label htmlFor="express-correct-answer" className="field-label" style={{ color: 'var(--ok)' }}>
+                      정답 (교사 검산 필수)
+                    </label>
                     <input
+                      id="express-correct-answer"
                       type="text"
                       value={ex.result.correctAnswer}
                       onChange={(e) =>
@@ -592,13 +642,14 @@ export function ExpressPanel({
                 </div>
 
                 <div>
-                  <div className="hint" style={{ fontWeight: 700, marginBottom: 4 }}>오류 유형</div>
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="field-label">오류 유형</div>
+                  <div className="row" style={{ gap: 8 }}>
                     {Object.keys(ERROR_TYPES).map((et) => (
                       <button
                         key={et}
                         type="button"
-                        className={ex.result?.errorType === et ? 'sm primary' : 'sm'}
+                        className={`chip-toggle ${ex.result?.errorType === et ? 'active' : ''}`}
+                        aria-pressed={ex.result?.errorType === et}
                         onClick={() =>
                           onUpdateCase((prev) => ({
                             ...prev,
@@ -616,8 +667,9 @@ export function ExpressPanel({
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 13, fontWeight: 800, color: 'var(--ink)' }}>❶ 왜 틀렸지? (관찰 가설)</label>
+                  <label htmlFor="express-diagnosis" className="field-label">1. 왜 틀렸지? (관찰 가설)</label>
                   <textarea
+                    id="express-diagnosis"
                     rows={2}
                     value={ex.result.diagnosis}
                     onChange={(e) =>
@@ -633,8 +685,9 @@ export function ExpressPanel({
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 13, fontWeight: 800, color: 'var(--ink)' }}>❷ 전에 무엇을 배웠지? (뿌리 단원)</label>
+                  <label htmlFor="express-root-unit" className="field-label">2. 전에 무엇을 배웠지? (뿌리 단원)</label>
                   <select
+                    id="express-root-unit"
                     value={ex.result.rootUnitId || ''}
                     onChange={(e) =>
                       onUpdateCase((prev) => ({
@@ -662,8 +715,9 @@ export function ExpressPanel({
                 </div>
 
                 <div>
-                  <label style={{ fontSize: 13, fontWeight: 800, color: 'var(--ink)' }}>❸ 무엇을 보완할까?</label>
+                  <label htmlFor="express-remedy" className="field-label">3. 무엇을 보완할까?</label>
                   <input
+                    id="express-remedy"
                     type="text"
                     value={ex.result.remedy}
                     onChange={(e) =>
@@ -680,13 +734,13 @@ export function ExpressPanel({
               </div>
             </div>
 
-            {/* 오른쪽: 학생에게 던질 질문 + 한 단계 쉬운 질문 + 영수증 한마디 */}
             <div className="card">
               <h3><span className="step-num">5</span>학생에게 던질 질문</h3>
-              <label style={{ fontSize: 12.5, fontWeight: 700, display: 'block', marginBottom: 4 }}>
-                영수증 한마디 <span className="hint">(학생이 봐요 · 정답 미노출)</span>
+              <label htmlFor="express-student-analysis" className="field-label">
+                영수증 한마디 <span className="hint">(학생 열람용 · 정답 미노출)</span>
               </label>
               <textarea
+                id="express-student-analysis"
                 rows={2}
                 value={ex.result.analysis}
                 onChange={(e) =>
@@ -701,32 +755,35 @@ export function ExpressPanel({
                 style={{ marginBottom: 14 }}
               />
 
-              {ex.result.questions.map((q) => {
+              {ex.result.questions.map((q, qIdx) => {
                 const checked = ex.selectedIds.includes(q.id);
                 const qu = q.unitId ? unitMap.get(q.unitId) : null;
                 return (
                   <div key={q.id} className={`q-card ${checked ? '' : 'off'} ${q.simplerDepth ? 'simpler' : ''}`}>
                     <div className="q-head">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) =>
-                          onUpdateCase((prev) => ({
-                            ...prev,
-                            express: {
-                              ...prev.express,
-                              selectedIds: e.target.checked
-                                ? [...new Set([...prev.express.selectedIds, q.id])]
-                                : prev.express.selectedIds.filter((id) => id !== q.id),
-                            },
-                          }))
-                        }
-                        style={{ width: 18, height: 18, accentColor: 'var(--express)' }}
-                      />
-                      <span className="pill">{q.kind}</span>
-                      {qu && <span className="pill muted">{qu.shortGrade} {qu.name}</span>}
+                      <label className="checkbox-hit" title="영수증에 질문 포함">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            onUpdateCase((prev) => ({
+                              ...prev,
+                              express: {
+                                ...prev.express,
+                                selectedIds: e.target.checked
+                                  ? [...new Set([...prev.express.selectedIds, q.id])]
+                                  : prev.express.selectedIds.filter((id) => id !== q.id),
+                              },
+                            }))
+                          }
+                          aria-label={`질문 ${qIdx + 1} 영수증에 포함`}
+                        />
+                      </label>
+                      <span className="meta-tag">{q.kind}</span>
+                      {qu && <span className="meta-tag muted">{qu.shortGrade} {qu.name}</span>}
                     </div>
                     <textarea
+                      aria-label={`질문 ${qIdx + 1} 내용`}
                       rows={2}
                       value={q.text}
                       onChange={(e) =>
@@ -761,9 +818,10 @@ export function ExpressPanel({
                       )}
                     </div>
                     <div className="q-response-box">
-                      <div className="row" style={{ gap: 8 }}>
+                      <div className="q-response-grid">
                         <input
                           type="text"
+                          aria-label={`질문 ${qIdx + 1} 학생 새 응답`}
                           value={q.studentResponse || ''}
                           onChange={(e) =>
                             onUpdateCase((prev) => ({
@@ -788,9 +846,9 @@ export function ExpressPanel({
                             }))
                           }
                           placeholder="질문 후 학생의 새 응답 기록"
-                          style={{ flex: 1, minHeight: 36 }}
                         />
                         <select
+                          aria-label={`질문 ${qIdx + 1} 도움 조건`}
                           value={q.supportLevel || 'unselected'}
                           onChange={(e) =>
                             onUpdateCase((prev) => ({
@@ -808,9 +866,8 @@ export function ExpressPanel({
                               },
                             }))
                           }
-                          style={{ width: 175, minHeight: 36 }}
                         >
-                          <option value="unselected">도움 조건 선택…</option>
+                          <option value="unselected">도움 조건 선택</option>
                           <option value="independent">도움 없이 응답</option>
                           <option value="hint">힌트 후 응답</option>
                           <option value="worked_example">예시 참고 후 응답</option>
@@ -818,15 +875,15 @@ export function ExpressPanel({
                         </select>
                       </div>
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
-                        <button
-                          type="button"
-                          className="sm ghost"
-                          disabled={simplerBusyId === q.id || (q.simplerDepth || 0) >= 2}
+                        <Button
+                          label={simplerBusyId === q.id ? '생성 중' : '막혔을 때 한 단계 쉬운 질문'}
+                          variant="ghost"
+                          size="lg"
+                          icon={<ArrowDownCircle size={15} />}
+                          isLoading={simplerBusyId === q.id}
+                          isDisabled={(q.simplerDepth || 0) >= 2}
                           onClick={() => handleSimpler(q)}
-                        >
-                          <ArrowDownCircle size={14} />
-                          {simplerBusyId === q.id ? '생성 중…' : '막혔어요 · 한 단계 쉬운 질문'}
-                        </button>
+                        />
                       </div>
                     </div>
                   </div>
@@ -836,18 +893,20 @@ export function ExpressPanel({
               {ex.result.basicItem?.text && (
                 <div className={`q-card ${ex.includeBasicItem ? '' : 'off'}`}>
                   <div className="q-head">
-                    <input
-                      type="checkbox"
-                      checked={ex.includeBasicItem}
-                      onChange={(e) =>
-                        onUpdateCase((prev) => ({
-                          ...prev,
-                          express: { ...prev.express, includeBasicItem: e.target.checked },
-                        }))
-                      }
-                      style={{ width: 18, height: 18 }}
-                    />
-                    <span className="pill ok">기초학력 확인 문항</span>
+                    <label className="checkbox-hit" title="기초학력 확인 문항 포함">
+                      <input
+                        type="checkbox"
+                        checked={ex.includeBasicItem}
+                        onChange={(e) =>
+                          onUpdateCase((prev) => ({
+                            ...prev,
+                            express: { ...prev.express, includeBasicItem: e.target.checked },
+                          }))
+                        }
+                        aria-label="기초학력 확인 문항 영수증에 포함"
+                      />
+                    </label>
+                    <Badge label="기초학력 확인 문항" variant="success" />
                   </div>
                   <div style={{ fontWeight: 650 }}><MathText text={ex.result.basicItem.text} /></div>
                   <div className="hint" style={{ marginTop: 4 }}>
@@ -856,16 +915,19 @@ export function ExpressPanel({
                 </div>
               )}
 
-              <div className="row" style={{ marginTop: 10 }}>
+              <div className="row" style={{ marginTop: 12 }}>
                 <input
                   type="text"
+                  aria-label="교사 질문 직접 추가"
                   value={customText}
                   onChange={(e) => setCustomText(e.target.value)}
                   placeholder="풀이를 보고 선생님 질문 추가"
-                  style={{ flex: 1 }}
+                  style={{ flex: '1 1 200px' }}
                 />
-                <button
-                  type="button"
+                <Button
+                  label="추가"
+                  variant="secondary"
+                  size="lg"
                   onClick={() => {
                     if (!customText.trim()) return;
                     onUpdateCase((prev) => ({
@@ -874,20 +936,25 @@ export function ExpressPanel({
                     }));
                     setCustomText('');
                   }}
-                >
-                  추가
-                </button>
+                />
               </div>
             </div>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 6 }}>
-            <button type="button" className="btn-express" onClick={onIssueReceipt}>
-              <Receipt size={16} /> Express 질문 영수증 발급 (PNG · QR 링크)
-            </button>
-            <button type="button" onClick={() => onGoStage('feedback')}>
-              다음 단계: P 맞춤 피드백 →
-            </button>
+          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
+            <Button
+              label="Express 질문 영수증 발급 (PNG · QR)"
+              variant="primary"
+              size="lg"
+              icon={<Receipt size={16} />}
+              onClick={onIssueReceipt}
+            />
+            <Button
+              label="다음 단계: 맞춤 피드백 (P)"
+              variant="secondary"
+              size="lg"
+              onClick={() => onGoStage('feedback')}
+            />
           </div>
         </>
       )}

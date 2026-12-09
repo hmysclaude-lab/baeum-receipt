@@ -69,7 +69,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 export async function fetchAiStatus(): Promise<AiProviderStatus> {
   const fallback: AiProviderStatus = {
     mode: 'local-offline',
-    tier1Claude: { configured: false, available: false, model: 'claude-sonnet-4-6' },
+    tier1Claude: { configured: false, available: false, model: 'claude-opus-5-5' },
     tier2Vertex: {
       configured: false,
       available: false,

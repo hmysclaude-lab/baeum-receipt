@@ -1,6 +1,10 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import '@astryxdesign/core/reset.css';
+import '@astryxdesign/core/astryx.css';
 import 'katex/dist/katex.min.css';
+import { Theme } from '@astryxdesign/core/theme';
+import { defaultThemeSlug, themeModes, themes } from './astryx-themes.ts';
 import './styles/tokens.css';
 import './styles/workspace.css';
 import './styles/lineage.css';
@@ -9,6 +13,8 @@ import { App } from './App.tsx';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <Theme theme={themes[defaultThemeSlug]} mode={themeModes[defaultThemeSlug] ?? 'light'}>
+      <App />
+    </Theme>
   </StrictMode>,
 );

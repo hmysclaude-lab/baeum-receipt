@@ -96,7 +96,7 @@ export async function handleSettingsRoute(
         if (provider === 'anthropic') {
           await callAnthropicMessages({
             apiKey,
-            model: modelOverride || env.ANTHROPIC_DEFAULT_MODEL || 'claude-sonnet-4-6',
+            model: modelOverride || env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5',
             system: 'JSON {"ok":true}만 출력한다.',
             userPrompt: '연결 확인',
             maxTokens: 64,

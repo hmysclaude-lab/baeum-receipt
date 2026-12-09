@@ -84,7 +84,7 @@ export async function handleAiRoute(
       return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
     }
     try {
-      const status = await getAiProviderStatus(env, teacherId);
+      const status = await getAiProviderStatus(env, teacherId, user.role);
       return jsonResponse(status);
     } catch (err) {
       console.error('ai_status_error', err);
@@ -138,6 +138,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
+        userRole: user.role,
         feature: 'scan',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -162,6 +163,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
+        userRole: user.role,
         feature: 'express',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -187,6 +189,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
+        userRole: user.role,
         feature: 'feedback',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -205,6 +208,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
+        userRole: user.role,
         feature: 'simpler_question',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -234,6 +238,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson<{ original?: string; items?: Array<Record<string, unknown>> }>({
         env,
         teacherId,
+        userRole: user.role,
         feature: 'reconstruct',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,

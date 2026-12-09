@@ -19,7 +19,7 @@
   },
   "vars": {
     "APP_ENV": "production",
-    "ANTHROPIC_DEFAULT_MODEL": "claude-sonnet-4-6",
+    "ANTHROPIC_DEFAULT_MODEL": "claude-opus-5-5",
     "VERTEX_LOCATION": "global",
     "VERTEX_PRIMARY_MODEL": "gemini-4-neon",
     "VERTEX_THINKING_LEVEL": "XHIGH",

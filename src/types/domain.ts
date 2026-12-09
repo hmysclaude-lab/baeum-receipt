@@ -190,11 +190,11 @@ export interface ExpressResult {
   errorType: string;
   studentAnswer: string;
   correctAnswer: string;
-  diagnosis: string; // ❶ 왜 틀렸지? (교사용 가설)
-  rootUnitId: string | null; // ❷ 전에 무엇을 배웠지?
+  diagnosis: string; // 1. 왜 틀렸지? (교사용 가설)
+  rootUnitId: string | null; // 2. 전에 무엇을 배웠지?
   rootTypeRef?: string | null;
   rootConcept: string;
-  remedy: string; // ❸ 무엇을 보완할까?
+  remedy: string; // 3. 무엇을 보완할까?
   focus: string;
   analysis: string; // 영수증 한마디 (학생용)
   strength: string;
@@ -383,6 +383,7 @@ export interface StoredReceipt {
 
 export interface AiProviderStatus {
   mode: 'live' | 'local-offline';
+  userRole?: 'master' | 'teacher';
   tier1Claude: {
     configured: boolean;
     available: boolean;

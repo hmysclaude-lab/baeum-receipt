@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react';
 import Cropper from 'cropperjs';
 import 'cropperjs/dist/cropper.css';
+import { Check, RotateCw } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
 
 export interface CroppedImageResult {
   url: string;
@@ -20,6 +22,15 @@ export function ImageCropModal({
 }) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const cropperRef = useRef<Cropper | null>(null);
+
+  useEffect(() => {
+    if (!src) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCancel();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [src, onCancel]);
 
   useEffect(() => {
     if (!src || !imgRef.current) return;
@@ -69,21 +80,36 @@ export function ImageCropModal({
   };
 
   return (
-    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="modal-box" style={{ width: 'min(720px, 100%)' }}>
+    <div
+      className="modal-bg"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+    >
+      <div
+        className="modal-box"
+        style={{ width: 'min(720px, 100%)' }}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="crop-modal-title"
+      >
         <div className="modal-head">
           <div>
-            <h3>필요한 부분만 남기기</h3>
-            <span className="hint">문제와 학생 풀이만 남기고 자르면 OCR과 진단 정확도가 크게 높아져요.</span>
+            <h3 id="crop-modal-title">필요한 부분만 남기기</h3>
+            <span className="hint">문제와 학생 풀이만 남기고 자르면 인식 정확도가 높아집니다.</span>
           </div>
-          <button type="button" className="ghost sm" onClick={onCancel}>닫기</button>
+          <Button label="닫기" variant="ghost" size="lg" onClick={onCancel} />
         </div>
-        <div className="modal-body" style={{ maxHeight: '62dvh', background: '#0f172a', padding: 12 }}>
-          <img ref={imgRef} src={src} alt="자를 사진" style={{ display: 'block', maxWidth: '100%' }} />
+        <div className="modal-body" style={{ maxHeight: '62dvh', background: '#141923', padding: 12 }}>
+          <img ref={imgRef} src={src} alt="자르기 대상 학생 풀이 사진" style={{ display: 'block', maxWidth: '100%' }} />
         </div>
         <div className="modal-foot">
-          <button
-            type="button"
+          <Button
+            label="90도 회전"
+            variant="secondary"
+            size="lg"
+            icon={<RotateCw size={15} />}
             onClick={() => {
               const c = cropperRef.current;
               if (!c) return;
@@ -91,18 +117,16 @@ export function ImageCropModal({
               const cd = c.getCanvasData();
               c.setCropBoxData({ left: cd.left, top: cd.top, width: cd.width, height: cd.height });
             }}
-          >
-            ↻ 90° 회전
-          </button>
-          <button type="button" onClick={() => exportCanvas(true)}>
-            자르지 않고 전체 사용
-          </button>
-          <button type="button" className="ghost" onClick={onCancel}>
-            취소
-          </button>
-          <button type="button" className="primary" onClick={() => exportCanvas(false)}>
-            ✓ 이 부분 사용
-          </button>
+          />
+          <Button label="전체 사용" variant="secondary" size="lg" onClick={() => exportCanvas(true)} />
+          <Button label="취소" variant="ghost" size="lg" onClick={onCancel} />
+          <Button
+            label="이 부분 사용"
+            variant="primary"
+            size="lg"
+            icon={<Check size={16} />}
+            onClick={() => exportCanvas(false)}
+          />
         </div>
       </div>
     </div>
@@ -126,10 +150,10 @@ export function readFileAsDataUrl(file: File, maxDim = 2400): Promise<string> {
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         resolve(canvas.toDataURL('image/jpeg', 0.92));
       };
-      img.onerror = () => reject(new Error('사진을 열 수 없어요.'));
+      img.onerror = () => reject(new Error('사진을 열 수 없습니다.'));
       img.src = String(fr.result || '');
     };
-    fr.onerror = () => reject(new Error('사진을 읽을 수 없어요.'));
+    fr.onerror = () => reject(new Error('사진을 읽을 수 없습니다.'));
     fr.readAsDataURL(file);
   });
 }

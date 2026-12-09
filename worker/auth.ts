@@ -3,6 +3,7 @@ import type { WorkerEnv } from './env.ts';
 export interface AuthUser {
   id: string;
   email: string;
+  role: 'master' | 'teacher';
   accessToken: string;
 }
 
@@ -28,9 +29,9 @@ function isAllowedTeacherEmail(email: string, allowlistRaw?: string): boolean {
 }
 
 /**
- * Verifies Supabase JWT and enforces teacher role authorization:
+ * Verifies Supabase JWT and enforces teacher/master role authorization:
  * - Must have confirmed email (`email_confirmed_at`)
- * - Must have `app_metadata.role === 'teacher'` (service-role managed) OR match `ALLOWED_TEACHER_EMAILS`
+ * - Must have `app_metadata.role === 'master' | 'teacher'` (service-role managed) OR match `ALLOWED_TEACHER_EMAILS`
  */
 export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promise<AuthUser | null> {
   const auth = request.headers.get('Authorization') || '';
@@ -64,16 +65,18 @@ export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promi
     id?: string;
     email?: string;
     email_confirmed_at?: string | null;
-    app_metadata?: { role?: string };
+    app_metadata?: { role?: unknown; is_master?: unknown };
   } | null;
 
   if (!data?.id || !data.email_confirmed_at) return null;
   const email = (data.email || '').trim().toLowerCase();
-  const isTeacherRole = data.app_metadata?.role === 'teacher';
+  const rawRole = typeof data.app_metadata?.role === 'string' ? data.app_metadata.role.trim().toLowerCase() : '';
+  const isMaster = rawRole === 'master' || data.app_metadata?.is_master === true;
+  const isTeacherRole = rawRole === 'teacher' || isMaster;
   const isAllowlisted = isAllowedTeacherEmail(email, env.ALLOWED_TEACHER_EMAILS);
   if (!isTeacherRole && !isAllowlisted) return null;
 
-  return { id: data.id, email, accessToken: token };
+  return { id: data.id, email, role: isMaster ? 'master' : 'teacher', accessToken: token };
 }
 
 export async function sbAdminFetch(

@@ -1,11 +1,13 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
+import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type { CurriculumCoreData, CurriculumUnit, SchoolLevel } from '../types/domain.ts';
 
 const LEVEL_TABS: Array<{ key: 'all' | SchoolLevel; label: string }> = [
-  { key: 'all', label: '전체 (초·중·고)' },
-  { key: 'elementary', label: '초등 (초1~6)' },
-  { key: 'middle', label: '중학 (중1~3)' },
-  { key: 'high', label: '고등 (2022 15과목)' },
+  { key: 'all', label: '전체' },
+  { key: 'elementary', label: '초등' },
+  { key: 'middle', label: '중학' },
+  { key: 'high', label: '고등' },
 ];
 
 export function CurriculumModal({
@@ -23,6 +25,15 @@ export function CurriculumModal({
 }) {
   const [level, setLevel] = useState<'all' | SchoolLevel>('all');
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   const grouped = useMemo(() => {
     if (!core) return [];
@@ -46,49 +57,58 @@ export function CurriculumModal({
   if (!open || !core) return null;
 
   return (
-    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal-box">
+    <div
+      className="modal-bg"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="curriculum-modal-title">
         <div className="modal-head">
           <div>
-            <h3>2022 개정 초·중·고 단원 고르기</h3>
+            <h3 id="curriculum-modal-title">2022 개정 초·중·고 단원 고르기</h3>
             <span className="hint">
-              {core.counts.courses}개 과목 · {core.counts.standards}개 공식 성취기준 · {core.counts.units}개 단원
+              {core.counts.courses}개 과목 · {core.counts.standards}개 성취기준 · {core.counts.units}개 단원
             </span>
           </div>
-          <button type="button" className="ghost sm" onClick={onClose}>닫기</button>
+          <Button label="닫기" variant="ghost" size="lg" onClick={onClose} />
         </div>
 
-        <div style={{ padding: '14px 22px 0', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ padding: '14px 20px 0', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <label htmlFor="curriculum-search-input" className="field-label" style={{ marginBottom: 0 }}>
+            단원·과목·성취기준 검색
+          </label>
           <input
+            id="curriculum-search-input"
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="단원·과목·성취기준 검색 (예: 통분, 일차함수, 미분, 10공수1, 9수02-04)"
+            placeholder="예: 통분, 일차함수, 미분, 10공수1, 9수02-04"
             autoFocus
           />
-          <div className="row" style={{ gap: 6 }}>
+          <SegmentedControl
+            label="학교급 필터"
+            size="lg"
+            layout="fill"
+            value={level}
+            onChange={(val) => setLevel(val as 'all' | SchoolLevel)}
+          >
             {LEVEL_TABS.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                className={level === t.key ? 'primary sm' : 'sm'}
-                onClick={() => setLevel(t.key)}
-              >
-                {t.label}
-              </button>
+              <SegmentedControlItem key={t.key} value={t.key} label={t.label} />
             ))}
-          </div>
+          </SegmentedControl>
         </div>
 
         <div className="modal-body">
           {grouped.length === 0 ? (
             <p className="hint" style={{ textAlign: 'center', padding: 28 }}>
-              찾는 단원이 없어요. 다른 단원명이나 성취기준 코드로 검색해 보세요.
+              찾는 단원이 없습니다. 다른 단원명이나 성취기준 코드로 검색해 보세요.
             </p>
           ) : (
             grouped.map(([gradeLabel, units]) => (
               <div key={gradeLabel} style={{ marginBottom: 18 }}>
-                <div style={{ fontSize: 12.5, fontWeight: 800, color: '#4c6584', marginBottom: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--muted)', marginBottom: 8 }}>
                   {gradeLabel}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
@@ -96,22 +116,14 @@ export function CurriculumModal({
                     <button
                       key={u.id}
                       type="button"
+                      className={`lineage-node-card ${u.id === selectedUnitId ? 'current' : ''}`}
                       onClick={() => {
                         onSelect(u);
                         onClose();
                       }}
-                      style={{
-                        flexDirection: 'column',
-                        alignItems: 'flex-start',
-                        textAlign: 'left',
-                        padding: '11px 13px',
-                        borderRadius: 14,
-                        borderColor: u.id === selectedUnitId ? 'var(--workspace-blue)' : 'var(--line)',
-                        background: u.id === selectedUnitId ? 'var(--soft)' : '#ffffff',
-                      }}
                     >
-                      <span style={{ fontWeight: 750, fontSize: 14 }}>{u.name}</span>
-                      <span className="hint" style={{ fontSize: 11.5 }}>
+                      <span className="lineage-node-title">{u.name}</span>
+                      <span className="lineage-node-reason">
                         {u.aliases.slice(0, 2).join(' · ') || u.standardIds.slice(0, 2).join(', ')}
                       </span>
                     </button>

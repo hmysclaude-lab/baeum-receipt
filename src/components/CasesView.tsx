@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
 import { CalendarClock, CheckCircle2, Plus, Trash2 } from 'lucide-react';
+import { Badge } from '@astryxdesign/core/Badge';
+import { Button } from '@astryxdesign/core/Button';
+import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, HStepsStage, StudentCase, SupportLevel } from '../types/domain.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../lib/reviewQueue.ts';
 
@@ -42,58 +45,73 @@ export function CasesView({
   }, [cases, query, reasonFilter, sortMode, unitMap]);
 
   return (
-    <div>
-      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 22 }}>
+    <section aria-labelledby="cases-heading">
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 20 }}>
         <div className="workspace-heading" style={{ margin: 0 }}>
-          <span className="workspace-eyebrow">배움잇다 사례 기록 & 검토큐</span>
-          <h1>배움의 기록을 이어서 살펴봐요.</h1>
+          <h1 id="cases-heading">사례 기록과 검토큐</h1>
           <p>저장된 상태만으로 검토 우선순위를 계산하며(AI 미호출), 학습 직후와 1주 후 지연 재확인 기록을 누적합니다.</p>
         </div>
-        <button type="button" className="primary" onClick={onCreateNewCase}>
-          <Plus size={16} /> 새 사례 시작
-        </button>
+        <Button
+          label="새 사례 시작"
+          variant="primary"
+          size="lg"
+          icon={<Plus size={16} />}
+          onClick={onCreateNewCase}
+        />
       </div>
 
-      <div className="card" style={{ padding: 18 }}>
-        <div className="row" style={{ gap: 10 }}>
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="학생 번호/별칭, 단원명, 사례 이름으로 검색"
-            style={{ flex: '1 1 240px' }}
-          />
-          <select
-            value={reasonFilter}
-            onChange={(e) => setReasonFilter(e.target.value)}
-            style={{ width: 220 }}
-            aria-label="검토 사유 필터"
-          >
-            <option value="all">모든 사례 ({cases.length})</option>
-            <option value="__review__">검토가 필요한 사례만</option>
-            <option value="source_unconfirmed">전사 원문 확인 필요</option>
-            <option value="followup_due">1주 후 재확인 시점 도래</option>
-            <option value="followup_not_demonstrated">재확인 미숙달 · 보완 필요</option>
-            <option value="support_unconfirmed">도움 조건 명시 선택 필요</option>
-            <option value="observation_pending">AI 관찰 제안 검토 대기</option>
-            <option value="independent_check_needed">도움 후 독립 확인 필요</option>
-          </select>
-          <select
-            value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as 'review' | 'recent')}
-            style={{ width: 230 }}
-            aria-label="정렬 기준"
-          >
-            <option value="review">검토 우선순위 · 수정 오래된 순</option>
-            <option value="recent">최근 수정순</option>
-          </select>
+      <div className="card" style={{ padding: 16 }}>
+        <div className="case-filters">
+          <div>
+            <label htmlFor="cases-search" className="field-label">사례 검색</label>
+            <input
+              id="cases-search"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="학생 번호·별칭, 단원명, 사례 이름"
+            />
+          </div>
+          <div>
+            <label htmlFor="cases-reason-filter" className="field-label">검토 상태</label>
+            <select
+              id="cases-reason-filter"
+              value={reasonFilter}
+              onChange={(e) => setReasonFilter(e.target.value)}
+            >
+              <option value="all">모든 사례 ({cases.length})</option>
+              <option value="__review__">검토가 필요한 사례만</option>
+              <option value="source_unconfirmed">전사 원문 확인 필요</option>
+              <option value="followup_due">1주 후 재확인 시점 도래</option>
+              <option value="followup_not_demonstrated">재확인 미숙달 보완 필요</option>
+              <option value="support_unconfirmed">도움 조건 선택 필요</option>
+              <option value="observation_pending">AI 관찰 제안 검토 대기</option>
+              <option value="independent_check_needed">도움 후 독립 확인 필요</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="cases-sort-mode" className="field-label">정렬 기준</label>
+            <select
+              id="cases-sort-mode"
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as 'review' | 'recent')}
+            >
+              <option value="review">검토 우선순위 · 수정 오래된 순</option>
+              <option value="recent">최근 수정순</option>
+            </select>
+          </div>
         </div>
       </div>
 
       {filtered.length === 0 ? (
-        <div className="card" style={{ textAlign: 'center', padding: 38 }}>
-          <strong style={{ display: 'block', marginBottom: 6 }}>표시할 사례가 없어요.</strong>
-          <p className="hint" style={{ margin: 0 }}>새 사례를 시작하거나 예시를 불러와 진단을 기록해 보세요.</p>
+        <div className="card">
+          <EmptyState
+            title="조건에 맞는 사례가 없습니다"
+            description="검색어나 필터를 초기화하거나 새 사례를 시작해 보세요."
+            actions={
+              <Button label="새 사례 시작" variant="primary" size="lg" onClick={onCreateNewCase} />
+            }
+          />
         </div>
       ) : (
         filtered.map((c) => {
@@ -101,47 +119,50 @@ export function CasesView({
           const u = c.unitId ? unitMap.get(c.unitId) : null;
           const isOpenFu = expandedFollowupCaseId === c.id;
           return (
-            <div key={c.id} className="case-record">
+            <article key={c.id} className="case-record">
               <div className="case-record-head">
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                    <strong style={{ fontSize: 16.5 }}>{c.title}</strong>
-                    {c.studentLabel && <span className="pill muted">학생 {c.studentLabel}</span>}
-                    {u && <span className="pill">{u.gradeLabel} {u.name}</span>}
-                    <span className="pill muted">단계: {c.currentStage.toUpperCase()}</span>
+                <div className="case-record-info">
+                  <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+                    <h2 className="case-record-title">{c.title}</h2>
+                    {c.studentLabel && <span className="meta-tag muted">학생 {c.studentLabel}</span>}
+                    {u && <span className="meta-tag">{u.gradeLabel} {u.name}</span>}
+                    <span className="meta-tag muted">단계 {c.currentStage.toUpperCase()}</span>
                   </div>
                   <div className="hint">
                     마지막 수정 {new Date(c.updatedAt).toLocaleString('ko-KR')} · 재확인 기록 {c.followups.length}건
                   </div>
                 </div>
 
-                <div className="row" style={{ gap: 6 }}>
-                  <button
-                    type="button"
-                    className="sm"
+                <div className="case-record-actions">
+                  <Button
+                    label={`1주 후 재확인 (${c.followups.length})`}
+                    variant="secondary"
+                    size="lg"
+                    icon={<CalendarClock size={15} />}
                     onClick={() => setExpandedFollowupCaseId(isOpenFu ? null : c.id)}
-                  >
-                    <CalendarClock size={14} /> 1주 후 재확인 ({c.followups.length})
-                  </button>
-                  <button type="button" className="sm primary" onClick={() => onOpenCase(c)}>
-                    이어서 보기 →
-                  </button>
-                  <button
-                    type="button"
-                    className="sm ghost"
+                  />
+                  <Button
+                    label="이어서 보기"
+                    variant="primary"
+                    size="lg"
+                    onClick={() => onOpenCase(c)}
+                  />
+                  <Button
+                    label="사례 삭제"
+                    variant="ghost"
+                    size="lg"
+                    isIconOnly
+                    icon={<Trash2 size={16} />}
                     onClick={() => {
                       if (window.confirm('이 사례 기록을 삭제할까요?')) onDeleteCase(c.id);
                     }}
-                    title="사례 삭제"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  />
                 </div>
               </div>
 
               {reasons.length > 0 && (
-                <div className="row" style={{ marginTop: 12, gap: 6 }}>
-                  <span className="hint" style={{ fontSize: 12, fontWeight: 700 }}>검토 사유:</span>
+                <div className="row" style={{ marginTop: 12, gap: 8 }}>
+                  <span className="hint" style={{ fontSize: 12.5, fontWeight: 700 }}>바로 확인:</span>
                   {reasons.map((r) => (
                     <button
                       key={r.code}
@@ -152,21 +173,21 @@ export function CasesView({
                         else onOpenCase(c, r.targetStage);
                       }}
                     >
-                      {r.label} →
+                      {r.label}
                     </button>
                   ))}
                 </div>
               )}
 
-              {/* 배움잇다 시점별 재확인 (학습 직후 / 1주 후 지연 재확인 누적 패널) */}
               {isOpenFu && (
                 <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--hairline)' }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
-                    <strong style={{ fontSize: 14 }}>시점별 재확인 기록 (덮어쓰지 않고 누적 보관)</strong>
-                    <div className="row" style={{ gap: 6 }}>
-                      <button
-                        type="button"
-                        className="sm"
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+                    <strong style={{ fontSize: 14.5 }}>시점별 재확인 기록 (덮어쓰지 않고 누적 보관)</strong>
+                    <div className="row" style={{ gap: 8 }}>
+                      <Button
+                        label="학습 직후 확인 추가"
+                        variant="secondary"
+                        size="lg"
                         onClick={() => {
                           const simPrompt = c.reflect.items[0]?.prompt || c.scan.problem || '핵심 개념 확인 문항';
                           onUpdateCaseById(c.id, (prev) => ({
@@ -174,12 +195,11 @@ export function CasesView({
                             followups: [createDelayedFollowup(prev.id, 'immediate', simPrompt, 0), ...prev.followups],
                           }));
                         }}
-                      >
-                        + 학습 직후 확인 추가
-                      </button>
-                      <button
-                        type="button"
-                        className="sm primary"
+                      />
+                      <Button
+                        label="1주 후 지연 재확인 예약"
+                        variant="primary"
+                        size="lg"
                         onClick={() => {
                           const simPrompt = c.reflect.items[0]?.prompt || c.scan.problem || '1주 후 독립 재확인 문항';
                           onUpdateCaseById(c.id, (prev) => ({
@@ -187,29 +207,30 @@ export function CasesView({
                             followups: [createDelayedFollowup(prev.id, 'delayed_7d', simPrompt, 7), ...prev.followups],
                           }));
                         }}
-                      >
-                        + 1주 후 지연 재확인 예약
-                      </button>
+                      />
                     </div>
                   </div>
 
                   {c.followups.length === 0 ? (
-                    <p className="hint">아직 예약된 재확인 기록이 없어요. 위 버튼으로 학습 직후 또는 1주 후 독립 재확인을 추가해 보세요.</p>
+                    <p className="hint">아직 예약된 재확인 기록이 없습니다. 위 버튼으로 학습 직후 또는 1주 후 독립 재확인을 추가해 보세요.</p>
                   ) : (
                     c.followups.map((fu) => (
-                      <div key={fu.id} className="q-card" style={{ marginBottom: 8 }}>
-                        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                          <div className="row" style={{ gap: 6 }}>
-                            <span className="pill">
-                              {fu.checkpoint === 'delayed_7d' ? '1주 후 지연 재확인' : '학습 직후 확인'}
-                            </span>
+                      <div key={fu.id} className="q-card" style={{ marginBottom: 10 }}>
+                        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+                          <div className="row" style={{ gap: 8 }}>
+                            <Badge
+                              label={fu.checkpoint === 'delayed_7d' ? '1주 후 지연 재확인' : '학습 직후 확인'}
+                              variant="info"
+                            />
                             <span className="hint">예정일: {new Date(fu.dueAt).toLocaleDateString('ko-KR')}</span>
-                            {fu.completedAt && <span className="pill ok">완료됨</span>}
+                            {fu.completedAt && <Badge label="완료됨" variant="success" />}
                           </div>
                           {!fu.completedAt && (
-                            <button
-                              type="button"
-                              className="sm btn-express"
+                            <Button
+                              label="확인 완료 처리"
+                              variant="primary"
+                              size="lg"
+                              icon={<CheckCircle2 size={15} />}
                               onClick={() =>
                                 onUpdateCaseById(c.id, (prev) => ({
                                   ...prev,
@@ -218,15 +239,16 @@ export function CasesView({
                                   ),
                                 }))
                               }
-                            >
-                              <CheckCircle2 size={13} /> 확인 완료 처리
-                            </button>
+                            />
                           )}
                         </div>
-                        <div style={{ fontSize: 13.5, marginBottom: 8 }}><strong>확인 문항:</strong> {fu.promptText}</div>
-                        <div className="row" style={{ gap: 8 }}>
+                        <div style={{ fontSize: 13.5, marginBottom: 10 }}>
+                          <strong>확인 문항:</strong> {fu.promptText}
+                        </div>
+                        <div className="followup-grid">
                           <input
                             type="text"
+                            aria-label="학생 재확인 응답"
                             value={fu.studentResponse}
                             onChange={(e) =>
                               onUpdateCaseById(c.id, (prev) => ({
@@ -237,9 +259,9 @@ export function CasesView({
                               }))
                             }
                             placeholder="학생 재확인 응답 기록"
-                            style={{ flex: 1, minHeight: 36 }}
                           />
                           <select
+                            aria-label="재확인 도움 조건"
                             value={fu.supportLevel}
                             onChange={(e) =>
                               onUpdateCaseById(c.id, (prev) => ({
@@ -249,15 +271,15 @@ export function CasesView({
                                 ),
                               }))
                             }
-                            style={{ width: 175, minHeight: 36 }}
                           >
-                            <option value="unselected">도움 조건 선택…</option>
+                            <option value="unselected">도움 조건 선택</option>
                             <option value="independent">도움 없이 독립 수행</option>
                             <option value="hint">힌트 후 수행</option>
                             <option value="worked_example">예시 참고</option>
                             <option value="not_attempted">미시도</option>
                           </select>
                           <select
+                            aria-label="관찰 결과"
                             value={fu.observationStatus}
                             onChange={(e) =>
                               onUpdateCaseById(c.id, (prev) => ({
@@ -269,7 +291,6 @@ export function CasesView({
                                 ),
                               }))
                             }
-                            style={{ width: 155, minHeight: 36 }}
                           >
                             <option value="pending">관찰 대기</option>
                             <option value="demonstrated">독립 수행 확인</option>
@@ -283,10 +304,10 @@ export function CasesView({
                   )}
                 </div>
               )}
-            </div>
+            </article>
           );
         })
       )}
-    </div>
+    </section>
   );
 }

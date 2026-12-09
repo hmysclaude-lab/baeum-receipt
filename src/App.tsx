@@ -7,6 +7,8 @@ import {
   KeyRound,
   Settings,
 } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import type {
   AiProviderStatus,
   CurriculumCoreData,
@@ -45,7 +47,7 @@ type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'settings';
 
 const DEFAULT_AI_STATUS: AiProviderStatus = {
   mode: 'local-offline',
-  tier1Claude: { configured: false, available: false, model: 'claude-sonnet-4-6' },
+  tier1Claude: { configured: false, available: false, model: 'claude-opus-5-5' },
   tier2Vertex: {
     configured: false,
     available: false,
@@ -103,6 +105,10 @@ function TeacherWorkspaceApp() {
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
   }, []);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [nav]);
 
   useEffect(() => {
     if (!toastMsg) return;
@@ -202,7 +208,7 @@ function TeacherWorkspaceApp() {
       standardIds: u.standardIds,
       title: prev.title === '새 학습 진단 사례' ? `${u.gradeLabel} ${u.name}` : prev.title,
     }));
-    showToast(`${u.gradeLabel} ${u.name} 단원을 골랐어요.`);
+    showToast(`${u.gradeLabel} ${u.name} 단원을 선택했습니다.`);
   };
 
   const handlePickPhoto = async (slot: 'scan' | 'express', file: File) => {
@@ -210,7 +216,7 @@ function TeacherWorkspaceApp() {
       const src = await readFileAsDataUrl(file);
       setCropState({ slot, src });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '사진을 열 수 없어요.');
+      showToast(err instanceof Error ? err.message : '사진을 열 수 없습니다.');
     }
   };
 
@@ -220,9 +226,8 @@ function TeacherWorkspaceApp() {
     setCropState(null);
     if (slot === 'scan') setScanPhoto(res);
     else setExpressPhoto(res);
-    showToast('사진을 깔끔하게 잘라 넣었어요.');
+    showToast('사진 영역을 적용했습니다.');
 
-    // Optional Supabase short-term photo backup (7~30d TTL) when logged in
     if (userEmail) {
       try {
         const uploaded = await uploadShortTermPhoto({
@@ -255,7 +260,7 @@ function TeacherWorkspaceApp() {
       deleteShortTermPhoto(pid).catch(() => {});
       updateActiveCase((prev) => ({ ...prev, [slot]: { ...prev[slot], photoId: null } }));
     }
-    showToast('사진을 즉시 삭제했어요.');
+    showToast('사진을 삭제했습니다.');
   };
 
   const handleStartFromHomeFile = async (file: File) => {
@@ -295,7 +300,7 @@ function TeacherWorkspaceApp() {
     };
     sampleCase.feedback = {
       result: JSON.parse(JSON.stringify(SAMPLE_CASE_DATA.feedback)),
-      teacherMessage: '부호 처리와 약분은 아주 정확했어요. 뒤집을 수만 확인하면 완벽해요!',
+      teacherMessage: '부호 처리와 약분은 아주 정확했어요. 뒤집을 수만 확인하면 완벽해요.',
     };
     sampleCase.reflect = {
       originalProblem: SAMPLE_CASE_DATA.problem,
@@ -308,7 +313,7 @@ function TeacherWorkspaceApp() {
     setActiveCase(sampleCase);
     persistCase(sampleCase);
     setNav('workspace');
-    showToast('S·E·P·S 전체 체험 예시를 열었어요!');
+    showToast('중1 유리수 전체 예시를 열었습니다.');
   };
 
   const handleIssueStageReceipt = (stage: 'scan' | 'express' | 'feedback') => {
@@ -334,7 +339,7 @@ function TeacherWorkspaceApp() {
         });
       activeCase.scan.customQuestions.forEach((c, i) => items.push({ id: `sc_${i}`, text: haeyo(c), sub: '선생님 질문' }));
       if (!items.length) {
-        showToast('영수증에 넣을 질문을 하나 이상 체크해 주세요.');
+        showToast('영수증에 넣을 질문을 하나 이상 선택해 주세요.');
         return;
       }
       const snap: ReceiptSnapshot = {
@@ -345,7 +350,7 @@ function TeacherWorkspaceApp() {
         unitLabel,
         title: '질문 영수증',
         badgeText: 'S · 출발점 진단',
-        badgeColor: '#2674e0',
+        badgeColor: '#1d56b8',
         problemText: activeCase.scan.problem || undefined,
         prereqs: r.prereq.slice(0, 3).map((p) => {
           const pu = p.unitId ? unitMap.get(p.unitId) : null;
@@ -390,7 +395,7 @@ function TeacherWorkspaceApp() {
         items.push({ id: 'ex_basic', text: haeyo(r.basicItem.text), sub: '가볍게 풀어 봐요' });
       }
       if (!items.length) {
-        showToast('영수증에 넣을 질문을 하나 이상 체크해 주세요.');
+        showToast('영수증에 넣을 질문을 하나 이상 선택해 주세요.');
         return;
       }
       const st = RESULT_STYLES[r.result] || RESULT_STYLES['오답'];
@@ -403,7 +408,7 @@ function TeacherWorkspaceApp() {
         unitLabel,
         title: '질문 영수증',
         badgeText: 'E · 사고 드러내기',
-        badgeColor: '#0f8a5f',
+        badgeColor: '#146c43',
         resultBadge: st,
         lookHere: r.analysis
           ? {
@@ -441,8 +446,8 @@ function TeacherWorkspaceApp() {
         unitLabel,
         title: '질문 영수증',
         badgeText: 'P · 맞춤 피드백',
-        badgeColor: '#c85a17',
-        strategies: r.strategies,
+        badgeColor: '#9a4a06',
+        strategies: r.strategies.map(({ name, how }) => ({ name, how })),
         teacherMessage: activeCase.feedback.teacherMessage || undefined,
         totalCount: r.strategies.length,
         totalLabel: '전략',
@@ -469,18 +474,18 @@ function TeacherWorkspaceApp() {
       unitLabel: u ? `${u.gradeLabel} ${u.name}` : '-',
       title: '질문 영수증',
       badgeText: 'S · 메타인지 성찰',
-      badgeColor: '#9f2c6c',
+      badgeColor: '#1d56b8',
       reconstructedItem: {
         title: item.title,
         difficultyLabel: diffLabel,
         originalProblem: item.originalProblem,
         prompt: item.prompt,
-        choices: item.choices,
+        choices: item.choices?.map(({ id, text }) => ({ id, text })),
         hint: item.hint,
         figure: item.figure,
         figureText: item.figureText,
       },
-      teacherMessage: '혼자 끝까지 풀 수 있다면, 이 개념을 정말 이해한 거예요!',
+      teacherMessage: '혼자 끝까지 풀 수 있다면, 이 개념을 정말 이해한 거예요.',
       totalCount: 1,
       totalLabel: '문항',
     };
@@ -494,89 +499,109 @@ function TeacherWorkspaceApp() {
 
   const activeTierLabel =
     aiStatus.activeTier === 1
-      ? 'Tier 1 · Claude 크레딧'
+      ? 'Claude Opus 5.5'
       : aiStatus.activeTier === 2
-        ? 'Tier 2 · Vertex Gemini Neon'
+        ? 'Vertex Gemini Neon'
         : aiStatus.activeTier === 3
-          ? 'Tier 3 · 개인 API 키'
-          : '오프라인 / 키 설정 필요';
+          ? '개인 API 키'
+          : '오프라인 · 키 설정';
 
   return (
     <>
-      {/* 배움잇다 사이드바 / 모바일 하단 탭바 */}
+      {/* 데스크톱 사이드바 / 태블릿 레일 / 모바일 하단 5탭 네비게이션 */}
       <aside className="sidebar" aria-label="앱 탐색">
-        <button type="button" className="brand" onClick={() => setNav('home')}>
-          <img src="/icon.svg" alt="" width={36} height={36} />
+        <button type="button" className="brand-btn" onClick={() => setNav('home')}>
+          <img src="/icon.svg" alt="" width={34} height={34} />
           <span>
-            배움잇다
-            <small>H-STEPS QUESTION RECEIPT</small>
+            <span className="brand-name">배움잇다</span>
+            <span className="brand-sub">질문 영수증</span>
           </span>
         </button>
 
-        <div className="workspace-label">교사의 배움 연결 공간</div>
         <nav className="main-nav" aria-label="주 메뉴">
-          <button type="button" aria-current={nav === 'home' ? 'page' : undefined} onClick={() => setNav('home')}>
-            <Home size={20} />
-            <span>홈</span>
+          <button
+            type="button"
+            className="nav-item"
+            aria-current={nav === 'home' ? 'page' : undefined}
+            onClick={() => setNav('home')}
+          >
+            <Home size={20} aria-hidden="true" />
+            <span className="nav-label-full">홈</span>
+            <span className="nav-label-short">홈</span>
           </button>
           <button
             type="button"
+            className="nav-item"
             aria-current={nav === 'workspace' ? 'page' : undefined}
             onClick={() => setNav('workspace')}
           >
-            <ClipboardList size={20} />
-            <span>H-STEPS 진단</span>
-          </button>
-          <button type="button" aria-current={nav === 'cases' ? 'page' : undefined} onClick={() => setNav('cases')}>
-            <FolderClock size={20} />
-            <span>기록 · 검토큐</span>
-            {reviewQueueCount > 0 && <span className="nav-badge">{reviewQueueCount}</span>}
+            <ClipboardList size={20} aria-hidden="true" />
+            <span className="nav-label-full">H-STEPS 진단</span>
+            <span className="nav-label-short">진단</span>
           </button>
           <button
             type="button"
+            className="nav-item"
+            aria-current={nav === 'cases' ? 'page' : undefined}
+            onClick={() => setNav('cases')}
+          >
+            <FolderClock size={20} aria-hidden="true" />
+            <span className="nav-label-full">기록 · 검토큐</span>
+            <span className="nav-label-short">기록</span>
+            {reviewQueueCount > 0 && <span className="nav-badge" aria-label={`검토 필요 ${reviewQueueCount}건`}>{reviewQueueCount}</span>}
+          </button>
+          <button
+            type="button"
+            className="nav-item"
             aria-current={nav === 'curriculum' ? 'page' : undefined}
             onClick={() => setNav('curriculum')}
           >
-            <Compass size={20} />
-            <span>교육과정 · 계통도</span>
+            <Compass size={20} aria-hidden="true" />
+            <span className="nav-label-full">교육과정 계통도</span>
+            <span className="nav-label-short">계통도</span>
           </button>
           <button
             type="button"
+            className="nav-item"
             aria-current={nav === 'settings' ? 'page' : undefined}
             onClick={() => setNav('settings')}
           >
-            <Settings size={20} />
-            <span>설정 · AI키</span>
+            <Settings size={20} aria-hidden="true" />
+            <span className="nav-label-full">설정 · AI 키</span>
+            <span className="nav-label-short">설정</span>
           </button>
         </nav>
 
         <div className="sidebar-note">
-          <span className="eyebrow">HUMAN-IN-THE-LOOP</span>
-          <p>이해한 것에서 출발해,<br />다음 배움으로 잇습니다.</p>
-          <small>AI가 분석·제안하고,<br />선생님이 확인·결정합니다.</small>
+          <p>이해한 것에서 출발해 다음 배움으로 잇습니다.</p>
+          <small>AI가 분석과 질문을 제안하고, 선생님이 확인해 결정합니다.</small>
         </div>
 
-        <div className="sidebar-footer">
-          <button type="button" className="tier-chip" onClick={() => setNav('settings')}>
-            <span className={`tier-dot ${aiStatus.activeTier ? `t${aiStatus.activeTier}` : ''}`} />
-            <span>{activeTierLabel}</span>
-          </button>
-          <span style={{ paddingLeft: 4 }}>
-            {userEmail ? userEmail : '로컬 체험 모드 · 로그인 시 DB 동기화'}
-          </span>
+        <div className="sidebar-account">
+          {userEmail
+            ? `${userEmail}${aiStatus.userRole === 'master' ? ' (마스터)' : ''}`
+            : '로컬 체험 모드 · 로그인 시 DB 동기화'}
         </div>
       </aside>
 
       {/* 메인 셸 */}
       <div className="app-shell">
         <header className="topbar">
+          <button type="button" className="topbar-brand-mobile" onClick={() => setNav('home')}>
+            <img src="/icon.svg" alt="" width={28} height={28} />
+            <span>배움잇다</span>
+          </button>
+
           <div className="topbar-left">
             <span className="topbar-title">
-              초·중·고 2022 개정 435 성취기준 · 13,002 검증 세부유형 기반 교사 워크스페이스
+              {core
+                ? `2022 개정 ${core.counts.standards} 성취기준 · ${core.counts.typesTotal.toLocaleString()} 검증 세부유형 교사 워크스페이스`
+                : '2022 개정 초·중·고 수학 교사 워크스페이스'}
             </span>
           </div>
+
           <div className="topbar-right">
-            <div className="student-pill" title="실명 대신 번호나 별칭을 쓰세요. AI에는 전송하지 않습니다.">
+            <div className="student-field" title="실명 대신 번호나 별칭을 적으세요. AI에는 전송하지 않습니다.">
               <label htmlFor="globalStudentLabel">학생</label>
               <input
                 id="globalStudentLabel"
@@ -584,20 +609,21 @@ function TeacherWorkspaceApp() {
                 value={activeCase.studentLabel}
                 onChange={(e) => updateActiveCase((prev) => ({ ...prev, studentLabel: e.target.value }))}
                 placeholder="예: 7번"
+                aria-label="학생 번호 또는 별칭"
                 autoComplete="off"
               />
             </div>
-            <button type="button" className="sm" onClick={() => setNav('settings')}>
-              <span className={`tier-dot ${aiStatus.activeTier ? `t${aiStatus.activeTier}` : ''}`} />
-              <span>{activeTierLabel}</span>
+            <button type="button" className="tier-status-btn" onClick={() => setNav('settings')}>
+              <span className={`tier-dot ${aiStatus.activeTier ? `t${aiStatus.activeTier}` : ''}`} aria-hidden="true" />
+              <span className="tier-status-label">{activeTierLabel}</span>
             </button>
           </div>
         </header>
 
         <main className="main-content">
           {!core ? (
-            <div className="card" style={{ textAlign: 'center', padding: 48 }}>
-              초·중·고 교육과정과 검증 세부유형 데이터를 불러오고 있어요…
+            <div className="card" style={{ textAlign: 'center', padding: 44 }} role="status">
+              초·중·고 교육과정과 검증 세부유형 데이터를 불러오는 중입니다.
             </div>
           ) : (
             <>
@@ -645,7 +671,7 @@ function TeacherWorkspaceApp() {
                     setScanPhoto(null);
                     setExpressPhoto(null);
                     setExpressPhotoExpiresAt(null);
-                    showToast('다음 학생 진단을 시작해요. 단원은 그대로 유지했습니다.');
+                    showToast('다음 학생 진단을 시작했습니다. 단원은 그대로 유지했습니다.');
                   }}
                   onIssueStageReceipt={handleIssueStageReceipt}
                   onIssueVariantReceipt={handleIssueVariantReceipt}
@@ -670,26 +696,28 @@ function TeacherWorkspaceApp() {
                   onDeleteCase={(id) => {
                     deleteCaseRecord(id);
                     setCases((prev) => prev.filter((x) => x.id !== id));
-                    showToast('사례를 삭제했어요.');
+                    showToast('사례를 삭제했습니다.');
                   }}
                 />
               )}
 
               {nav === 'curriculum' && (
-                <div>
+                <section aria-labelledby="curriculum-heading">
                   <div className="workspace-heading">
-                    <span className="workspace-eyebrow">2022 개정 초·중·고 수학 교육과정</span>
-                    <h1>선행·후속 배움 계통도</h1>
+                    <h1 id="curriculum-heading">초·중·고 선행·후속 배움 계통도</h1>
                     <p>
-                      {core.counts.courses}개 과목 · {core.counts.standards}개 공식 성취기준 ·{' '}
-                      {core.counts.typesTotal.toLocaleString()}개 세부유형 ·{' '}
-                      {core.counts.verifiedLinksTotal.toLocaleString()}개 검증 선행연결을 탐색하세요.
+                      2022 개정 {core.counts.courses}개 과목, {core.counts.standards}개 공식 성취기준,{' '}
+                      {core.counts.typesTotal.toLocaleString()}개 세부유형,{' '}
+                      {core.counts.verifiedLinksTotal.toLocaleString()}개 검증 선행연결을 탐색합니다.
                     </p>
                   </div>
                   <div className="row" style={{ marginBottom: 14 }}>
-                    <button type="button" className="primary sm" onClick={() => setUnitModalOpen(true)}>
-                      단원 선택 / 변경
-                    </button>
+                    <Button
+                      label="단원 선택 및 변경"
+                      variant="primary"
+                      size="lg"
+                      onClick={() => setUnitModalOpen(true)}
+                    />
                   </div>
                   <LineageMap
                     core={core}
@@ -698,7 +726,7 @@ function TeacherWorkspaceApp() {
                       handleSelectUnit(u);
                     }}
                   />
-                </div>
+                </section>
               )}
 
               {nav === 'settings' && (
@@ -716,7 +744,7 @@ function TeacherWorkspaceApp() {
         </main>
       </div>
 
-      {/* 모달들 */}
+      {/* 모달들 (Escape 닫기 완비) */}
       <CurriculumModal
         open={unitModalOpen}
         core={core}
@@ -738,45 +766,60 @@ function TeacherWorkspaceApp() {
         onToast={showToast}
       />
 
-      {/* Tier 3 개인 API 키 안내 모달 (Tier 1 Claude & Tier 2 Vertex 모두 소진 시) */}
-      {personalKeyPrompt && (
-        <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && setPersonalKeyPrompt(null)}>
-          <div className="modal-box" style={{ width: 'min(520px, 100%)' }}>
-            <div className="modal-head">
-              <h3><KeyRound size={18} style={{ verticalAlign: -3, marginRight: 6 }} />개인 API 키 연결 필요</h3>
-              <button type="button" className="ghost sm" onClick={() => setPersonalKeyPrompt(null)}>닫기</button>
+      {/* Astryx Dialog: Tier 3 개인 API 키 안내 */}
+      <Dialog
+        isOpen={Boolean(personalKeyPrompt)}
+        onOpenChange={(open) => {
+          if (!open) setPersonalKeyPrompt(null);
+        }}
+        width={520}
+        purpose="info"
+      >
+        <DialogHeader
+          title="개인 API 키 연결 필요"
+          subtitle="공용 크레딧이 모두 사용되었거나 연결되지 않았습니다."
+          onOpenChange={(open) => {
+            if (!open) setPersonalKeyPrompt(null);
+          }}
+        />
+        <div style={{ padding: '16px 20px' }}>
+          <p style={{ marginTop: 0 }}>{personalKeyPrompt?.msg}</p>
+          {personalKeyPrompt && personalKeyPrompt.tiers.length > 0 && (
+            <div className="q-guide">
+              <strong>자동 전환 점검 내역</strong>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {personalKeyPrompt.tiers.map((t, i) => (
+                  <li key={i}>{t}</li>
+                ))}
+              </ul>
             </div>
-            <div className="modal-body">
-              <p style={{ marginTop: 0 }}>{personalKeyPrompt.msg}</p>
-              {personalKeyPrompt.tiers.length > 0 && (
-                <div className="q-guide">
-                  <strong>자동 전환 점검 내역:</strong>
-                  <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                    {personalKeyPrompt.tiers.map((t, i) => <li key={i}>{t}</li>)}
-                  </ul>
-                </div>
-              )}
-            </div>
-            <div className="modal-foot">
-              <button type="button" onClick={() => setPersonalKeyPrompt(null)}>
-                AI 없이 기본 모드 쓰기
-              </button>
-              <button
-                type="button"
-                className="primary"
-                onClick={() => {
-                  setPersonalKeyPrompt(null);
-                  setNav('settings');
-                }}
-              >
-                설정에서 개인 키 등록하기 →
-              </button>
-            </div>
+          )}
+          <div className="row" style={{ justifyContent: 'flex-end', marginTop: 18 }}>
+            <Button
+              label="AI 없이 기본 모드 쓰기"
+              variant="secondary"
+              size="lg"
+              onClick={() => setPersonalKeyPrompt(null)}
+            />
+            <Button
+              label="설정에서 개인 키 등록"
+              variant="primary"
+              size="lg"
+              icon={<KeyRound size={16} />}
+              onClick={() => {
+                setPersonalKeyPrompt(null);
+                setNav('settings');
+              }}
+            />
           </div>
         </div>
-      )}
+      </Dialog>
 
-      {toastMsg && <div className="toast" role="status" aria-live="polite">{toastMsg}</div>}
+      {toastMsg && (
+        <div className="toast" role="status" aria-live="polite">
+          {toastMsg}
+        </div>
+      )}
     </>
   );
 }

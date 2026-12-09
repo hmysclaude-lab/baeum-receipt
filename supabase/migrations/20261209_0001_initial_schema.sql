@@ -17,7 +17,7 @@ create table if not exists public.teacher_profiles (
   email text,
   display_name text,
   photo_retention_days integer not null default 14 check (photo_retention_days between 7 and 30),
-  preferred_claude_model text not null default 'claude-sonnet-4-6',
+  preferred_claude_model text not null default 'claude-opus-5-5',
   receipt_serial integer not null default 0,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()

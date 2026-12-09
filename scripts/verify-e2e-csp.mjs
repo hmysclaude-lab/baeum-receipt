@@ -81,7 +81,7 @@ try {
   await page.waitForSelector('text=배움잇다', { timeout: 10000 });
 
   // 1. Open full S/E/P/S sample
-  await page.getByRole('button', { name: /전체 예시 체험/ }).click();
+  await page.getByRole('button', { name: /중1 유리수 예시 체험/ }).click();
   await page.waitForSelector('button[data-stage="reflect"]', { timeout: 8000 });
 
   // 2. Navigate to Reflect (S 성찰 · 재구성) tab & verify SVG data-URL figure + live BigInt CSP-safe verifier
@@ -101,7 +101,7 @@ try {
   // 3. Issue Variant Receipt -> QR link -> Verify PNG canvas (html2canvas under strict CSP) -> Open /r/:token
   await page.locator('.variant-card').nth(1).getByRole('button', { name: /이 문항으로 영수증 발급/ }).click();
   await page.waitForSelector('.receipt-paper figure.ac-figure img[src^="data:image/svg+xml"]', { timeout: 8000 });
-  await page.getByRole('button', { name: /QR · 학생 링크 발급/ }).click();
+  await page.getByRole('button', { name: /QR·학생 링크 발급/ }).click();
   await page.waitForSelector('.receipt-qr-row img[src^="data:image/png"]', { timeout: 8000 });
   const shareHref = await page.locator('a', { hasText: '학생 화면' }).getAttribute('href');
   if (!shareHref || !/\/r\/[a-f0-9]{32}$/i.test(shareHref)) {
@@ -140,10 +140,33 @@ try {
 
   // 4. Test Cases / Review Queue & Curriculum Lineage Map
   await page.getByRole('button', { name: '닫기' }).click();
-  await page.getByRole('button', { name: /기록 · 검토큐/ }).click();
+  await page.locator('.main-nav button').nth(2).click();
   await page.waitForSelector('.case-record', { timeout: 8000 });
-  await page.getByRole('button', { name: /교육과정 · 계통도/ }).click();
+  await page.locator('.main-nav button').nth(3).click();
   await page.waitForSelector('.lineage-shell .lineage-lanes', { timeout: 8000 });
+
+  // 5. Verify mobile 390x844 has zero horizontal overflow across views
+  const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const mPage = await mCtx.newPage();
+  await mPage.goto(BASE, { waitUntil: 'networkidle' });
+  const mobileOverflows = [];
+  const checkOverflow = async (label) => {
+    const diff = await mPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    if (diff > 0) mobileOverflows.push({ label, diff });
+  };
+  await checkOverflow('home');
+  await mPage.getByRole('button', { name: /중1 유리수 예시 체험/ }).click();
+  await checkOverflow('scan');
+  await mPage.locator('.main-nav button').nth(2).click();
+  await checkOverflow('cases');
+  await mPage.locator('.main-nav button').nth(3).click();
+  await checkOverflow('curriculum');
+  await mPage.locator('.main-nav button').nth(4).click();
+  await checkOverflow('settings');
+  await mCtx.close();
+  if (mobileOverflows.length) {
+    throw new Error(`Mobile horizontal overflow detected: ${JSON.stringify(mobileOverflows)}`);
+  }
 
   const domCspEvents = await page.evaluate(() => window.__cspEvents || []);
   await browser.close();

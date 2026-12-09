@@ -1,0 +1,39 @@
+{
+  "name": "baeum",
+  "like": "neutral",
+  "mode": "light-only",
+  "settings": [
+    {
+      "thing": "accent",
+      "value": "#1d56b8",
+      "source": "dial"
+    },
+    {
+      "thing": "neutral",
+      "value": "#4a5568",
+      "source": "dial"
+    },
+    {
+      "thing": "success",
+      "value": "#146c43",
+      "source": "dial"
+    },
+    {
+      "thing": "warning",
+      "value": "#9a4a06",
+      "source": "dial"
+    },
+    {
+      "thing": "danger",
+      "value": "#b42318",
+      "source": "dial"
+    },
+    {
+      "thing": "corners",
+      "value": "medium",
+      "source": "dial"
+    }
+  ],
+  "lifted": [],
+  "palette": "8b4c4007800a2ab9a23f331b8e7751f77afefceae29912815e90431fa9d9a20d"
+}

@@ -1,12 +1,9 @@
-/* 배움잇다 프로스티드 글래스 선행→현재→후속 계통도 (lineage.css 기반) */
+/* 배움잇다 선행-현재-후속 계통도 (블러·그라데이션 블롭 제거, 모바일 세로 자동 전환) */
 .lineage-shell {
-  border-radius: 24px;
+  border-radius: var(--radius-lg);
   border: 1px solid var(--line);
   overflow: hidden;
-  background:
-    radial-gradient(ellipse at 25% 40%, #e4edfa 0, transparent 58%),
-    radial-gradient(ellipse at 82% 65%, #e9f2f1 0, transparent 52%),
-    #f5f6f8;
+  background: var(--surface-subtle);
 }
 
 .lineage-bar {
@@ -16,77 +13,53 @@
   gap: 10px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--surface);
   border-bottom: 1px solid var(--hairline);
-}
-
-.lineage-seg {
-  display: inline-flex;
-  padding: 3px;
-  background: #f0f2f5;
-  border-radius: 12px;
-  gap: 2px;
-}
-
-.lineage-seg button {
-  border: 0;
-  min-height: 34px;
-  padding: 5px 12px;
-  border-radius: 9px;
-  background: transparent;
-  color: #4e5968;
-  font-size: 12.5px;
-  font-weight: 650;
-}
-
-.lineage-seg button[aria-pressed="true"] {
-  background: #ffffff;
-  color: var(--ink);
-  box-shadow: 0 1px 4px rgba(22, 34, 55, 0.1);
 }
 
 .lineage-lanes {
   display: grid;
-  grid-template-columns: minmax(210px, 1fr) 28px minmax(230px, 1.15fr) 28px minmax(210px, 1fr);
+  grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1.1fr) 28px minmax(0, 1fr);
   gap: 10px;
-  padding: 20px 18px;
-  overflow-x: auto;
-  scroll-snap-type: x proximity;
+  padding: 18px 16px;
   align-items: start;
 }
 
 .lineage-col {
-  scroll-snap-align: center;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  min-width: 210px;
+  min-width: 0;
 }
 
 .lineage-col-head {
   font-size: 12.5px;
   font-weight: 750;
-  color: #566474;
+  color: var(--muted);
   text-align: center;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
+  padding: 5px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
   width: fit-content;
-  margin: 0 auto 4px;
+  margin: 0 auto 2px;
 }
 
 .lineage-col-head.current {
   color: var(--accent);
   background: var(--soft);
+  border-color: #b7cef1;
 }
 
-.lineage-arrow {
+.lineage-sep {
   display: grid;
   place-items: center;
-  padding-top: 56px;
-  color: #8799ad;
-  font-weight: 800;
-  font-size: 18px;
+  padding-top: 52px;
+  color: var(--muted);
+}
+
+.lineage-sep-mobile {
+  display: none;
 }
 
 .lineage-node-card {
@@ -94,63 +67,103 @@
   flex-direction: column;
   align-items: flex-start;
   width: 100%;
+  min-height: 44px;
   text-align: left;
-  padding: 13px 15px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.85);
-  background: rgba(255, 255, 255, 0.82);
-  backdrop-filter: blur(10px);
-  box-shadow: var(--shadow-glass);
-  min-height: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
   gap: 4px;
-}
-
-.lineage-node-grade,
-.lineage-node-title,
-.lineage-node-reason {
-  display: block;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .lineage-node-card:hover {
-  background: #ffffff;
-  border-color: #b7d2fa;
-  transform: translateY(-1px);
+  border-color: var(--accent);
+  background: var(--soft);
 }
 
 .lineage-node-card.current {
-  background: #ffffff;
-  border: 2px solid var(--workspace-blue);
-  box-shadow: 0 8px 26px rgba(35, 100, 186, 0.18);
+  background: var(--surface);
+  border: 2px solid var(--accent);
 }
 
 .lineage-node-card.post {
-  background: rgba(255, 252, 245, 0.9);
-  border-color: #f3dfb5;
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
 }
 
 .lineage-node-grade {
-  font-size: 11px;
+  display: block;
+  font-size: 11.5px;
   font-weight: 750;
   color: var(--accent);
 }
 
+.lineage-node-card.post .lineage-node-grade {
+  color: var(--warn);
+}
+
 .lineage-node-title {
+  display: block;
   font-size: 14px;
   font-weight: 750;
   color: var(--ink);
-  line-height: 1.4;
+  line-height: 1.42;
 }
 
 .lineage-node-reason {
-  font-size: 12px;
+  display: block;
+  font-size: 12.5px;
   color: var(--muted);
   line-height: 1.5;
   margin-top: 2px;
 }
 
 .lineage-detail-box {
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--surface);
   border-top: 1px solid var(--hairline);
-  padding: 14px 18px;
-  font-size: 13px;
+  padding: 14px 16px;
+  font-size: 13.5px;
+}
+
+.lineage-type-bar {
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lineage-type-list {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+/* 모바일·좁은 태블릿에서는 잘리는 가로 스크롤 대신 깔끔한 세로 진행으로 전환 */
+@media (max-width: 780px) {
+  .lineage-lanes {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 14px;
+  }
+  .lineage-col-head {
+    margin: 0 0 2px;
+  }
+  .lineage-sep-desktop {
+    display: none;
+  }
+  .lineage-sep-mobile {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    color: var(--muted);
+  }
 }

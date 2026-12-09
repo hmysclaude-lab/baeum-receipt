@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { BookOpen, ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
+import { BookOpen, ChevronDown, ChevronRight, ChevronUp, RotateCcw } from 'lucide-react';
+import { Button } from '@astryxdesign/core/Button';
 import type {
   CurriculumCoreData,
   CurriculumUnit,
@@ -68,55 +69,62 @@ export function WorkspaceFlow({
     <div>
       {/* 현재 단원 & 계열 바 */}
       <div className="unit-bar">
-        <span className="hint" style={{ fontWeight: 750 }}>지금 단원</span>
-        <div className="unit-bar-cur" style={{ flex: 1 }}>
+        <span className="hint" style={{ fontWeight: 700 }}>지금 단원</span>
+        <div className="unit-bar-cur">
           {curUnit ? (
             <>
-              <span className="pill">{curUnit.gradeLabel}</span>
+              <span className="meta-tag">{curUnit.gradeLabel}</span>
               <span>{curUnit.name}</span>
-              <span className="hint" style={{ fontSize: 12 }}>
+              <span className="hint" style={{ fontSize: 12.5 }}>
                 ({curUnit.schoolLevel === 'elementary' ? '초등' : curUnit.schoolLevel === 'middle' ? '중학' : '고등'})
               </span>
             </>
           ) : (
-            <span className="hint">단원을 골라 주세요 (초·중·고 435 성취기준 지원)</span>
+            <span className="hint">단원을 선택해 주세요 (초·중·고 435 성취기준 지원)</span>
           )}
         </div>
-        <div className="row" style={{ gap: 6 }}>
-          <button type="button" className="sm primary" onClick={onOpenUnitPicker}>
-            <BookOpen size={14} /> 단원 고르기
-          </button>
+        <div className="row" style={{ gap: 8 }}>
+          <Button
+            label="단원 고르기"
+            variant="primary"
+            size="lg"
+            icon={<BookOpen size={15} />}
+            onClick={onOpenUnitPicker}
+          />
           {curUnit && (
-            <button type="button" className="sm ghost" onClick={() => setChainOpen((v) => !v)}>
-              계열 보기 {chainOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-            </button>
+            <Button
+              label="계열 보기"
+              variant="ghost"
+              size="lg"
+              icon={chainOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              onClick={() => setChainOpen((v) => !v)}
+            />
           )}
-          <button
-            type="button"
-            className="sm"
+          <Button
+            label="다음 학생"
+            variant="secondary"
+            size="lg"
+            icon={<RotateCcw size={15} />}
             onClick={onResetNextStudent}
-            title="단원은 유지하고 다음 학생 새 사례를 시작합니다"
-          >
-            <RotateCcw size={14} /> 다음 학생
-          </button>
+          />
         </div>
 
         {chainOpen && curUnit && (
-          <div style={{ flexBasis: '100%', paddingTop: 10, borderTop: '1px solid var(--hairline)', fontSize: 12.5 }}>
-            <div className="row" style={{ gap: 6, marginBottom: 6 }}>
+          <div style={{ flexBasis: '100%', paddingTop: 12, borderTop: '1px solid var(--hairline)', fontSize: 13 }}>
+            <div className="row" style={{ gap: 6, marginBottom: 8 }}>
               {preIds.map((pid) => {
                 const pu = unitMap.get(pid);
                 return pu ? (
-                  <span key={pid} className="pill muted">{pu.shortGrade} {pu.name}</span>
+                  <span key={pid} className="meta-tag muted">{pu.shortGrade} {pu.name}</span>
                 ) : null;
               })}
-              {preIds.length > 0 && <span className="hint">→</span>}
-              <span className="pill" style={{ background: 'var(--ink)', color: '#ffffff' }}>{curUnit.name}</span>
-              {postIds.length > 0 && <span className="hint">→</span>}
+              {preIds.length > 0 && <ChevronRight size={14} color="var(--muted)" aria-hidden="true" />}
+              <span className="meta-tag" style={{ background: 'var(--ink)', color: '#ffffff' }}>{curUnit.name}</span>
+              {postIds.length > 0 && <ChevronRight size={14} color="var(--muted)" aria-hidden="true" />}
               {postIds.map((sid) => {
                 const su = unitMap.get(sid);
                 return su ? (
-                  <span key={sid} className="pill warn">{su.shortGrade} {su.name}</span>
+                  <span key={sid} className="meta-tag warn">{su.shortGrade} {su.name}</span>
                 ) : null;
               })}
             </div>
@@ -129,7 +137,7 @@ export function WorkspaceFlow({
         )}
       </div>
 
-      {/* H-STEPS 단계 스텝퍼 (S -> T 수업 -> E -> P -> S) */}
+      {/* H-STEPS 단계 스텝퍼 */}
       <div className="stage-stepper" role="tablist" aria-label="H-STEPS 진단 단계">
         <button
           type="button"
@@ -196,7 +204,6 @@ export function WorkspaceFlow({
         </button>
       </div>
 
-      {/* 활성 단계 패널 */}
       {studentCase.currentStage === 'scan' && (
         <ScanPanel
           core={core}
