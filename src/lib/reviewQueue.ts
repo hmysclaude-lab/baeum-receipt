@@ -53,11 +53,19 @@ export function computeReviewReasons(c: StudentCase, nowMs = Date.now()): Review
   }
 
   // 3. 완료된 재확인이 미숙달(partial / needs_check / insufficient_evidence)인 경우 보완 필요
+  //    (단, 그보다 나중 시점에 완료된 재확인에서 `demonstrated`를 획득했다면 해소)
+  const latestDemonstratedMs = followups.reduce((best, f) => {
+    if (f.completedAt && f.observationStatus === 'demonstrated') {
+      return Math.max(best, safeTimestamp(f.completedAt));
+    }
+    return best;
+  }, 0);
   const failedFollowup = followups.find(
     (f) =>
       Boolean(f.completedAt) &&
       f.observationStatus !== 'demonstrated' &&
-      f.observationStatus !== 'pending',
+      f.observationStatus !== 'pending' &&
+      safeTimestamp(f.completedAt) >= latestDemonstratedMs,
   );
   if (failedFollowup) {
     reasons.push({
@@ -69,11 +77,12 @@ export function computeReviewReasons(c: StudentCase, nowMs = Date.now()): Review
   }
 
   // 4. 근거 변경으로 stale 표시된 단계 존재
-  if (c.staleStages.length > 0) {
+  const staleStages = Array.isArray(c.staleStages) ? c.staleStages : [];
+  if (staleStages.length > 0) {
     reasons.push({
       code: 'evidence_stale',
-      label: `근거 변경 재검토 (${c.staleStages.map((s) => s.toUpperCase()).join('·')})`,
-      targetStage: c.staleStages[0],
+      label: `근거 변경 재검토 (${staleStages.map((s) => s.toUpperCase()).join('·')})`,
+      targetStage: staleStages[0],
       priority: 30,
     });
   }

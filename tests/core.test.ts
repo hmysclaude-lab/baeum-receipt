@@ -550,6 +550,9 @@ describe('Zero-eval BigInt Math Splitting & Rational Verification (M1, M2, M3, M
     expect(verifyCalculationDetailed('0.125', '0.12').status).toBe('mismatch');
     expect(verifyCalculationDetailed('1/3', '0.33').status).toBe('mismatch');
     expect(verifyCalculationDetailed('1/3', '0.33', '소수 둘째 자리까지 반올림하여 구하시오.').status).toBe('match');
+    expect(verifyCalculationDetailed('2/3', '0.66', '소수 둘째 자리까지 버림하여 구하시오.').status).toBe('match');
+    expect(verifyCalculationDetailed('2/3', '0.67', '소수 둘째 자리까지 버림하여 구하시오.').status).toBe('mismatch');
+    expect(verifyCalculationDetailed('12', '답: 12').status).toBe('match');
     expect(verifyCalculationDetailed('2(3+4)', '99').status).toBe('unverifiable');
     expect(verifyCalculationDetailed('2(3+4)', '99').warning).toContain('검산식 자동 계산 불가');
   });

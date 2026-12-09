@@ -77,10 +77,19 @@ export async function handleAiRoute(
     return jsonResponse({ error: '승인된 교사 계정으로 로그인해야 AI 기능을 사용할 수 있습니다.' }, 401);
   }
   const teacherId = user.id;
+  const ip = clientIpFromRequest(request);
 
   if (subpath === '/status' && request.method === 'GET') {
-    const status = await getAiProviderStatus(env, teacherId);
-    return jsonResponse(status);
+    if (!checkRateLimit(`ai:st:${teacherId}`, 30, 60_000)) {
+      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
+    try {
+      const status = await getAiProviderStatus(env, teacherId);
+      return jsonResponse(status);
+    } catch (err) {
+      console.error('ai_status_error', err);
+      return jsonResponse({ error: 'AI 상태를 불러오지 못했습니다.' }, 503);
+    }
   }
 
   if (request.method !== 'POST') {
@@ -88,7 +97,6 @@ export async function handleAiRoute(
   }
 
   // Per-teacher & per-IP burst rate limit
-  const ip = clientIpFromRequest(request);
   if (!checkRateLimit(`ai:t:${teacherId}`, 20, 60_000) || !checkRateLimit(`ai:ip:${ip}`, 40, 60_000)) {
     return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
   }

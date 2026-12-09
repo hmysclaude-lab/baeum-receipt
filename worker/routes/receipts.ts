@@ -235,7 +235,7 @@ export async function handlePublicReceiptRoute(
 
   // PATCH /api/public/receipts/:token — Student self-check toggle on tablet (validated against checklist IDs + expiry)
   if (request.method === 'PATCH') {
-    if (!checkRateLimit(`pr:patch:${ip}:${token}`, 30, 60_000)) {
+    if (!checkRateLimit(`pr:patch:${ip}`, 120, 60_000) || !checkRateLimit(`pr:patch:${ip}:${token}`, 30, 60_000)) {
       return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
     }
     const rawBody = await request.text();

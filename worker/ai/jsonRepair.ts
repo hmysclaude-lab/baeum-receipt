@@ -15,21 +15,21 @@ const VALID_JSON_ESCAPES = new Set(['"', '\\', '/', 'b', 'f', 'n', 'r', 't', 'u'
  */
 export const LATEX_COLLISION_WORDS = new Set([
   // b* (JSON \b = backspace)
-  'bar', 'because', 'begin', 'beta', 'bf', 'big', 'Big', 'bigg', 'Bigg',
-  'bigl', 'Bigl', 'biggl', 'Biggl', 'bigr', 'Bigr', 'biggr', 'Biggr',
+  'backslash', 'bar', 'because', 'begin', 'beta', 'bf', 'big', 'Big', 'bigcirc', 'bigg', 'Bigg',
+  'bigl', 'Bigl', 'biggl', 'Biggl', 'bigr', 'Bigr', 'biggr', 'Biggr', 'bigtriangleup',
   'bigm', 'Bigm', 'bigcap', 'bigcup', 'bigodot', 'bigoplus', 'bigotimes', 'bigvee', 'bigwedge',
-  'binom', 'bmod', 'bold', 'boldsymbol', 'bot', 'bowtie', 'box', 'boxed', 'bullet',
+  'binom', 'blacksquare', 'bm', 'bmod', 'bold', 'boldsymbol', 'bot', 'bowtie', 'box', 'boxed', 'bullet',
   // f* (JSON \f = formfeed)
-  'fbox', 'flat', 'forall', 'frac', 'frown',
+  'fbox', 'flat', 'forall', 'frac', 'frak', 'frown',
   // n* (JSON \n = newline)
-  'nabla', 'natural', 'ne', 'nearrow', 'neg', 'neq', 'newline', 'nexists',
-  'ngtr', 'ni', 'nleq', 'nless', 'nmid', 'not', 'notin', 'nparallel', 'nsubseteq', 'nsupseteq',
+  'nabla', 'natural', 'ncong', 'ne', 'nearrow', 'neg', 'neq', 'newline', 'nexists',
+  'ngeq', 'ngtr', 'ni', 'nleq', 'nless', 'nmid', 'not', 'notin', 'nparallel', 'nsim', 'nsubseteq', 'nsupseteq',
   'nu', 'nwarrow',
   // r* (JSON \r = carriage return)
   'rad', 'rangle', 'rceil', 'Re', 'rfloor', 'rho', 'right', 'rightarrow', 'Rightarrow',
-  'rightharpoondown', 'rightharpoonup', 'rightleftharpoons', 'rm', 'rtimes',
+  'rightharpoondown', 'rightharpoonup', 'rightleftharpoons', 'rm', 'rtimes', 'rvert',
   // t* (JSON \t = tab)
-  'tan', 'tanh', 'tau', 'tbinom', 'text', 'textbf', 'textit', 'textrm', 'textsf', 'texttt',
+  'tag', 'tan', 'tanh', 'tau', 'tbinom', 'text', 'textbf', 'textcolor', 'textit', 'textrm', 'textsf', 'texttt',
   'textstyle', 'tfrac', 'therefore', 'theta', 'Theta', 'tilde', 'times', 'tiny', 'to', 'top',
   'triangle', 'triangledown', 'triangleleft', 'triangleright', 'triangleq',
 ]);
@@ -138,6 +138,12 @@ export function repairRawJsonLatexEscapes(raw: string): string {
         i += 2;
         continue;
       }
+      // \b and \f followed by ASCII letters are always LaTeX commands, never backspace/formfeed
+      if ((next === 'b' || next === 'f') && /[A-Za-z]/.test(raw[i + 2] ?? '')) {
+        out += '\\\\' + next;
+        i += 2;
+        continue;
+      }
       // Whole-word check against all KaTeX commands starting with b/f/n/r/t
       if ('bfnrt'.includes(next)) {
         const word = readAsciiWord(raw, i + 1);
@@ -190,7 +196,11 @@ export function extractAndParseJson<T = Record<string, unknown>>(text: string): 
   try {
     const parsed = JSON.parse(slice) as T;
     if (hasSilentControlCorruption(parsed)) {
-      return JSON.parse(repairRawJsonLatexEscapes(slice)) as T;
+      const repaired = JSON.parse(repairRawJsonLatexEscapes(slice)) as T;
+      if (hasSilentControlCorruption(repaired)) {
+        throw new Error('LaTeX 이스케이프 복구 후에도 제어 문자가 남아 있습니다.');
+      }
+      return repaired;
     }
     return parsed;
   } catch {

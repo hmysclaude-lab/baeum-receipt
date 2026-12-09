@@ -131,7 +131,7 @@ export function parseRationalAnswer(text: string): ParsedRationalAnswer | null {
     .replace(/\^\s*\{?\\circ\}?/g, '')
     .trim();
 
-  if (/^[a-zA-Z가-힣]+\s*[:=]\s*/.test(s) && s.split('=').length === 2) {
+  if (/^[a-zA-Z가-힣]+\s*[:=]\s*/.test(s) && s.split(/[:=]/).length === 2) {
     s = s.replace(/^[a-zA-Z가-힣]+\s*[:=]\s*/, '').trim();
   }
 
@@ -207,16 +207,20 @@ export interface CalculationCheckResult {
   warning: string;
 }
 
-const ROUNDING_PROMPT_RE = /반올림|어림|소수\s*(?:첫째|둘째|셋째|넷째|[0-9]+째)\s*자리|버림|올림/;
+const HALF_UP_RE = /반올림|어림|소수\s*(?:첫째|둘째|셋째|넷째|[0-9]+째)\s*자리/;
+const FLOOR_TRUNC_RE = /버림/;
+const CEIL_UP_RE = /(?:^|[^반])올림(?!픽)/;
 
-function roundRationalToScale(r: Rational, places: number): Rational {
+function roundRationalToScale(r: Rational, places: number, mode: 'half-up' | 'trunc' | 'ceil'): Rational {
   const scale = 10n ** BigInt(places);
   const sign = r[0] < 0n ? -1n : 1n;
   const absNum = r[0] < 0n ? -r[0] : r[0];
   const scaled = absNum * scale;
   const q = scaled / r[1];
   const rem = scaled % r[1];
-  const rounded = rem * 2n >= r[1] ? q + 1n : q;
+  let rounded = q;
+  if (mode === 'half-up' && rem * 2n >= r[1]) rounded = q + 1n;
+  else if (mode === 'ceil' && rem > 0n) rounded = q + 1n;
   return makeRational(sign * rounded, scale);
 }
 
@@ -248,14 +252,19 @@ export function verifyCalculationDetailed(
     return { status: 'match', warning: '' };
   }
 
-  if (
-    parsedAns.decimalPlaces !== null &&
-    promptText &&
-    ROUNDING_PROMPT_RE.test(promptText)
-  ) {
-    const rounded = roundRationalToScale(computed, parsedAns.decimalPlaces);
-    if (rationalEquals(rounded, parsedAns.value)) {
-      return { status: 'match', warning: '' };
+  if (parsedAns.decimalPlaces !== null && promptText) {
+    const mode: 'half-up' | 'trunc' | 'ceil' | null = FLOOR_TRUNC_RE.test(promptText)
+      ? 'trunc'
+      : CEIL_UP_RE.test(promptText)
+        ? 'ceil'
+        : HALF_UP_RE.test(promptText)
+          ? 'half-up'
+          : null;
+    if (mode) {
+      const rounded = roundRationalToScale(computed, parsedAns.decimalPlaces, mode);
+      if (rationalEquals(rounded, parsedAns.value)) {
+        return { status: 'match', warning: '' };
+      }
     }
   }
 

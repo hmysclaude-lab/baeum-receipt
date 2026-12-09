@@ -246,11 +246,11 @@ async function callSingleVertexModel(params: {
       if (res.status === 400 && params.thinkingLevel === 'XHIGH' && /thinking/i.test(msg)) {
         return callSingleVertexModel({ ...params, thinkingLevel: 'HIGH' });
       }
-      if (res.status === 429 || res.status === 403 || VERTEX_EXHAUSTION.test(`${st} ${msg}`)) {
-        throw new ProviderExhaustedError('vertex', `Vertex AI 크레딧/한도 소진 (${res.status})`, res.status);
-      }
       if (res.status === 400 || res.status === 413) {
         throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);
+      }
+      if (res.status === 429 || res.status === 403 || VERTEX_EXHAUSTION.test(`${st} ${msg}`)) {
+        throw new ProviderExhaustedError('vertex', `Vertex AI 크레딧/한도 소진 (${res.status})`, res.status);
       }
       throw Object.assign(new Error(`Vertex AI 오류 (${res.status})`), { status: res.status });
     }

@@ -182,7 +182,6 @@ export function ReflectPanel({
       answer: nextAnswer,
       checkWarning: nextCheckWarning,
       figureGuardWarning: nextFigureGuardWarning,
-      needsRecheck: false,
     });
   };
 

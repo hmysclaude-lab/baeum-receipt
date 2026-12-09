@@ -42,13 +42,20 @@ export function numberTokens(text: string, options?: { ignoreScripts?: boolean }
   const norm = normalizeMathForTokens(text);
   const found: string[] = [];
   for (let index = 0; index < norm.length;) {
+    // When ignoreScripts is true, skip entire `^{...}` / `_{...}` groups (e.g. `10^{12}`, `cm^{2}`)
+    if (options?.ignoreScripts && (norm[index] === '^' || norm[index] === '_')) {
+      if (norm[index + 1] === '{') {
+        const close = norm.indexOf('}', index + 2);
+        if (close > index + 1) {
+          index = close + 1;
+          continue;
+        }
+      }
+      index += 2;
+      continue;
+    }
     const prev = index > 0 ? norm[index - 1] : '';
-    const isScripted =
-      Boolean(options?.ignoreScripts) &&
-      (prev === '^' ||
-        prev === '_' ||
-        (prev === '{' && index >= 2 && (norm[index - 2] === '^' || norm[index - 2] === '_')));
-    if (!isScripted && (index === 0 || !GLUED.test(prev))) {
+    if (index === 0 || !GLUED.test(prev)) {
       NUMBER_AT.lastIndex = index;
       const match = NUMBER_AT.exec(norm);
       if (match) {
@@ -91,7 +98,7 @@ export function plainMath(text: string): string {
     .replace(/\\sqrt/g, '√')
     .replace(/\\frac\s*\{([^}]*)\}\s*\{([^}]*)\}/g, '($1)/($2)')
     .replace(/[{}\s]/g, '')
-    .replace(/(?:cm\^2|m\^2|km\^2|mm\^2|cm\^3|m\^3|cm|mm|km|m|kg|g|mL|L|㎝|㎠|㎡|°|%|개|명|원|점|도|초|분|시간)$/iu, '')
+    .replace(/(?:cm\^2|m\^2|km\^2|mm\^2|cm\^3|m\^3|cm|mm|km|m|kg|g|mL|L|㎝|㎠|㎡|°|%|개|명|원|점|도|초|분|시간|배|권|자루|송이|마리|살|쪽|번)$/iu, '')
     .toLowerCase();
 }
 
@@ -102,7 +109,7 @@ function normalizeAnswerForm(raw: string): { form: string; numericValue: string 
   if (/^[a-z가-힣]+[:=]/.test(f) && (f.match(/=/g) || []).length <= 1) {
     f = f.replace(/^[a-z가-힣]+[:=]/, '');
   }
-  f = f.replace(/(?:cm\^2|m\^2|km\^2|mm\^2|cm\^3|m\^3|cm|mm|km|m|kg|g|ml|l|㎝|㎠|㎡|°|%|개|명|원|점|도|초|분|시간)$/iu, '');
+  f = f.replace(/(?:cm\^2|m\^2|km\^2|mm\^2|cm\^3|m\^3|cm|mm|km|m|kg|g|ml|l|㎝|㎠|㎡|°|%|개|명|원|점|도|초|분|시간|배|권|자루|송이|마리|살|쪽|번)$/iu, '');
   if (!f) return { form: '', numericValue: null };
   if (/^-?\d+(?:\.\d+)?$/.test(f)) {
     return { form: f, numericValue: String(Number(f)) };
@@ -222,6 +229,9 @@ export function assertStudentSafeSnapshot(
 
     const targets: Array<{ label: string; text: string }> = [];
     if (snapshot.lookHere?.text) targets.push({ label: '학생 한마디', text: snapshot.lookHere.text });
+    for (const p of snapshot.prereqs || []) {
+      if (p.detail) targets.push({ label: '선수 개념 설명', text: p.detail });
+    }
     for (const q of snapshot.questions || []) {
       if (q.text) targets.push({ label: '학생 질문', text: q.text });
     }
@@ -238,10 +248,18 @@ export function assertStudentSafeSnapshot(
     for (const { form, numericValue } of normalizedAnswers) {
       if (numericValue !== null) {
         if (givenNumbers.has(numericValue)) continue;
-        // Skip trivial 1-digit integers (0, 1, 2) in prose hints/questions to avoid false positives like "1단계", "2번째 줄"
+        // For small integers (-2..2), still catch explicit answer phrasing (`답은 2`, `정답: 1`, `= 2`)
         const isSmallInt = /^-?[0-2]$/.test(numericValue);
+        const explicitSmallRe = isSmallInt
+          ? new RegExp(`(?:정답|답|값|=|은|는)\\s*[:=]?\\s*${numericValue.replace('-', '[-−]')}(?![0-9])`)
+          : null;
         for (const t of targets) {
-          if (isSmallInt && t.label !== '도형 텍스트 설명') continue;
+          if (isSmallInt && t.label !== '도형 텍스트 설명') {
+            if (explicitSmallRe && explicitSmallRe.test(t.text)) {
+              return `${t.label}에 정답 값(${form})이 직접 노출되어 있을 수 있습니다.`;
+            }
+            continue;
+          }
           if (numericValuesIn(t.text).has(numericValue)) {
             return `${t.label}에 정답 값(${form})이 포함되어 있을 수 있습니다.`;
           }

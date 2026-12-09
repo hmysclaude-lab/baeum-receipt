@@ -112,6 +112,16 @@ create table if not exists public.case_photos (
 create index if not exists idx_case_photos_expiry on public.case_photos(purge_attempts asc, expires_at asc) where deleted_at is null;
 create index if not exists idx_case_photos_teacher on public.case_photos(teacher_id, created_at desc);
 
+-- 5b. 계정 삭제(CASCADE) 등으로 case_photos 행이 제거될 때도 Storage 파일을 누락 없이 정리하기 위한 대기열
+create table if not exists public.photo_purge_queue (
+  id uuid primary key default gen_random_uuid(),
+  storage_path text not null unique,
+  purge_attempts integer not null default 0 check (purge_attempts >= 0),
+  created_at timestamptz not null default now()
+);
+
+alter table public.photo_purge_queue enable row level security;
+
 -- 6. 재구성 문항(Atimath 동형/유사/심화 + ati-figure/1 SVG 도형 명세) 보관
 create table if not exists public.reconstructed_items (
   id uuid primary key default gen_random_uuid(),
@@ -228,6 +238,27 @@ drop trigger if exists trg_cases_on_delete on public.cases;
 create trigger trg_cases_on_delete before delete on public.cases
   for each row execute function public.on_case_delete();
 
+-- 계정 삭제(CASCADE) 등으로 미삭제 case_photos 행이 제거될 때 purge 대기열에 경로를 보존
+create or replace function public.on_case_photo_delete()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if old.deleted_at is null and old.storage_path is not null then
+    insert into public.photo_purge_queue (storage_path)
+    values (old.storage_path)
+    on conflict (storage_path) do nothing;
+  end if;
+  return old;
+end;
+$$;
+
+drop trigger if exists trg_case_photos_on_delete on public.case_photos;
+create trigger trg_case_photos_on_delete before delete on public.case_photos
+  for each row execute function public.on_case_photo_delete();
+
 -- ============================================================================
 -- Row Level Security (RLS) — authenticated 전용 + (select auth.uid()) 최적화
 -- ============================================================================
@@ -294,7 +325,8 @@ create policy "receipts_own_delete" on public.receipts
   for delete to authenticated
   using ((select auth.uid()) = teacher_id);
 
-revoke update (share_token, expires_at, serial_no, teacher_id, snapshot) on public.receipts from authenticated;
+revoke update on public.receipts from authenticated;
+grant update (share_enabled) on public.receipts to authenticated;
 
 -- ai_usage_ledger: 교사는 본인 호출 이력만 읽기 가능 (쓰기는 서버 Service Role)
 drop policy if exists "ledger_own_read" on public.ai_usage_ledger;
@@ -358,10 +390,7 @@ begin
       from public.ai_usage_ledger
      where budget_day = d
        and provider_tier = p_tier
-       and (
-         status in ('ok', 'error')
-         or (status = 'reserved' and created_at > now() - interval '5 minutes')
-       )
+       and status in ('ok', 'error', 'reserved')
   ) >= p_tier_limit
   or (
     select count(*)
@@ -369,10 +398,7 @@ begin
      where budget_day = d
        and teacher_id = p_teacher
        and provider_tier in (1, 2)
-       and (
-         status in ('ok', 'error')
-         or (status = 'reserved' and created_at > now() - interval '5 minutes')
-       )
+       and status in ('ok', 'error', 'reserved')
   ) >= p_teacher_limit
   then
     return null;
@@ -416,10 +442,7 @@ as $$
       count(*) filter (where provider_tier = 2)::integer as t2_used
     from public.ai_usage_ledger, d
     where budget_day = d.today
-      and (
-        status in ('ok', 'error')
-        or (status = 'reserved' and created_at > now() - interval '5 minutes')
-      )
+      and status in ('ok', 'error', 'reserved')
   )
   select
     c.t_used as teacher_daily,
@@ -510,7 +533,7 @@ begin
         updated_at = now()
   returning receipt_serial into v_seq;
 
-  return v_prefix || '-' || v_ymd || '-' || lpad(v_seq::text, 3, '0');
+  return v_prefix || '-' || v_ymd || '-' || lpad(v_seq::text, greatest(3, length(v_seq::text)), '0');
 end;
 $$;
 

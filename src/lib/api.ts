@@ -18,6 +18,7 @@ import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
+const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
 const LOCAL_RECEIPTS_KEY = 'baeum_receipt_receipts_v1';
 const LOCAL_SERIAL_KEY = 'baeum_receipt_serial_v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,6 +36,7 @@ export class PersonalKeyRequiredClientError extends Error {
 export function clearLocalStudentCache(): void {
   try {
     localStorage.removeItem(LOCAL_CASES_KEY);
+    localStorage.removeItem(LOCAL_CACHE_OWNER_KEY);
     localStorage.removeItem(LOCAL_RECEIPTS_KEY);
     localStorage.removeItem(LOCAL_SERIAL_KEY);
   } catch {
@@ -388,22 +390,27 @@ export async function callReconstructAi(payload: {
     const uid = sess.session?.user?.id;
     if (uid) {
       const validCaseId = payload.caseId && UUID_RE.test(payload.caseId) ? payload.caseId : null;
-      const { error: recErr } = await sb.from('reconstructed_items').insert(
-        items.map((it) => ({
-          id: it.id,
-          case_id: validCaseId,
-          teacher_id: uid,
-          unit_id: payload.unitId || null,
-          standard_ids: payload.standardIds || [],
-          difficulty: it.difficulty,
-          response_kind: it.responseKind,
-          original_problem: it.originalProblem,
-          item_payload: it,
-          provider_tier: it.providerTier ?? res.meta.tier,
-          model_used: it.modelUsed || res.meta.model,
-        })),
-      );
-      if (recErr) {
+      const rowsToInsert = items.map((it) => ({
+        id: it.id,
+        case_id: validCaseId,
+        teacher_id: uid,
+        unit_id: payload.unitId || null,
+        standard_ids: payload.standardIds || [],
+        difficulty: it.difficulty,
+        response_kind: it.responseKind,
+        original_problem: it.originalProblem,
+        item_payload: it,
+        provider_tier: it.providerTier ?? res.meta.tier,
+        model_used: it.modelUsed || res.meta.model,
+      }));
+      const { error: recErr } = await sb.from('reconstructed_items').insert(rowsToInsert);
+      if (recErr && validCaseId) {
+        // Retry with case_id: null if case row has not synced yet (avoids composite FK failure dropping batch)
+        const { error: retryErr } = await sb
+          .from('reconstructed_items')
+          .insert(rowsToInsert.map((row) => ({ ...row, case_id: null })));
+        if (retryErr) console.error('persist_reconstructed_items_failed', retryErr.message);
+      } else if (recErr) {
         console.error('persist_reconstructed_items_failed', recErr.message);
       }
     }
@@ -426,8 +433,15 @@ export function nextReceiptSerial(prefix: string): string {
   return `${prefix}-${String(d.getFullYear() % 100).padStart(2, '0')}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(cur).padStart(3, '0')}`;
 }
 
-function readLocalCases(): StudentCase[] {
+function readLocalCases(expectedOwnerUid?: string | null): StudentCase[] {
   try {
+    if (expectedOwnerUid) {
+      const owner = localStorage.getItem(LOCAL_CACHE_OWNER_KEY);
+      if (owner && owner !== expectedOwnerUid) {
+        clearLocalStudentCache();
+        return [];
+      }
+    }
     const raw = localStorage.getItem(LOCAL_CASES_KEY);
     return raw ? (JSON.parse(raw) as StudentCase[]) : [];
   } catch {
@@ -435,8 +449,9 @@ function readLocalCases(): StudentCase[] {
   }
 }
 
-function writeLocalCases(list: StudentCase[]): void {
+function writeLocalCases(list: StudentCase[], ownerUid?: string | null): void {
   try {
+    if (ownerUid) localStorage.setItem(LOCAL_CACHE_OWNER_KEY, ownerUid);
     // Cap local cache size on shared classroom devices
     localStorage.setItem(LOCAL_CASES_KEY, JSON.stringify(list.slice(0, 40)));
   } catch {
@@ -445,11 +460,13 @@ function writeLocalCases(list: StudentCase[]): void {
 }
 
 export async function loadCases(): Promise<StudentCase[]> {
-  const local = readLocalCases();
   const sb = getSupabase();
   if (sb) {
     const { data: sess } = await sb.auth.getSession();
     if (sess.session?.user) {
+      const uid = sess.session.user.id;
+      const local = readLocalCases(uid);
+      localStorage.setItem(LOCAL_CACHE_OWNER_KEY, uid);
       const { data: rows, error } = await sb
         .from('cases')
         .select('*, case_followups(*)')
@@ -497,7 +514,7 @@ export async function loadCases(): Promise<StudentCase[]> {
           updatedAt: String(r.updated_at),
         }));
 
-        // Merge local-only or newer unsynced cases rather than discarding them
+        // Merge same-owner local-only or newer unsynced cases rather than discarding them
         const mergedMap = new Map<string, StudentCase>();
         for (const rc of remoteCases) mergedMap.set(rc.id, rc);
         for (const lc of local) {
@@ -512,7 +529,7 @@ export async function loadCases(): Promise<StudentCase[]> {
       }
     }
   }
-  return local;
+  return readLocalCases();
 }
 
 export async function saveCaseRecord(c: StudentCase): Promise<StudentCase> {
@@ -529,69 +546,72 @@ export async function saveCaseRecord(c: StudentCase): Promise<StudentCase> {
     updatedAt: new Date().toISOString(),
   };
 
-  // Sync to Supabase Postgres FIRST so final IDs and followups are consistent before caching locally
-  const sb = getSupabase();
-  if (sb) {
-    const { data: sess } = await sb.auth.getSession();
-    if (sess.session?.user) {
-      const teacherId = sess.session.user.id;
-      const reasons = computeReviewReasons(updated);
-      const hasUnconfirmedSupport = reasons.some((r) => r.code === 'support_unconfirmed');
-      const payload = {
-        id: updated.id,
-        teacher_id: teacherId,
-        title: updated.title,
-        student_label: updated.studentLabel,
-        school_level: updated.schoolLevel,
-        unit_id: updated.unitId,
-        standard_ids: updated.standardIds,
-        type_refs: updated.typeRefs,
-        current_stage: updated.currentStage,
-        evidence_version: updated.evidenceVersion,
-        source_confirmed: updated.sourceConfirmed,
-        has_unconfirmed_support: hasUnconfirmedSupport,
-        stale_stages: updated.staleStages,
-        archived: Boolean(updated.archived),
-        scan_state: updated.scan,
-        express_state: updated.express,
-        feedback_state: updated.feedback,
-        reflect_state: updated.reflect,
-      };
-      const { data, error } = await sb.from('cases').upsert(payload).select('id').single();
-      if (error) {
-        console.error('save_case_remote_failed', error.message);
-        throw new Error(`사례 DB 저장 실패: ${error.message}`);
-      }
-      if (data?.id) updated.id = data.id;
+  let ownerUid: string | null = null;
+  try {
+    // Sync to Supabase Postgres FIRST so final IDs and followups are consistent before caching locally
+    const sb = getSupabase();
+    if (sb) {
+      const { data: sess } = await sb.auth.getSession();
+      if (sess.session?.user) {
+        ownerUid = sess.session.user.id;
+        const reasons = computeReviewReasons(updated);
+        const hasUnconfirmedSupport = reasons.some((r) => r.code === 'support_unconfirmed');
+        const payload = {
+          id: updated.id,
+          teacher_id: ownerUid,
+          title: updated.title,
+          student_label: updated.studentLabel,
+          school_level: updated.schoolLevel,
+          unit_id: updated.unitId,
+          standard_ids: updated.standardIds,
+          type_refs: updated.typeRefs,
+          current_stage: updated.currentStage,
+          evidence_version: updated.evidenceVersion,
+          source_confirmed: updated.sourceConfirmed,
+          has_unconfirmed_support: hasUnconfirmedSupport,
+          stale_stages: updated.staleStages,
+          archived: Boolean(updated.archived),
+          scan_state: updated.scan,
+          express_state: updated.express,
+          feedback_state: updated.feedback,
+          reflect_state: updated.reflect,
+        };
+        const { data, error } = await sb.from('cases').upsert(payload).select('id').single();
+        if (error) {
+          console.error('save_case_remote_failed', error.message);
+          throw new Error(`사례 DB 저장 실패: ${error.message}`);
+        }
+        if (data?.id) updated.id = data.id;
 
-      if (updated.followups.length > 0) {
-        const { error: fErr } = await sb.from('case_followups').upsert(
-          updated.followups.map((f) => ({
-            id: f.id,
-            case_id: updated.id,
-            teacher_id: teacherId,
-            checkpoint: f.checkpoint,
-            due_at: f.dueAt,
-            completed_at: f.completedAt,
-            prompt_text: f.promptText,
-            student_response: f.studentResponse,
-            support_level: f.supportLevel,
-            observation_status: f.observationStatus,
-            teacher_note: f.teacherNote,
-          })),
-        );
-        if (fErr) {
-          console.error('save_followups_remote_failed', fErr.message);
-          throw new Error(`재확인 기록 DB 저장 실패: ${fErr.message}`);
+        if (updated.followups.length > 0) {
+          const { error: fErr } = await sb.from('case_followups').upsert(
+            updated.followups.map((f) => ({
+              id: f.id,
+              case_id: updated.id,
+              teacher_id: ownerUid,
+              checkpoint: f.checkpoint,
+              due_at: f.dueAt,
+              completed_at: f.completedAt,
+              prompt_text: f.promptText,
+              student_response: f.studentResponse,
+              support_level: f.supportLevel,
+              observation_status: f.observationStatus,
+              teacher_note: f.teacherNote,
+            })),
+          );
+          if (fErr) {
+            console.error('save_followups_remote_failed', fErr.message);
+            throw new Error(`재확인 기록 DB 저장 실패: ${fErr.message}`);
+          }
         }
       }
     }
+  } finally {
+    // Always preserve teacher edits locally even if remote sync fails transiently (R5)
+    const existing = readLocalCases(ownerUid).filter((x) => x.id !== c.id && x.id !== updated.id);
+    existing.unshift(updated);
+    writeLocalCases(existing, ownerUid);
   }
-
-  // Write local cache AFTER final UUID reconciliation (replacing old non-UUID id if any)
-  const existing = readLocalCases().filter((x) => x.id !== c.id && x.id !== updated.id);
-  existing.unshift(updated);
-  writeLocalCases(existing);
   return updated;
 }
 

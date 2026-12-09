@@ -301,6 +301,50 @@ export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: numb
     if (rows.length < batchLimit || batchSucceeded === 0) break;
   }
 
+  // Drain orphan paths queued by account/case cascade deletions (`photo_purge_queue`)
+  try {
+    const qRes = await sbAdminFetch(
+      env,
+      '/rest/v1/photo_purge_queue?order=purge_attempts.asc,created_at.asc&limit=100&select=id,storage_path,purge_attempts',
+    );
+    if (qRes.ok) {
+      const qRows = (await qRes.json().catch(() => [])) as Array<{
+        id: string;
+        storage_path: string;
+        purge_attempts?: number;
+      }>;
+      for (const row of qRows) {
+        const validatedPath = safeStoragePath(row.storage_path);
+        if (!validatedPath) {
+          console.error('cron_queue_invalid_path', row.id);
+          await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+            method: 'DELETE',
+            headers: { Prefer: 'return=minimal' },
+          }).catch(() => {});
+          continue;
+        }
+        const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
+          method: 'DELETE',
+        });
+        if (del.ok || del.status === 404) {
+          const rmRes = await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+            method: 'DELETE',
+            headers: { Prefer: 'return=minimal' },
+          });
+          if (rmRes.ok) purged += 1;
+        } else {
+          await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
+          }).catch(() => {});
+        }
+      }
+    }
+  } catch (err) {
+    console.error('cron_purge_queue_failed', err);
+  }
+
   let receiptsDeleted = 0;
   try {
     const rRes = await sbAdminFetch(env, '/rest/v1/rpc/purge_expired_receipts', {

@@ -38,7 +38,15 @@ export default {
         }
 
         if (pathname === '/api/csp-report' && request.method === 'POST') {
-          const text = (await request.text().catch(() => '')).slice(0, 8_192);
+          const cl = Number(request.headers.get('content-length') || '0');
+          if (cl > 8_192) {
+            return new Response(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
+          }
+          const rawText = await request.text().catch(() => '');
+          if (rawText.length > 8_192) {
+            return new Response(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
+          }
+          const text = rawText;
           try {
             const parsed = JSON.parse(text) as { 'csp-report'?: Record<string, unknown> };
             const rep = parsed?.['csp-report'] || {};
