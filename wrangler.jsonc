@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "baeum-receipt",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-10-13",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": ["/api/*", "/r/*", "/"]
+  },
+  "triggers": {
+    "crons": ["0 19 * * *"]
+  },
+  "vars": {
+    "APP_ENV": "production",
+    "ANTHROPIC_DEFAULT_MODEL": "claude-sonnet-4-6",
+    "VERTEX_LOCATION": "global",
+    "VERTEX_PRIMARY_MODEL": "gemini-4-neon",
+    "VERTEX_THINKING_LEVEL": "XHIGH",
+    "VERTEX_FALLBACK_MODEL": "gemini-4-hydrogen",
+    "OPERATOR_DAILY_CLAUDE_LIMIT": "200",
+    "OPERATOR_DAILY_VERTEX_LIMIT": "400",
+    "TEACHER_DAILY_FREE_LIMIT": "40",
+    "DEFAULT_PHOTO_RETENTION_DAYS": "14"
+  }
+}

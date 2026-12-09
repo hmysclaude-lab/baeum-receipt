@@ -1,0 +1,353 @@
+import { useEffect, useRef, useState } from 'react';
+import html2canvas from 'html2canvas';
+import QRCode from 'qrcode';
+import { Copy, Download, ExternalLink, Printer, QrCode, Share2 } from 'lucide-react';
+import type { ReceiptSnapshot, StoredReceipt } from '../types/domain.ts';
+import { issueShareableReceipt } from '../lib/api.ts';
+import { MathText } from './MathText.tsx';
+import { FigureView } from '../lib/figure/FigureView.tsx';
+
+export function ReceiptPaperContent({
+  snapshot,
+  qrDataUrl,
+  shareUrl,
+  interactiveChecks,
+  onToggleCheck,
+}: {
+  snapshot: ReceiptSnapshot;
+  qrDataUrl?: string | null;
+  shareUrl?: string | null;
+  interactiveChecks?: Record<string, boolean>;
+  onToggleCheck?: (id: string) => void;
+}) {
+  return (
+    <div className="receipt-paper">
+      <div className="receipt-top">
+        <div className="receipt-kicker">배움잇다 × H-STEPS · AI로 잇는 수학회복</div>
+        <div className="receipt-title">{snapshot.title}</div>
+        <span className="receipt-badge" style={{ background: snapshot.badgeColor }}>
+          {snapshot.badgeText}
+        </span>
+      </div>
+
+      <hr className="receipt-hr" />
+      <div className="receipt-row"><span>No.</span><span>{snapshot.serialNo}</span></div>
+      <div className="receipt-row"><span>일시</span><span>{snapshot.issuedAt}</span></div>
+      <div className="receipt-row"><span>학생</span><span>{snapshot.studentLabel || '__________'}</span></div>
+      <div className="receipt-row"><span>단원</span><span>{snapshot.unitLabel || '-'}</span></div>
+
+      {snapshot.problemText && (
+        <>
+          <div className="receipt-sec">핵심 문제</div>
+          <div className="receipt-problem"><MathText text={snapshot.problemText} /></div>
+        </>
+      )}
+
+      {snapshot.prereqs && snapshot.prereqs.length > 0 && (
+        <>
+          <hr className="receipt-hr" />
+          <div className="receipt-sec">전에 배운 내용, 떠올려 볼까요?</div>
+          {snapshot.prereqs.map((p, i) => (
+            <div key={i} className="receipt-prereq">
+              <span className="receipt-prereq-grade">{p.grade}</span>
+              <div>
+                <strong>{p.concept}</strong>
+                {p.detail && <div style={{ fontSize: 12, color: '#5d6775' }}><MathText text={p.detail} /></div>}
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {snapshot.resultBadge && (
+        <>
+          <hr className="receipt-hr" />
+          <div className="receipt-sec">풀이 확인</div>
+          <div className="receipt-row">
+            <span>결과</span>
+            <span style={{ color: snapshot.resultBadge.color, fontWeight: 900 }}>{snapshot.resultBadge.label}</span>
+          </div>
+          {snapshot.lookHere && (
+            <div
+              className="receipt-look"
+              style={{ borderLeftColor: snapshot.lookHere.color, background: snapshot.lookHere.bg }}
+            >
+              <div style={{ fontSize: 11.5, fontWeight: 800, color: snapshot.lookHere.color, marginBottom: 2 }}>
+                {snapshot.lookHere.heading}
+              </div>
+              <div style={{ fontWeight: 700 }}><MathText text={snapshot.lookHere.text} /></div>
+            </div>
+          )}
+          {snapshot.reviewUnitLabel && (
+            <div className="receipt-row"><span>다시 볼 단원</span><span>{snapshot.reviewUnitLabel}</span></div>
+          )}
+        </>
+      )}
+
+      {snapshot.questions && snapshot.questions.length > 0 && (
+        <>
+          <hr className="receipt-hr" />
+          <div className="receipt-sec">차례대로 질문에 답해 볼까요?</div>
+          {snapshot.questions.map((q, idx) => {
+            const checked = Boolean(interactiveChecks?.[q.id]);
+            return (
+              <div key={q.id} className="receipt-q">
+                {onToggleCheck ? (
+                  <button
+                    type="button"
+                    className={`student-check-btn ${checked ? 'checked' : ''}`}
+                    onClick={() => onToggleCheck(q.id)}
+                    aria-label={`질문 ${idx + 1} 완료 체크`}
+                  >
+                    {checked ? '✓' : ''}
+                  </button>
+                ) : (
+                  <span className="receipt-q-no">Q{idx + 1}</span>
+                )}
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 650, fontSize: 14, textDecoration: checked ? 'line-through' : 'none', opacity: checked ? 0.65 : 1 }}>
+                    {!onToggleCheck && '☐ '}<MathText text={q.text} />
+                  </div>
+                  {q.sub && <div style={{ fontSize: 11.5, color: '#6b7684', marginTop: 2 }}>{q.sub}</div>}
+                  {!onToggleCheck && <div className="receipt-q-line" />}
+                </div>
+              </div>
+            );
+          })}
+        </>
+      )}
+
+      {snapshot.strategies && snapshot.strategies.length > 0 && (
+        <>
+          <hr className="receipt-hr" />
+          <div className="receipt-sec">이렇게 해결해 봐요</div>
+          {snapshot.strategies.map((st, idx) => (
+            <div key={idx} className="receipt-strat">
+              <div style={{ fontWeight: 800, color: '#ad4c12' }}>{idx + 1}. {st.name}</div>
+              <div style={{ marginTop: 2 }}><MathText text={st.how} /></div>
+            </div>
+          ))}
+        </>
+      )}
+
+      {snapshot.reconstructedItem && (
+        <>
+          <hr className="receipt-hr" />
+          <div className="receipt-sec">
+            {snapshot.reconstructedItem.difficultyLabel} · 혼자 끝까지 풀어 볼까요?
+          </div>
+          {snapshot.reconstructedItem.originalProblem && (
+            <div style={{ fontSize: 12, color: '#6b7684', marginBottom: 6 }}>
+              처음 문제: <MathText text={snapshot.reconstructedItem.originalProblem} />
+            </div>
+          )}
+          <div className="receipt-problem" style={{ fontWeight: 700, fontSize: 15 }}>
+            <MathText text={snapshot.reconstructedItem.prompt} />
+          </div>
+          {snapshot.reconstructedItem.figure && (
+            <FigureView
+              figure={snapshot.reconstructedItem.figure}
+              fallbackUrl=""
+              caption={snapshot.reconstructedItem.figure.caption || ''}
+            />
+          )}
+          {!snapshot.reconstructedItem.figure && snapshot.reconstructedItem.figureText && (
+            <pre style={{ fontSize: 12.5, background: '#f8fafc', padding: 10, borderRadius: 8 }}>
+              {snapshot.reconstructedItem.figureText}
+            </pre>
+          )}
+          {snapshot.reconstructedItem.choices && snapshot.reconstructedItem.choices.length > 0 && (
+            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13.5 }}>
+              {snapshot.reconstructedItem.choices.map((ch) => (
+                <div key={ch.id}>({ch.id}) <MathText text={ch.text} /></div>
+              ))}
+            </div>
+          )}
+          {snapshot.reconstructedItem.hint && (
+            <div style={{ marginTop: 8, fontSize: 12.5, color: '#466899', background: '#f1f6fe', padding: '7px 10px', borderRadius: 8 }}>
+              💡 실마리: <MathText text={snapshot.reconstructedItem.hint} />
+            </div>
+          )}
+          <div className="receipt-work-box" />
+          <div className="receipt-row"><span>답</span><span>______________</span></div>
+        </>
+      )}
+
+      {snapshot.teacherMessage && (
+        <div className="receipt-msg">💬 {snapshot.teacherMessage}</div>
+      )}
+
+      <hr className="receipt-hr solid" />
+      <div className="receipt-tot">
+        <span>TOTAL</span>
+        <span>{snapshot.totalLabel} {snapshot.totalCount}개</span>
+      </div>
+
+      {qrDataUrl && (
+        <div className="receipt-qr-row">
+          <img src={qrDataUrl} alt="학생 태블릿 열람용 QR 코드" />
+          <div style={{ fontSize: 11.5, color: '#4e5968', lineHeight: 1.5 }}>
+            <strong style={{ display: 'block', color: '#191f28', marginBottom: 2 }}>
+              태블릿·스마트폰으로 바로 열기
+            </strong>
+            QR을 스캔하면 학생 화면에서 수식·도형을 보며 자가 체크할 수 있어요.
+            {shareUrl && (
+              <div style={{ fontSize: 10, color: '#7a8593', wordBreak: 'break-all', marginTop: 2 }}>
+                {shareUrl}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="receipt-foot">
+        모르는 건 다시 물어봐도 괜찮아요 ↻<br />
+        AI가 돕고 선생님이 함께해요
+      </div>
+    </div>
+  );
+}
+
+export function ReceiptModal({
+  snapshot,
+  caseId,
+  onClose,
+  onToast,
+}: {
+  snapshot: ReceiptSnapshot | null;
+  caseId: string | null;
+  onClose: () => void;
+  onToast: (msg: string) => void;
+}) {
+  const printRef = useRef<HTMLDivElement | null>(null);
+  const [stored, setStored] = useState<StoredReceipt | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [sharingBusy, setSharingBusy] = useState(false);
+
+  useEffect(() => {
+    setStored(null);
+    setQrDataUrl(null);
+  }, [snapshot]);
+
+  if (!snapshot) return null;
+
+  const generateQrLink = async () => {
+    setSharingBusy(true);
+    try {
+      const created = await issueShareableReceipt({ caseId, snapshot });
+      const dataUrl = await QRCode.toDataURL(created.shareUrl, { width: 160, margin: 1 });
+      setStored(created);
+      setQrDataUrl(dataUrl);
+      onToast('학생용 읽기전용 링크와 QR 코드를 발급했어요.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'QR 링크 발급에 실패했습니다.');
+    } finally {
+      setSharingBusy(false);
+    }
+  };
+
+  const captureBlob = async (): Promise<Blob> => {
+    if (!printRef.current) throw new Error('영수증 영역을 찾을 수 없어요.');
+    const canvas = await html2canvas(printRef.current, {
+      scale: 2,
+      backgroundColor: '#ffffff',
+      useCORS: true,
+    });
+    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+    if (!blob) throw new Error('이미지 생성에 실패했어요.');
+    return blob;
+  };
+
+  const savePng = async () => {
+    try {
+      const blob = await captureBlob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `배움잇다_질문영수증_${snapshot.serialNo}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      onToast('영수증을 PNG 이미지로 저장했어요.');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '이미지 저장 실패');
+    }
+  };
+
+  const webShare = async () => {
+    try {
+      const blob = await captureBlob();
+      const file = new File([blob], `질문영수증_${snapshot.serialNo}.png`, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: '배움잇다 질문 영수증' });
+      } else if (stored) {
+        await navigator.clipboard.writeText(stored.shareUrl);
+        onToast('공유 링크를 클립보드에 복사했어요.');
+      } else {
+        onToast('이 브라우저에서는 파일 공유를 지원하지 않아요. PNG 저장이나 QR 링크를 사용해 주세요.');
+      }
+    } catch (err) {
+      if ((err as Error)?.name !== 'AbortError') onToast('공유에 실패했어요.');
+    }
+  };
+
+  return (
+    <div className="modal-bg" onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal-box" style={{ width: 'min(560px, 100%)' }}>
+        <div className="modal-head">
+          <div>
+            <h3>학생용 질문 영수증</h3>
+            <span className="hint">교사용 정답과 내부 관찰 메모는 자동으로 제외됩니다.</span>
+          </div>
+          <button type="button" className="ghost sm" onClick={onClose}>닫기</button>
+        </div>
+
+        <div className="modal-body" style={{ background: '#f2f4f8' }}>
+          <div ref={printRef} style={{ padding: 6 }}>
+            <ReceiptPaperContent
+              snapshot={snapshot}
+              qrDataUrl={qrDataUrl}
+              shareUrl={stored?.shareUrl}
+            />
+          </div>
+        </div>
+
+        <div className="modal-foot" style={{ justifyContent: 'space-between' }}>
+          <div className="row" style={{ gap: 6 }}>
+            {!stored ? (
+              <button type="button" className="primary sm" onClick={generateQrLink} disabled={sharingBusy}>
+                <QrCode size={15} /> {sharingBusy ? 'QR 생성 중…' : 'QR · 학생 링크 발급'}
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="sm primary"
+                  onClick={() => {
+                    navigator.clipboard.writeText(stored.shareUrl);
+                    onToast('학생용 링크를 복사했어요.');
+                  }}
+                >
+                  <Copy size={14} /> 링크 복사
+                </button>
+                <a
+                  href={stored.shareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 13, fontWeight: 700, padding: '6px 10px', color: 'var(--accent)', textDecoration: 'none' }}
+                >
+                  <ExternalLink size={14} /> 학생 화면 미리보기
+                </a>
+              </>
+            )}
+          </div>
+          <div className="row" style={{ gap: 6 }}>
+            <button type="button" className="sm" onClick={savePng}><Download size={14} /> PNG 저장</button>
+            <button type="button" className="sm" onClick={webShare}><Share2 size={14} /> 공유</button>
+            <button type="button" className="sm" onClick={() => window.print()}><Printer size={14} /> 인쇄</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

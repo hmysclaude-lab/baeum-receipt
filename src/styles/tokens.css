@@ -1,0 +1,230 @@
+/* 배움잇다 (Math Learning Bridge) 공식 디자인 토큰 + H-STEPS 의미 색상 */
+:root {
+  color-scheme: light;
+  --paper: #f5f6f8;
+  --surface: #ffffff;
+  --ink: #191f28;
+  --text: #333d4b;
+  --muted: #5d6775;
+  --faint: #7a8593;
+  --line: #e5e8ed;
+  --hairline: #edf0f3;
+  --accent: #2674e0;
+  --accent-strong: #1b64c8;
+  --workspace-blue: #3182f6;
+  --workspace-blue-hover: #1b6ee7;
+  --soft: #edf4ff;
+  --journey-bg: #ebf2fc;
+
+  /* H-STEPS 4단계 절제된 시맨틱 팔레트 */
+  --scan: #2674e0;
+  --scan-soft: #edf4ff;
+  --express: #0f8a5f;
+  --express-soft: #e6f6ef;
+  --feedback: #c85a17;
+  --feedback-soft: #fef1e8;
+  --reflect: #9f2c6c;
+  --reflect-soft: #fbeaf3;
+
+  --warn: #b45309;
+  --warn-bg: #fef7e6;
+  --danger: #c63830;
+  --danger-bg: #fff2f0;
+  --ok: #15803d;
+  --ok-bg: #e7f8ee;
+
+  --radius-xl: 28px;
+  --radius-lg: 24px;
+  --radius-md: 18px;
+  --radius-sm: 12px;
+
+  --shadow-card: 0 2px 12px rgba(25, 31, 40, 0.035);
+  --shadow-raised: 0 10px 30px rgba(25, 31, 40, 0.08);
+  --shadow-glass: 0 5px 18px rgba(28, 54, 87, 0.07), inset 0 1px 0 #ffffff;
+
+  --font-sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+}
+
+p, h1, h2, h3, h4, small, label, li, button {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: #ffffff;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 14px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:hover:not(:disabled) {
+  background: var(--soft);
+  border-color: #c2d8f8;
+}
+
+button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+button.primary {
+  background: var(--workspace-blue);
+  border-color: var(--workspace-blue);
+  color: #ffffff;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--workspace-blue-hover);
+  border-color: var(--workspace-blue-hover);
+}
+
+button.btn-express {
+  background: var(--express);
+  border-color: var(--express);
+  color: #ffffff;
+}
+button.btn-express:hover:not(:disabled) {
+  background: #0c744f;
+  border-color: #0c744f;
+}
+
+button.btn-feedback {
+  background: var(--feedback);
+  border-color: var(--feedback);
+  color: #ffffff;
+}
+button.btn-feedback:hover:not(:disabled) {
+  background: #ad4c12;
+  border-color: #ad4c12;
+}
+
+button.btn-reflect {
+  background: var(--reflect);
+  border-color: var(--reflect);
+  color: #ffffff;
+}
+button.btn-reflect:hover:not(:disabled) {
+  background: #87235b;
+  border-color: #87235b;
+}
+
+button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+
+button.ghost:hover:not(:disabled) {
+  background: #eaedf2;
+  color: var(--ink);
+}
+
+button.text-button {
+  border: 0;
+  background: transparent;
+  padding: 8px 6px;
+  color: var(--accent);
+  min-height: 38px;
+}
+
+button.text-button:hover:not(:disabled) {
+  background: var(--soft);
+}
+
+button.danger-btn {
+  border-color: #f3c4c0;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
+button.sm {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+  border-radius: 10px;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 11px 14px;
+  border: 1px solid #d9dfe7;
+  border-radius: 12px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 14.5px;
+  line-height: 1.6;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus,
+textarea:focus {
+  border-color: var(--workspace-blue);
+  box-shadow: 0 0 0 3px rgba(49, 130, 246, 0.14);
+  outline: none;
+}
+
+textarea {
+  resize: vertical;
+  min-height: 82px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation: none !important;
+    transition: none !important;
+  }
+}

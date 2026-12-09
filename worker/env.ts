@@ -1,0 +1,31 @@
+export interface WorkerEnv {
+  ASSETS: Fetcher;
+  APP_ENV?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_ANON_KEY?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  // Tier 1: Operator Anthropic Console (free / promotional credits)
+  ANTHROPIC_API_KEY?: string;
+  ANTHROPIC_DEFAULT_MODEL?: string;
+  // Tier 2: Operator hmysclaude Vertex AI SA (Gemini Neon XHigh)
+  GOOGLE_VERTEX_SA_KEY?: string;
+  GOOGLE_VERTEX_PROJECT?: string;
+  VERTEX_LOCATION?: string;
+  VERTEX_PRIMARY_MODEL?: string;
+  VERTEX_THINKING_LEVEL?: string;
+  VERTEX_FALLBACK_MODEL?: string;
+  VERTEX_CREDITS_VALID_UNTIL?: string;
+  // Tier 3: Personal API key AES-GCM encryption master secret
+  KEY_ENCRYPTION_SECRET?: string;
+  // Quotas & photo retention
+  OPERATOR_DAILY_CLAUDE_LIMIT?: string;
+  OPERATOR_DAILY_VERTEX_LIMIT?: string;
+  TEACHER_DAILY_FREE_LIMIT?: string;
+  DEFAULT_PHOTO_RETENTION_DAYS?: string;
+}
+
+export function intEnv(val: string | undefined, fallback: number, min = 0, max = 100000): number {
+  const n = Number.parseInt(String(val ?? ''), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}

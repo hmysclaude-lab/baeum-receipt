@@ -1,0 +1,38 @@
+{
+  "name": "baeum-receipt",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "배움잇다 · H-STEPS 질문 영수증 — 초·중·고 수학 학습 진단·질문 코치·동형문항 재구성 교사 워크스페이스",
+  "scripts": {
+    "build:data": "node scripts/build-curriculum-data.mjs",
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "dev:worker": "wrangler dev --local --port 8787",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "vitest run",
+    "deploy:cf": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4",
+    "cropperjs": "^1.6.2",
+    "html2canvas": "^1.4.1",
+    "katex": "^0.16.21",
+    "lucide-react": "^0.475.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250408.0",
+    "@types/katex": "^0.16.7",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.5",
+    "vitest": "^3.1.1"
+  }
+}

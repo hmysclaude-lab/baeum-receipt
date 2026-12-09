@@ -1,0 +1,250 @@
+/* 학생용 질문 영수증 (열전사지 아이덴티티 + KaTeX + SVG 도형 + QR 코드 + 인쇄 최적화) */
+.receipt-paper {
+  width: 100%;
+  max-width: 410px;
+  margin: 0 auto;
+  background: #ffffff;
+  color: #191f28;
+  border-radius: 16px;
+  padding: 24px 22px 22px;
+  box-shadow: 0 12px 36px rgba(15, 23, 42, 0.14);
+  border: 1px solid #e5e8ed;
+  position: relative;
+}
+
+.receipt-top {
+  text-align: center;
+  margin-bottom: 12px;
+}
+
+.receipt-kicker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #6b7684;
+}
+
+.receipt-title {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: -0.6px;
+  margin: 2px 0 8px;
+}
+
+.receipt-badge {
+  display: inline-block;
+  padding: 4px 12px;
+  border-radius: 999px;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.receipt-hr {
+  border: 0;
+  border-top: 1.5px dashed #cbd4e1;
+  margin: 12px 0;
+}
+
+.receipt-hr.solid {
+  border-top: 2px solid #191f28;
+}
+
+.receipt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  margin: 4px 0;
+}
+
+.receipt-row span:first-child {
+  color: #6b7684;
+}
+
+.receipt-row span:last-child {
+  font-weight: 700;
+  text-align: right;
+}
+
+.receipt-sec {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #2674e0;
+  margin: 10px 0 6px;
+}
+
+.receipt-problem {
+  background: #f6f8fc;
+  border: 1px solid #e2e8f2;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.receipt-prereq {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 6px 0;
+  font-size: 13px;
+}
+
+.receipt-prereq-grade {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #edf4ff;
+  color: #2674e0;
+  flex: none;
+}
+
+.receipt-look {
+  border-left: 3.5px solid #2674e0;
+  border-radius: 0 10px 10px 0;
+  padding: 10px 12px;
+  margin: 8px 0;
+  font-size: 13.5px;
+}
+
+.receipt-q {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 0;
+  border-bottom: 1px dotted #e2e8f0;
+}
+
+.receipt-q:last-child {
+  border-bottom: 0;
+}
+
+.receipt-q-no {
+  font-size: 11.5px;
+  font-weight: 850;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: #191f28;
+  color: #ffffff;
+  flex: none;
+  margin-top: 2px;
+}
+
+.receipt-q-line {
+  height: 22px;
+  border-bottom: 1px dashed #cbd5e1;
+  margin-top: 4px;
+}
+
+.receipt-work-box {
+  height: 120px;
+  border: 1.5px dashed #cbd5e1;
+  border-radius: 10px;
+  margin: 10px 0;
+  background: repeating-linear-gradient(
+    transparent,
+    transparent 23px,
+    #f1f5f9 23px,
+    #f1f5f9 24px
+  );
+}
+
+.receipt-strat {
+  background: #fff7f0;
+  border: 1px solid #f7d8bf;
+  border-radius: 10px;
+  padding: 9px 12px;
+  margin: 6px 0;
+  font-size: 13.5px;
+}
+
+.receipt-msg {
+  background: #f4f7fc;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.receipt-tot {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 900;
+  font-size: 14px;
+  letter-spacing: 0.4px;
+}
+
+.receipt-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 10px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e5e8ed;
+}
+
+.receipt-qr-row img {
+  width: 72px;
+  height: 72px;
+  border-radius: 8px;
+  flex: none;
+}
+
+.receipt-foot {
+  text-align: center;
+  font-size: 11.5px;
+  color: #6b7684;
+  margin-top: 12px;
+  line-height: 1.6;
+}
+
+/* 공개 학생용 `/r/:token` 페이지 */
+.public-receipt-page {
+  min-height: 100dvh;
+  background: var(--paper);
+  padding: 24px 16px 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.student-check-btn {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  flex: none;
+  margin-top: 1px;
+}
+
+.student-check-btn.checked {
+  background: var(--workspace-blue);
+  border-color: var(--workspace-blue);
+  color: #ffffff;
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .receipt-paper,
+  .receipt-paper * {
+    visibility: visible;
+  }
+  .receipt-paper {
+    position: fixed;
+    left: 0;
+    top: 0;
+    box-shadow: none;
+    border: 0;
+    max-width: 100%;
+  }
+}
