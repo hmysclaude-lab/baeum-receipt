@@ -1,9 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import html2canvas from 'html2canvas';
 import QRCode from 'qrcode';
-import { Check, Copy, Download, ExternalLink, Lock, Printer, QrCode, Share2 } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Eye, Lock, Printer, QrCode, Share2 } from 'lucide-react';
+import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
+import { Switch } from '@astryxdesign/core/Switch';
 import type { ReceiptSnapshot, StoredReceipt } from '../types/domain.ts';
+import type { LiveItemKey, ReceiptAnswerKey } from '../lib/live/protocol.ts';
+import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
 import { issueShareableReceipt, revokeShareableReceipt } from '../lib/api.ts';
 import { MathText } from './MathText.tsx';
 import { FigureView } from '../lib/figure/FigureView.tsx';
@@ -15,6 +19,8 @@ export function ReceiptPaperContent({
   shareToken,
   interactiveChecks,
   onToggleCheck,
+  hasLivePad = false,
+  renderItemPad,
 }: {
   snapshot: ReceiptSnapshot;
   qrDataUrl?: string | null;
@@ -22,11 +28,15 @@ export function ReceiptPaperContent({
   shareToken?: string | null;
   interactiveChecks?: Record<string, boolean>;
   onToggleCheck?: (id: string) => void;
+  hasLivePad?: boolean;
+  renderItemPad?: (item: LiveItemKey) => ReactNode;
 }) {
   const shortCode = shareToken && /^[23456789A-HJ-NP-Z]{6}$/i.test(shareToken) ? shareToken.toUpperCase() : null;
   const displayShareUrl = shareUrl ? shareUrl.replace(/^https?:\/\//i, '') : null;
+  const problemPad = renderItemPad ? renderItemPad('problem') : null;
+  const reconstructedPad = renderItemPad ? renderItemPad('reconstructed') : null;
   return (
-    <div className="receipt-paper">
+    <div className={`receipt-paper${hasLivePad ? ' has-live-pad' : ''}`}>
       <div className="receipt-top">
         <div className="receipt-kicker">배움잇다 · H-STEPS 학습 진단</div>
         <div className="receipt-title">{snapshot.title}</div>
@@ -45,6 +55,7 @@ export function ReceiptPaperContent({
         <>
           <div className="receipt-sec">핵심 문제</div>
           <div className="receipt-problem"><MathText text={snapshot.problemText} /></div>
+          {problemPad}
         </>
       )}
 
@@ -171,7 +182,7 @@ export function ReceiptPaperContent({
               {snapshot.reconstructedItem.figureText}
             </pre>
           )}
-          {snapshot.reconstructedItem.choices && snapshot.reconstructedItem.choices.length > 0 && (
+          {!reconstructedPad && snapshot.reconstructedItem.choices && snapshot.reconstructedItem.choices.length > 0 && (
             <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13.5 }}>
               {snapshot.reconstructedItem.choices.map((ch) => (
                 <div key={ch.id}>({ch.id}) <MathText text={ch.text} /></div>
@@ -183,8 +194,12 @@ export function ReceiptPaperContent({
               <strong>실마리:</strong> <MathText text={snapshot.reconstructedItem.hint} />
             </div>
           )}
-          <div className="receipt-work-box" />
-          <div className="receipt-row"><span>답</span><span>______________</span></div>
+          {reconstructedPad ?? (
+            <>
+              <div className="receipt-work-box" />
+              <div className="receipt-row"><span>답</span><span>______________</span></div>
+            </>
+          )}
         </>
       )}
 
@@ -234,11 +249,21 @@ export function ReceiptPaperContent({
 export function ReceiptModal({
   snapshot,
   caseId,
+  answerKey = null,
+  revealAnswersDefault = false,
+  onOpenLiveSolution,
+  onReceiptIssued,
+  onReceiptRevoked,
   onClose,
   onToast,
 }: {
   snapshot: ReceiptSnapshot | null;
   caseId: string | null;
+  answerKey?: ReceiptAnswerKey | null;
+  revealAnswersDefault?: boolean;
+  onOpenLiveSolution?: (receiptId: string) => void;
+  onReceiptIssued?: () => void;
+  onReceiptRevoked?: (receiptId: string) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }) {
@@ -246,11 +271,15 @@ export function ReceiptModal({
   const [stored, setStored] = useState<StoredReceipt | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [sharingBusy, setSharingBusy] = useState(false);
+  const [memoEnabled, setMemoEnabled] = useState(true);
+  const [revealAnswers, setRevealAnswers] = useState(Boolean(revealAnswersDefault));
 
   useEffect(() => {
     setStored(null);
     setQrDataUrl(null);
-  }, [snapshot]);
+    setMemoEnabled(true);
+    setRevealAnswers(Boolean(revealAnswersDefault));
+  }, [snapshot, revealAnswersDefault]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -263,15 +292,30 @@ export function ReceiptModal({
 
   if (!snapshot) return null;
 
+  const liveItems = liveItemsForSnapshot(snapshot);
+
   const generateQrLink = async () => {
     if (stored || sharingBusy) return;
     setSharingBusy(true);
     try {
-      const created = await issueShareableReceipt({ caseId, snapshot });
+      const created = await issueShareableReceipt({
+        caseId,
+        snapshot,
+        live: {
+          memoEnabled,
+          revealAnswers: memoEnabled ? revealAnswers : false,
+          answerKey: memoEnabled ? answerKey : null,
+        },
+      });
       const dataUrl = await QRCode.toDataURL(created.shareUrl, { width: 160, margin: 1 });
       setStored(created);
       setQrDataUrl(dataUrl);
-      onToast('학생용 읽기전용 링크와 QR 코드를 발급했습니다.');
+      onReceiptIssued?.();
+      onToast(
+        memoEnabled
+          ? '학생 풀이 메모장이 연결된 링크와 QR 코드를 발급했습니다.'
+          : '학생용 읽기전용 링크와 QR 코드를 발급했습니다.',
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'QR 링크 발급에 실패했습니다.');
     } finally {
@@ -281,13 +325,21 @@ export function ReceiptModal({
 
   const handleRevokeShare = async () => {
     if (!stored || sharingBusy) return;
-    if (!window.confirm('이 학생용 QR 링크를 즉시 비공개로 전환할까요? 학생 기기에서 더 이상 열 수 없습니다.')) return;
+    if (
+      !window.confirm(
+        '이 학생용 QR 링크를 즉시 비공개로 전환할까요? 학생 기기에서 더 이상 열 수 없으며, 학생 풀이 기록도 함께 삭제됩니다.',
+      )
+    ) {
+      return;
+    }
     setSharingBusy(true);
     try {
-      await revokeShareableReceipt(stored.id);
+      const revokedId = stored.id;
+      await revokeShareableReceipt(revokedId);
       setStored(null);
       setQrDataUrl(null);
-      onToast('영수증 공유 링크를 비공개로 전환했습니다.');
+      onReceiptRevoked?.(revokedId);
+      onToast('영수증 공유를 끄고 학생 풀이 기록을 삭제했습니다.');
     } catch (err) {
       onToast(err instanceof Error ? err.message : '공유 비공개 전환에 실패했습니다.');
     } finally {
@@ -349,7 +401,7 @@ export function ReceiptModal({
       }}
     >
       <div
-        className="modal-box"
+        className="modal-box receipt-modal-box"
         style={{ width: 'min(580px, 100%)' }}
         role="dialog"
         aria-modal="true"
@@ -363,7 +415,59 @@ export function ReceiptModal({
           <Button label="닫기" variant="ghost" size="lg" onClick={onClose} />
         </div>
 
-        <div className="modal-body" style={{ background: 'var(--paper)' }}>
+        <div className="modal-body receipt-modal-body" style={{ background: 'var(--paper)' }}>
+          {!stored ? (
+            <div className="receipt-live-options">
+              <div className="receipt-live-options-head">
+                <strong>발급 옵션</strong>
+                {liveItems.length > 0 ? (
+                  <Badge label={`풀이 문항 ${liveItems.length}개`} variant="info" />
+                ) : (
+                  <Badge label="질문 체크 중심" variant="neutral" />
+                )}
+              </div>
+              <div className="receipt-live-switches">
+                <Switch
+                  label="학생 풀이 메모장·동시필기"
+                  description={
+                    liveItems.length > 0
+                      ? '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다.'
+                      : '풀이 문항이 포함된 영수증에서 학생 메모장과 동시필기가 열립니다.'
+                  }
+                  value={memoEnabled}
+                  onChange={setMemoEnabled}
+                />
+                <Switch
+                  label="학생에게 정답 바로 공개"
+                  description="켜면 학생이 답을 제출한 직후 ○/✕ 결과와 정답을 바로 볼 수 있습니다."
+                  value={memoEnabled ? revealAnswers : false}
+                  isDisabled={!memoEnabled}
+                  onChange={setRevealAnswers}
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="receipt-live-issued-bar">
+              <div className="row" style={{ gap: 6 }}>
+                <Badge label={memoEnabled ? '메모장·동시필기 켜짐' : '읽기전용'} variant={memoEnabled ? 'success' : 'neutral'} />
+                {memoEnabled && (
+                  <Badge
+                    label={revealAnswers ? '정답 바로 공개' : '정답 비공개(교사만)'}
+                    variant={revealAnswers ? 'info' : 'neutral'}
+                  />
+                )}
+              </div>
+              {memoEnabled && onOpenLiveSolution && (
+                <Button
+                  label="학생 풀이 보기"
+                  variant="secondary"
+                  size="md"
+                  icon={<Eye size={15} />}
+                  onClick={() => onOpenLiveSolution(stored.id)}
+                />
+              )}
+            </div>
+          )}
           <div ref={printRef} style={{ padding: 6 }}>
             <ReceiptPaperContent
               snapshot={snapshot}
@@ -374,8 +478,8 @@ export function ReceiptModal({
           </div>
         </div>
 
-        <div className="modal-foot" style={{ justifyContent: 'space-between' }}>
-          <div className="row" style={{ gap: 8 }}>
+        <div className="modal-foot receipt-modal-foot">
+          <div className={`receipt-foot-primary${stored ? ' is-issued' : ''}`}>
             {!stored ? (
               <Button
                 label={sharingBusy ? 'QR 생성 중' : 'QR·학생 링크 발급'}
@@ -429,7 +533,7 @@ export function ReceiptModal({
               </>
             )}
           </div>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="receipt-foot-secondary">
             <Button label="PNG 저장" variant="secondary" size="lg" icon={<Download size={15} />} onClick={savePng} />
             <Button label="공유" variant="secondary" size="lg" icon={<Share2 size={15} />} onClick={webShare} />
             <Button label="인쇄" variant="secondary" size="lg" icon={<Printer size={15} />} onClick={() => window.print()} />

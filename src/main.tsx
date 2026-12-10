@@ -10,6 +10,9 @@ import './styles/workspace.css';
 import './themes/baeum/hsteps.css';
 import './styles/lineage.css';
 import './styles/receipt.css';
+// Phone layouts load last so they override the desktop/tablet rules (docs/agy/TASK-MOBILE-UX.md).
+import './styles/mobile-workspace.css';
+import './styles/mobile-shell.css';
 import { App } from './App.tsx';
 
 createRoot(document.getElementById('root')!).render(

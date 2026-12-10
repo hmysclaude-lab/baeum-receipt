@@ -6,17 +6,20 @@ import {
   ExternalLink,
   FolderClock,
   Home,
+  Inbox,
   KeyRound,
   LogIn,
   LogOut,
   Settings,
   ShieldAlert,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
+import { useMediaQuery } from '@astryxdesign/core/hooks';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type {
   AiProviderStatus,
@@ -55,6 +58,7 @@ import { assertStudentSafeSnapshot } from './lib/figure/variantFigureGuard.ts';
 import {
   consumeOAuthErrorFromUrl,
   getSupabase,
+  isEmbeddedInAppBrowser,
   isSupabaseConfigured,
   startGoogleSignIn,
 } from './lib/supabase.ts';
@@ -69,10 +73,16 @@ import { ImageCropModal, readFileAsDataUrl, type CroppedImageResult } from './co
 import { ReceiptModal } from './components/ReceiptModal.tsx';
 import { PublicReceiptPage } from './components/PublicReceiptPage.tsx';
 import { PublicPrivacyPage } from './components/PublicPrivacyPage.tsx';
+import { SubmissionsView } from './components/live/SubmissionsView.tsx';
+import { TeacherLiveView } from './components/live/TeacherLiveView.tsx';
+import { buildReceiptAnswerKey } from './lib/live/answerKey.ts';
+import type { ReceiptAnswerKey } from './lib/live/protocol.ts';
+import { fetchSubmissions, type SubmissionSummary } from './lib/liveApi.ts';
 
-type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'approvals' | 'settings';
+type NavTab = 'home' | 'workspace' | 'submissions' | 'cases' | 'curriculum' | 'approvals' | 'settings';
 
 const LOCAL_TEACHING_LINK_KEY = 'baeum_receipt_teaching_link_v1';
+const LOCAL_REVEAL_DEFAULT_KEY = 'baeum_receipt_reveal_default_v1';
 
 const DEFAULT_PREFERENCES: TeacherPreferences = {
   preferredProvider: 'auto',
@@ -81,7 +91,25 @@ const DEFAULT_PREFERENCES: TeacherPreferences = {
   allowFallback: true,
   teachingLinkUrl: DEFAULT_TEACHING_LINK_URL,
   teachingLinkLabel: DEFAULT_TEACHING_LINK_LABEL,
+  revealAnswersDefault: false,
+  personalKeyFirst: false,
 };
+
+function readLocalRevealDefault(): boolean {
+  try {
+    return localStorage.getItem(LOCAL_REVEAL_DEFAULT_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function writeLocalRevealDefault(value: boolean): void {
+  try {
+    localStorage.setItem(LOCAL_REVEAL_DEFAULT_KEY, value ? 'true' : 'false');
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readLocalTeachingLink(): { url: string; label: string } {
   try {
@@ -117,7 +145,7 @@ const DEFAULT_AI_STATUS: AiProviderStatus = {
     thinkingLevel: 'XHIGH',
     fallbackModel: 'gemini-4-hydrogen',
   },
-  tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null },
+  tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null, preferredFirst: false },
   teacherDailyUsed: 0,
   teacherDailyLimit: 0,
   activeTier: 0,
@@ -160,6 +188,7 @@ const NAV_ITEMS: ReadonlyArray<{
 }> = [
   { id: 'home', full: '홈', short: '홈', icon: Home },
   { id: 'workspace', full: 'H-STEPS 진단', short: '진단', icon: ClipboardList },
+  { id: 'submissions', full: '제출함', short: '제출함', icon: Inbox },
   { id: 'cases', full: '기록 · 검토큐', short: '기록', icon: FolderClock },
   { id: 'curriculum', full: '교육과정 계통도', short: '계통도', icon: Compass },
   { id: 'approvals', full: '회원 승인', short: '승인', icon: UserCheck, masterOnly: true },
@@ -177,6 +206,13 @@ function TeacherWorkspaceApp() {
   const [localTeachingLink, setLocalTeachingLink] = useState<{ url: string; label: string }>(() =>
     readLocalTeachingLink(),
   );
+  const [localRevealDefault, setLocalRevealDefault] = useState<boolean>(() => readLocalRevealDefault());
+  const [submissions, setSubmissions] = useState<SubmissionSummary[]>([]);
+  const [liveTarget, setLiveTarget] = useState<{
+    receiptId: string;
+    summary: SubmissionSummary | null;
+    returnTab: NavTab;
+  } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickPrefBusy, setQuickPrefBusy] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
@@ -188,12 +224,17 @@ function TeacherWorkspaceApp() {
 
   // Modals & UI feedback
   const [unitModalOpen, setUnitModalOpen] = useState(false);
-  const [receiptSnapshot, setReceiptSnapshot] = useState<ReceiptSnapshot | null>(null);
+  const [receiptModal, setReceiptModal] = useState<{
+    snapshot: ReceiptSnapshot;
+    answerKey: ReceiptAnswerKey | null;
+  } | null>(null);
   const [personalKeyPrompt, setPersonalKeyPrompt] = useState<{ msg: string; tiers: string[] } | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [checkingApproval, setCheckingApproval] = useState(false);
   const [toast, setToast] = useState<{ id: number; msg: string } | null>(null);
+  const [aiNotice, setAiNotice] = useState<{ id: number; msg: string } | null>(null);
+  const aiNoticeShownRef = useRef<Map<string, number>>(new Map());
 
   const showToast = useCallback((msg: string) => {
     setToast({ id: Date.now() + Math.random(), msg });
@@ -225,9 +266,35 @@ function TeacherWorkspaceApp() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2800);
+    const ms = toast.msg.length > 36 ? 4500 : 2800;
+    const t = setTimeout(() => setToast(null), ms);
     return () => clearTimeout(t);
   }, [toast]);
+
+  useEffect(() => {
+    if (!aiNotice) return;
+    const t = setTimeout(() => setAiNotice(null), 10_000);
+    return () => clearTimeout(t);
+  }, [aiNotice]);
+
+  // Personal API key fallback / AI runtime notices from src/lib/api.ts (60s dedup per message)
+  useEffect(() => {
+    const DEDUP_MS = 60_000;
+    const onAiNotice = (event: Event) => {
+      const detail = (event as CustomEvent<{ kind?: string; message?: string }>).detail;
+      const msg =
+        typeof detail?.message === 'string' && detail.message.trim()
+          ? detail.message.trim()
+          : '개인 API 키 오류로 공용 AI를 사용했어요. 설정에서 키를 확인해 주세요.';
+      const now = Date.now();
+      const prev = aiNoticeShownRef.current.get(msg) ?? 0;
+      if (now - prev < DEDUP_MS) return;
+      aiNoticeShownRef.current.set(msg, now);
+      setAiNotice({ id: now + Math.random(), msg });
+    };
+    window.addEventListener('baeum:ai-notice', onAiNotice);
+    return () => window.removeEventListener('baeum:ai-notice', onAiNotice);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -270,7 +337,33 @@ function TeacherWorkspaceApp() {
   }, [refreshStatus, showToast]);
 
   // Master sessions: load how many sign-ups wait for approval (shown in dedicated 회원 승인 tab badge + banner)
-  const masterSignedIn = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
+  const isAuthorizedTeacher = Boolean(userEmail && aiStatus.authState === 'authorized');
+  const masterSignedIn = Boolean(isAuthorizedTeacher && aiStatus.userRole === 'master');
+
+  const refreshSubmissions = useCallback(async () => {
+    if (!isAuthorizedTeacher) {
+      setSubmissions([]);
+      return;
+    }
+    try {
+      const list = await fetchSubmissions();
+      setSubmissions(list);
+    } catch {
+      // Non-critical in background; SubmissionsView renders its own error state
+    }
+  }, [isAuthorizedTeacher]);
+
+  useEffect(() => {
+    void refreshSubmissions();
+  }, [refreshSubmissions]);
+
+  const openTeacherLive = useCallback(
+    (receiptId: string, summary?: SubmissionSummary | null) => {
+      setLiveTarget({ receiptId, summary: summary ?? null, returnTab: nav });
+      setNav('submissions');
+    },
+    [nav],
+  );
   useEffect(() => {
     if (!masterSignedIn) {
       setPendingMemberCount(null);
@@ -333,6 +426,8 @@ function TeacherWorkspaceApp() {
         if (event === 'SIGNED_OUT') {
           clearLocalStudentCache();
           resetOnSignOut();
+          setSubmissions([]);
+          setLiveTarget(null);
           setAccountMenuOpen(false);
           setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
           applyUserMeta(null);
@@ -422,6 +517,8 @@ function TeacherWorkspaceApp() {
     if (sb) await sb.auth.signOut().catch(() => {});
     clearLocalStudentCache();
     resetOnSignOut();
+    setSubmissions([]);
+    setLiveTarget(null);
     setUserEmail(null);
     setUserDisplayName(null);
     setAccountMenuOpen(false);
@@ -437,8 +534,9 @@ function TeacherWorkspaceApp() {
       ...DEFAULT_PREFERENCES,
       teachingLinkUrl: localTeachingLink.url,
       teachingLinkLabel: localTeachingLink.label,
+      revealAnswersDefault: localRevealDefault,
     };
-  }, [userEmail, aiStatus.authState, aiStatus.preferences, localTeachingLink]);
+  }, [userEmail, aiStatus.authState, aiStatus.preferences, localTeachingLink, localRevealDefault]);
 
   const handleSavePreferences = useCallback(
     async (patch: Partial<TeacherPreferences>) => {
@@ -456,6 +554,15 @@ function TeacherWorkspaceApp() {
           setQuickPrefBusy(false);
         }
         return;
+      }
+      if (patch.revealAnswersDefault !== undefined) {
+        writeLocalRevealDefault(Boolean(patch.revealAnswersDefault));
+        setLocalRevealDefault(Boolean(patch.revealAnswersDefault));
+        showToast(
+          patch.revealAnswersDefault
+            ? '로컬 기본값: 새 영수증에서 학생에게 정답을 바로 공개합니다.'
+            : '로컬 기본값: 새 영수증에서 학생에게 정답을 비공개로 둡니다.',
+        );
       }
       if (patch.teachingLinkUrl !== undefined || patch.teachingLinkLabel !== undefined) {
         const nextUrl =
@@ -481,6 +588,18 @@ function TeacherWorkspaceApp() {
   const reviewQueueCount = useMemo(
     () => cases.filter((c) => computeReviewReasons(c).length > 0).length,
     [cases],
+  );
+  const submissionsAttentionCount = useMemo(
+    () =>
+      submissions.filter((s) =>
+        s.items.some(
+          (it) =>
+            (it.submitCount > 0 || Boolean(it.submittedAt)) &&
+            it.teacherVerdict === null &&
+            (it.correct === null || it.correct === false),
+        ),
+      ).length,
+    [submissions],
   );
 
   const handleSelectUnit = (u: CurriculumUnit) => {
@@ -662,7 +781,7 @@ function TeacherWorkspaceApp() {
       if (scanLeak && !window.confirm(`정답 노출 주의: ${scanLeak}\n그래도 학생용 영수증을 열까요?`)) {
         return;
       }
-      setReceiptSnapshot(snap);
+      setReceiptModal({ snapshot: snap, answerKey: null });
       return;
     }
 
@@ -721,7 +840,7 @@ function TeacherWorkspaceApp() {
       if (exLeak && !window.confirm(`정답 노출 주의: ${exLeak}\n그래도 학생용 영수증을 열까요?`)) {
         return;
       }
-      setReceiptSnapshot(snap);
+      setReceiptModal({ snapshot: snap, answerKey: null });
       return;
     }
 
@@ -750,7 +869,7 @@ function TeacherWorkspaceApp() {
       if (fbLeak && !window.confirm(`정답 노출 주의: ${fbLeak}\n그래도 학생용 영수증을 열까요?`)) {
         return;
       }
-      setReceiptSnapshot(snap);
+      setReceiptModal({ snapshot: snap, answerKey: null });
     }
   };
 
@@ -790,10 +909,12 @@ function TeacherWorkspaceApp() {
     if (varLeak && !window.confirm(`정답 노출 주의: ${varLeak}\n그래도 학생용 영수증을 열까요?`)) {
       return false;
     }
-    setReceiptSnapshot(snap);
+    setReceiptModal({ snapshot: snap, answerKey: buildReceiptAnswerKey(item) });
     return true;
   };
 
+  const isPhone = useMediaQuery('(max-width: 599px)');
+  const inAppBrowser = isEmbeddedInAppBrowser();
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
   const isMasterSession = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
   const visibleNavItems = useMemo(
@@ -803,13 +924,21 @@ function TeacherWorkspaceApp() {
   const showPendingMembers = isMasterSession && (pendingMemberCount ?? 0) > 0 && nav !== 'approvals';
   const accountLabelFull = userDisplayName || (userEmail ? userEmail.split('@')[0] : '');
   const accountLabelShort = accountLabelFull.length > 10 ? `${accountLabelFull.slice(0, 9)}…` : accountLabelFull;
+  const personalKeyProviders = [
+    aiStatus.tier3PersonalKey.anthropicSaved ? 'Claude' : null,
+    aiStatus.tier3PersonalKey.geminiSaved ? 'Gemini' : null,
+  ]
+    .filter((x): x is string => Boolean(x))
+    .join('/');
   const activeModelSummary =
     aiStatus.activeTier === 1
       ? `Claude · ${aiStatus.tier1Claude.model}`
       : aiStatus.activeTier === 2
         ? `Gemini · ${aiStatus.tier2Vertex.model}`
         : aiStatus.activeTier === 3
-          ? '개인 API 키 사용 중'
+          ? aiStatus.tier3PersonalKey.preferredFirst && personalKeyProviders
+            ? `개인 키(${personalKeyProviders}) 우선 · 실패 시 공용`
+            : '개인 API 키 사용 중'
           : '오프라인 · 키 설정 필요';
 
   return (
@@ -824,7 +953,16 @@ function TeacherWorkspaceApp() {
           </span>
         </button>
 
-        <nav className={`main-nav${visibleNavItems.length === 6 ? ' has-6-tabs' : ''}`} aria-label="주 메뉴">
+        <nav
+          className={`main-nav${
+            visibleNavItems.length === 7
+              ? ' has-7-tabs'
+              : visibleNavItems.length === 6
+                ? ' has-6-tabs'
+                : ''
+          }`}
+          aria-label="주 메뉴"
+        >
           {visibleNavItems.map(({ id, full, short, icon: Icon }) => (
             <button
               key={id}
@@ -832,11 +970,19 @@ function TeacherWorkspaceApp() {
               data-nav={id}
               className="nav-item"
               aria-current={nav === id ? 'page' : undefined}
-              onClick={() => setNav(id)}
+              onClick={() => {
+                setLiveTarget(null);
+                setNav(id);
+              }}
             >
               <Icon size={20} aria-hidden="true" />
               <span className="nav-label-full">{full}</span>
               <span className="nav-label-short">{short}</span>
+              {id === 'submissions' && submissionsAttentionCount > 0 && (
+                <span className="nav-badge" aria-label={`확인 필요 제출 ${submissionsAttentionCount}건`}>
+                  {submissionsAttentionCount}
+                </span>
+              )}
               {id === 'cases' && reviewQueueCount > 0 && (
                 <span className="nav-badge" aria-label={`검토 필요 ${reviewQueueCount}건`}>
                   {reviewQueueCount}
@@ -867,7 +1013,7 @@ function TeacherWorkspaceApp() {
 
       {/* 메인 셸 */}
       <div className="app-shell">
-        <header className="topbar">
+        <header className={accountMenuOpen ? 'topbar is-account-open' : 'topbar'}>
           <button type="button" className="topbar-brand-mobile" onClick={() => setNav('home')}>
             <img src="/icon.svg" alt="" width={28} height={28} />
             <span>배움잇다</span>
@@ -936,21 +1082,32 @@ function TeacherWorkspaceApp() {
                     aria-label="계정 및 AI 모델 빠른 전환"
                   >
                     <div className="account-popover-head">
-                      <div className="row" style={{ gap: 6, marginBottom: 2 }}>
-                        <UserCheck size={15} color="var(--accent)" aria-hidden="true" />
-                        <strong style={{ fontSize: 14 }}>{accountLabelFull}</strong>
-                        {isUnauthorizedAccount ? (
-                          <Badge label="미승인" variant="warning" />
-                        ) : aiStatus.userRole === 'master' ? (
-                          <Badge label="마스터" variant="info" />
-                        ) : (
-                          <Badge label="승인 교사" variant="success" />
-                        )}
+                      <div className="account-popover-head-row">
+                        <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                          <UserCheck size={15} color="var(--accent)" aria-hidden="true" />
+                          <strong style={{ fontSize: 14 }}>{accountLabelFull}</strong>
+                          {isUnauthorizedAccount ? (
+                            <Badge label="미승인" variant="warning" />
+                          ) : aiStatus.userRole === 'master' ? (
+                            <Badge label="마스터" variant="info" />
+                          ) : (
+                            <Badge label="승인 교사" variant="success" />
+                          )}
+                        </div>
+                        <Button
+                          className="account-popover-close-mobile"
+                          label="닫기"
+                          variant="ghost"
+                          size="md"
+                          icon={<X size={16} />}
+                          onClick={() => closeAccountMenu(true)}
+                        />
                       </div>
                       <div className="hint" style={{ wordBreak: 'break-all' }}>{userEmail}</div>
                       <div className="hint" style={{ marginTop: 4 }}>현재 활성: {activeModelSummary}</div>
                     </div>
 
+                    <div className="account-popover-body">
                     {!isUnauthorizedAccount && (() => {
                       const activeClaudeModel = effectivePreferences.preferredClaudeModel || aiStatus.tier1Claude.model;
                       const activeGeminiModel = effectivePreferences.preferredGeminiModel || aiStatus.tier2Vertex.model;
@@ -1053,6 +1210,7 @@ function TeacherWorkspaceApp() {
                         <span>T 단계 · {effectivePreferences.teachingLinkLabel} 새 탭 열기</span>
                       </a>
                     </div>
+                    </div>
 
                     <div className="account-popover-foot">
                       <Button
@@ -1081,8 +1239,15 @@ function TeacherWorkspaceApp() {
         </header>
 
         <main className="main-content">
-          {(oauthError || isUnauthorizedAccount || showPendingMembers) && (
+          {(oauthError || isUnauthorizedAccount || showPendingMembers || (!userEmail && inAppBrowser)) && (
             <div className="auth-banner-stack">
+              {!userEmail && inAppBrowser && (
+                <Banner
+                  status="warning"
+                  title="앱 내장 브라우저에서 열렸습니다"
+                  description="카카오톡·네이버 등 앱 내장 브라우저에서는 Google 보안 정책으로 로그인이 차단될 수 있습니다. Safari 또는 Chrome에서 열어 로그인해 주세요."
+                />
+              )}
               {oauthError && (
                 <Banner
                   status="error"
@@ -1152,6 +1317,9 @@ function TeacherWorkspaceApp() {
                 <HomeView
                   core={core}
                   cases={cases}
+                  userEmail={userEmail}
+                  authBusy={authBusy}
+                  onGoogleLogin={handleQuickGoogleLogin}
                   teachingLinkUrl={effectivePreferences.teachingLinkUrl}
                   teachingLinkLabel={effectivePreferences.teachingLinkLabel}
                   onStartFromFile={handleStartFromHomeFile}
@@ -1202,14 +1370,42 @@ function TeacherWorkspaceApp() {
                 />
               )}
 
+              {nav === 'submissions' &&
+                (liveTarget ? (
+                  <TeacherLiveView
+                    receiptId={liveTarget.receiptId}
+                    initialSummary={liveTarget.summary}
+                    onBack={() => {
+                      const back = liveTarget.returnTab;
+                      setLiveTarget(null);
+                      setNav(back === 'submissions' ? 'submissions' : back);
+                      void refreshSubmissions();
+                    }}
+                    onToast={showToast}
+                    onReceiptRevoked={() => {
+                      setLiveTarget(null);
+                      void refreshSubmissions();
+                    }}
+                  />
+                ) : (
+                  <SubmissionsView
+                    isAuthorized={isAuthorizedTeacher}
+                    onOpenReceipt={(receiptId, summary) => openTeacherLive(receiptId, summary)}
+                    onSubmissionsLoaded={setSubmissions}
+                    onToast={showToast}
+                  />
+                ))}
+
               {nav === 'cases' && (
                 <CasesView
                   core={core}
                   cases={cases}
+                  submissions={submissions}
                   onOpenCase={(c, stage) => {
                     openCase(c, stage);
                     setNav('workspace');
                   }}
+                  onOpenLiveSolution={(receiptId, summary) => openTeacherLive(receiptId, summary)}
                   onCreateNewCase={() => {
                     startNewCase(createBlankCase(activeCase.unitId));
                     setNav('workspace');
@@ -1295,9 +1491,17 @@ function TeacherWorkspaceApp() {
       />
 
       <ReceiptModal
-        snapshot={receiptSnapshot}
+        snapshot={receiptModal?.snapshot ?? null}
         caseId={activeCase.id}
-        onClose={() => setReceiptSnapshot(null)}
+        answerKey={receiptModal?.answerKey ?? null}
+        revealAnswersDefault={Boolean(effectivePreferences.revealAnswersDefault)}
+        onOpenLiveSolution={(receiptId) => {
+          setReceiptModal(null);
+          openTeacherLive(receiptId);
+        }}
+        onReceiptIssued={() => void refreshSubmissions()}
+        onReceiptRevoked={() => void refreshSubmissions()}
+        onClose={() => setReceiptModal(null)}
         onToast={showToast}
       />
 
@@ -1307,7 +1511,10 @@ function TeacherWorkspaceApp() {
         onOpenChange={(open) => {
           if (!open) setPersonalKeyPrompt(null);
         }}
-        width={520}
+        variant={isPhone ? 'fullscreen' : 'standard'}
+        width={isPhone ? '100%' : 520}
+        maxHeight={isPhone ? '100dvh' : '85dvh'}
+        padding={0}
         purpose="info"
       >
         <DialogHeader
@@ -1317,7 +1524,7 @@ function TeacherWorkspaceApp() {
             if (!open) setPersonalKeyPrompt(null);
           }}
         />
-        <div style={{ padding: '16px 20px' }}>
+        <div className="dialog-sheet-body">
           <p style={{ marginTop: 0 }}>{personalKeyPrompt?.msg}</p>
           {personalKeyPrompt && personalKeyPrompt.tiers.length > 0 && (
             <div className="q-guide">
@@ -1329,26 +1536,64 @@ function TeacherWorkspaceApp() {
               </ul>
             </div>
           )}
-          <div className="row" style={{ justifyContent: 'flex-end', marginTop: 18 }}>
-            <Button
-              label="AI 없이 기본 모드 쓰기"
-              variant="secondary"
-              size="lg"
-              onClick={() => setPersonalKeyPrompt(null)}
-            />
-            <Button
-              label="설정에서 개인 키 등록"
-              variant="primary"
-              size="lg"
-              icon={<KeyRound size={16} />}
-              onClick={() => {
-                setPersonalKeyPrompt(null);
-                setNav('settings');
-              }}
-            />
-          </div>
+        </div>
+        <div className="dialog-sheet-foot">
+          <Button
+            label="AI 없이 기본 모드 쓰기"
+            variant="secondary"
+            size="lg"
+            onClick={() => setPersonalKeyPrompt(null)}
+          />
+          <Button
+            label="설정에서 개인 키 등록"
+            variant="primary"
+            size="lg"
+            icon={<KeyRound size={16} />}
+            onClick={() => {
+              setPersonalKeyPrompt(null);
+              setNav('settings');
+            }}
+          />
         </div>
       </Dialog>
+
+      <div
+        className="ai-notice-region"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {aiNotice && (
+          <div className="ai-notice-banner" key={aiNotice.id}>
+            <Banner
+              status="warning"
+              elevation="high"
+              title="개인 API 키 알림"
+              description={aiNotice.msg}
+              endContent={
+                <div className="ai-notice-actions">
+                  <Button
+                    label="설정에서 키 확인"
+                    variant="primary"
+                    size="sm"
+                    icon={<KeyRound size={14} />}
+                    onClick={() => {
+                      setAiNotice(null);
+                      setNav('settings');
+                    }}
+                  />
+                  <Button
+                    label="닫기"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setAiNotice(null)}
+                  />
+                </div>
+              }
+            />
+          </div>
+        )}
+      </div>
 
       <div role="status" aria-live="polite" aria-atomic="true">
         {toast && <div className="toast">{toast.msg}</div>}

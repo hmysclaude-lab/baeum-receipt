@@ -1,0 +1,386 @@
+import type { WorkerEnv } from '../env.ts';
+import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, sbAdminFetch, type AuthUser } from '../auth.ts';
+import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
+import { signLiveTicket, verifyLiveTicket } from '../live/ticket.ts';
+import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
+import {
+  LIVE_ITEM_KEYS,
+  isLiveItemKey,
+  type LiveItemKey,
+  type LiveRoomMeta,
+  type ReceiptAnswerKey,
+} from '../../src/lib/live/protocol.ts';
+
+/**
+ * Live solution routes. The Worker authenticates (receipt token for students, short-lived ticket for teachers),
+ * reads the receipt from Supabase, and forwards to the receipt's Durable Object with `x-live-meta`.
+ *
+ * Student  GET  /api/public/receipts/:token/live   (WebSocket)
+ *          POST /api/public/receipts/:token/live   (HTTP fallback batch)
+ * Teacher  POST /api/receipts/:id/live/ticket      → { wsUrl }
+ *          GET  /api/receipts/:id/live?ticket=…    (WebSocket)
+ *          GET  /api/receipts/:id/live/workspace   → state + replay log
+ *          GET  /api/receipts/submissions          → inbox
+ */
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_EXCHANGE_BYTES = 512 * 1024;
+const MAX_ANSWER_KEY_BYTES = 8 * 1024;
+const NO_STORE = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+
+export interface LiveReceiptRow {
+  id: string;
+  teacher_id: string;
+  expires_at: string;
+  share_enabled?: boolean;
+  memo_enabled: boolean;
+  reveal_answers: boolean;
+  answer_key: ReceiptAnswerKey | null;
+  snapshot: Record<string, unknown>;
+}
+
+const LIVE_ROW_SELECT = 'id,teacher_id,expires_at,share_enabled,memo_enabled,reveal_answers,answer_key,snapshot';
+
+export function buildRoomMeta(row: LiveReceiptRow): LiveRoomMeta {
+  const snap = row.snapshot || {};
+  const items = liveItemsForSnapshot({ problemText: snap.problemText, reconstructedItem: snap.reconstructedItem });
+  return {
+    receiptId: row.id,
+    teacherId: row.teacher_id,
+    expiresAt: row.expires_at,
+    memoEnabled: Boolean(row.memo_enabled),
+    revealAnswers: Boolean(row.reveal_answers),
+    items,
+    answerKey: row.answer_key ?? null,
+  };
+}
+
+/** Validates the teacher-supplied answer key at issuance (shape + size); null when absent or malformed. */
+export function sanitizeAnswerKey(raw: unknown): ReceiptAnswerKey | null {
+  if (!raw || typeof raw !== 'object') return null;
+  if (JSON.stringify(raw).length > MAX_ANSWER_KEY_BYTES) return null;
+  const r = (raw as { reconstructed?: unknown }).reconstructed;
+  if (!r || typeof r !== 'object') return null;
+  const k = r as Record<string, unknown>;
+  const kinds = new Set(['multiple-choice', 'math-input', 'text-input', 'essay']);
+  if (typeof k.responseKind !== 'string' || !kinds.has(k.responseKind)) return null;
+  const str = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const out: NonNullable<ReceiptAnswerKey['reconstructed']> = {
+    responseKind: k.responseKind as NonNullable<ReceiptAnswerKey['reconstructed']>['responseKind'],
+    canonical: str(k.canonical, 300),
+  };
+  if (typeof k.choiceId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(k.choiceId)) out.choiceId = k.choiceId;
+  if (Array.isArray(k.acceptable)) out.acceptable = k.acceptable.slice(0, 10).map((a) => str(a, 300)).filter(Boolean);
+  if (Array.isArray(k.choices)) {
+    out.choices = k.choices
+      .slice(0, 10)
+      .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+      .map((c) => ({ id: str(c.id, 64), text: str(c.text, 300) }))
+      .filter((c) => c.id);
+  }
+  return { reconstructed: out };
+}
+
+/** Origins allowed to open a room socket: this Worker, the public receipt domain, and local dev. */
+function originAllowed(request: Request, env: WorkerEnv): boolean {
+  const origin = request.headers.get('Origin');
+  if (!origin) return false;
+  const self = new URL(request.url);
+  const allowed = new Set<string>([self.origin]);
+  if (env.PUBLIC_RECEIPT_ORIGIN) {
+    try {
+      allowed.add(new URL(env.PUBLIC_RECEIPT_ORIGIN).origin);
+    } catch {
+      // ignore bad config
+    }
+  }
+  if (allowed.has(origin)) return true;
+  const local = /^(localhost|127\.0\.0\.1)$/;
+  try {
+    const o = new URL(origin);
+    return local.test(self.hostname) && local.test(o.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** ws(s):// URL on this Worker's own host (re.atimath.app is a Vercel rewrite that cannot carry WebSockets). */
+export function liveSocketUrl(request: Request, path: string): string {
+  const u = new URL(request.url);
+  return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}${path}`;
+}
+
+function roomStub(env: WorkerEnv, receiptId: string): DurableObjectStub | null {
+  if (!env.RECEIPT_ROOM) return null;
+  return env.RECEIPT_ROOM.get(env.RECEIPT_ROOM.idFromName(receiptId));
+}
+
+/** Sends one request to the room with the receipt facts attached. */
+export async function callRoom(
+  env: WorkerEnv,
+  row: LiveReceiptRow,
+  path: string,
+  init: RequestInit & { role?: 'student' | 'teacher'; upgrade?: Request } = {},
+): Promise<Response> {
+  const stub = roomStub(env, row.id);
+  if (!stub) return jsonResponse({ error: '실시간 서버가 설정되지 않았습니다.' }, 503, NO_STORE);
+  const headers = new Headers(init.upgrade ? init.upgrade.headers : init.headers);
+  headers.set('x-live-meta', JSON.stringify(buildRoomMeta(row)));
+  if (init.role) headers.set('x-live-role', init.role);
+  headers.delete('Authorization');
+  headers.delete('Cookie');
+  return stub.fetch(`https://room${path}`, { method: init.method || 'GET', headers, body: init.body });
+}
+
+async function loadReceiptByToken(env: WorkerEnv, token: string): Promise<LiveReceiptRow | null> {
+  const nowIso = encodeURIComponent(new Date().toISOString());
+  const res = await sbAdminFetch(
+    env,
+    `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=${LIVE_ROW_SELECT}`,
+  );
+  if (!res.ok) throw new Error(`receipt lookup ${res.status}`);
+  const rows = (await res.json().catch(() => [])) as LiveReceiptRow[];
+  return rows[0] ?? null;
+}
+
+export async function loadOwnedReceipt(env: WorkerEnv, receiptId: string, teacherId: string): Promise<LiveReceiptRow | null> {
+  const res = await sbAdminFetch(
+    env,
+    `/rest/v1/receipts?id=eq.${encodeURIComponent(receiptId)}&teacher_id=eq.${encodeURIComponent(teacherId)}&select=${LIVE_ROW_SELECT}`,
+  );
+  if (!res.ok) throw new Error(`receipt lookup ${res.status}`);
+  const rows = (await res.json().catch(() => [])) as LiveReceiptRow[];
+  return rows[0] ?? null;
+}
+
+/* ------------------------------------------------------------------ student */
+
+export async function handlePublicLiveRoute(request: Request, env: WorkerEnv, token: string): Promise<Response> {
+  if (!hasSupabaseConfig(env)) return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503, NO_STORE);
+  const ip = clientIpFromRequest(request);
+  const isSocket = request.headers.get('Upgrade') === 'websocket';
+
+  if (isSocket) {
+    if (request.method !== 'GET') return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
+    if (!originAllowed(request, env)) return jsonResponse({ error: '허용되지 않은 출처입니다.' }, 403, NO_STORE);
+    if (!checkRateLimit(`live:ws:${ip}`, 30, 60_000)) {
+      return jsonResponse({ error: '연결 요청이 너무 많습니다.' }, 429, NO_STORE);
+    }
+  } else if (request.method === 'POST') {
+    if (!checkRateLimit(`live:http:${ip}`, 120, 60_000)) {
+      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, NO_STORE);
+    }
+  } else {
+    return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
+  }
+
+  let row: LiveReceiptRow | null;
+  try {
+    row = await loadReceiptByToken(env, token);
+  } catch {
+    return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 503, NO_STORE);
+  }
+  if (!row) return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
+  if (!row.memo_enabled) return jsonResponse({ error: '이 영수증은 풀이 메모장이 꺼져 있습니다.' }, 403, NO_STORE);
+
+  if (isSocket) return callRoom(env, row, '/connect', { role: 'student', upgrade: request });
+
+  const body = await readBodyCapped(request, MAX_EXCHANGE_BYTES);
+  if (!body.ok) return jsonResponse({ error: '보낼 필기가 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 413, NO_STORE);
+  const res = await callRoom(env, row, '/exchange', {
+    method: 'POST',
+    role: 'student',
+    headers: { 'Content-Type': 'application/json' },
+    body: body.text,
+  });
+  return new Response(res.body, { status: res.status, headers: { 'Content-Type': 'application/json', ...NO_STORE } });
+}
+
+/** Extra fields for GET /api/public/receipts/:token when the pad is on. */
+export function publicLiveInfo(
+  request: Request,
+  token: string,
+  row: Pick<LiveReceiptRow, 'memo_enabled' | 'reveal_answers' | 'snapshot'> & { id?: string },
+): { items: LiveItemKey[]; wsUrl: string; revealAnswers: boolean } | undefined {
+  if (!row.memo_enabled) return undefined;
+  const meta = buildRoomMeta({ ...row, id: row.id || '', teacher_id: '', expires_at: '', answer_key: null } as LiveReceiptRow);
+  if (!meta.items.length) return undefined;
+  return {
+    items: meta.items,
+    wsUrl: liveSocketUrl(request, `/api/public/receipts/${encodeURIComponent(token)}/live`),
+    revealAnswers: Boolean(row.reveal_answers),
+  };
+}
+
+/* ------------------------------------------------------------------ teacher */
+
+/** WebSocket join with a ticket (no Authorization header on sockets). Routed before the teacher auth check. */
+export async function handleTeacherLiveSocket(request: Request, env: WorkerEnv, receiptId: string): Promise<Response> {
+  if (request.headers.get('Upgrade') !== 'websocket' || request.method !== 'GET') {
+    return jsonResponse({ error: 'WebSocket 요청이 필요합니다.' }, 426, NO_STORE);
+  }
+  if (!originAllowed(request, env)) return jsonResponse({ error: '허용되지 않은 출처입니다.' }, 403, NO_STORE);
+  const secret = env.KEY_ENCRYPTION_SECRET || '';
+  if (secret.length < 16) return jsonResponse({ error: '실시간 서버가 설정되지 않았습니다.' }, 503, NO_STORE);
+  const ticket = new URL(request.url).searchParams.get('ticket') || '';
+  const teacherId = await verifyLiveTicket(secret, ticket, receiptId);
+  if (!teacherId) return jsonResponse({ error: '입장권이 만료되었습니다. 다시 열어 주세요.' }, 401, NO_STORE);
+  let row: LiveReceiptRow | null;
+  try {
+    row = await loadOwnedReceipt(env, receiptId, teacherId);
+  } catch {
+    return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 503, NO_STORE);
+  }
+  if (!row || row.share_enabled === false || Date.parse(row.expires_at) <= Date.now()) {
+    return jsonResponse({ error: '만료되었거나 공유가 꺼진 영수증입니다.' }, 404, NO_STORE);
+  }
+  return callRoom(env, row, '/connect', { role: 'teacher', upgrade: request });
+}
+
+/** Authenticated teacher sub-routes under /api/receipts. Returns null when the path is not a live route. */
+export async function handleTeacherLiveRoute(
+  request: Request,
+  env: WorkerEnv,
+  user: AuthUser,
+  subpath: string,
+): Promise<Response | null> {
+  if (subpath === '/submissions' && request.method === 'GET') return listSubmissions(env, user.id);
+
+  const m = /^\/([0-9a-f-]{36})\/live\/(ticket|workspace)$/i.exec(subpath);
+  if (!m || !UUID_RE.test(m[1])) return null;
+  const receiptId = m[1];
+  let row: LiveReceiptRow | null;
+  try {
+    row = await loadOwnedReceipt(env, receiptId, user.id);
+  } catch {
+    return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 503, NO_STORE);
+  }
+  if (!row) return jsonResponse({ error: '영수증을 찾을 수 없습니다.' }, 404, NO_STORE);
+
+  if (m[2] === 'ticket' && request.method === 'POST') {
+    if (!row.memo_enabled) return jsonResponse({ error: '이 영수증은 풀이 메모장이 꺼져 있습니다.' }, 403, NO_STORE);
+    if (row.share_enabled === false || Date.parse(row.expires_at) <= Date.now()) {
+      return jsonResponse({ error: '만료되었거나 공유가 꺼진 영수증입니다.' }, 404, NO_STORE);
+    }
+    const secret = env.KEY_ENCRYPTION_SECRET || '';
+    if (secret.length < 16) return jsonResponse({ error: '실시간 서버가 설정되지 않았습니다.' }, 503, NO_STORE);
+    if (!checkRateLimit(`live:ticket:${user.id}`, 60, 60_000)) {
+      return jsonResponse({ error: '요청이 너무 많습니다.' }, 429, NO_STORE);
+    }
+    const { ticket, expiresAt } = await signLiveTicket(secret, { receiptId, teacherId: user.id });
+    const wsUrl = liveSocketUrl(request, `/api/receipts/${receiptId}/live?ticket=${encodeURIComponent(ticket)}`);
+    return jsonResponse({ wsUrl, expiresAt }, 200, NO_STORE);
+  }
+
+  if (m[2] === 'workspace' && request.method === 'GET') {
+    const snap = row.snapshot || {};
+    const meta = buildRoomMeta(row);
+    const res = await callRoom(env, row, '/workspace');
+    if (!res.ok) return jsonResponse({ error: '풀이 기록을 불러오지 못했습니다.' }, 502, NO_STORE);
+    const data = (await res.json()) as { state: unknown; log: unknown };
+    return jsonResponse(
+      {
+        receiptId,
+        serialNo: String((snap as { serialNo?: unknown }).serialNo || ''),
+        studentLabel: String((snap as { studentLabel?: unknown }).studentLabel || ''),
+        unitLabel: String((snap as { unitLabel?: unknown }).unitLabel || ''),
+        items: meta.items,
+        state: data.state,
+        log: data.log,
+      },
+      200,
+      NO_STORE,
+    );
+  }
+  return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
+}
+
+async function listSubmissions(env: WorkerEnv, teacherId: string): Promise<Response> {
+  const nowIso = encodeURIComponent(new Date().toISOString());
+  const recRes = await sbAdminFetch(
+    env,
+    `/rest/v1/receipts?teacher_id=eq.${encodeURIComponent(teacherId)}&memo_enabled=eq.true&expires_at=gt.${nowIso}` +
+      '&select=id,case_id,serial_no,stage,student_label,unit_label,created_at,expires_at,share_enabled,memo_enabled,reveal_answers,snapshot' +
+      '&order=created_at.desc&limit=200',
+  );
+  if (!recRes.ok) return jsonResponse({ error: '제출함을 불러오지 못했습니다.' }, 500, NO_STORE);
+  const receipts = (await recRes.json().catch(() => [])) as Array<Record<string, unknown> & { id: string }>;
+  const solByReceipt = new Map<string, Array<Record<string, unknown>>>();
+  if (receipts.length) {
+    const ids = receipts.map((r) => r.id).join(',');
+    const solRes = await sbAdminFetch(
+      env,
+      `/rest/v1/receipt_solutions?teacher_id=eq.${encodeURIComponent(teacherId)}&receipt_id=in.(${ids})` +
+        '&select=receipt_id,item_key,submitted_at,submit_count,result,teacher_verdict,last_student_at,stroke_count',
+    );
+    if (solRes.ok) {
+      for (const s of (await solRes.json().catch(() => [])) as Array<Record<string, unknown>>) {
+        const list = solByReceipt.get(String(s.receipt_id)) ?? [];
+        list.push(s);
+        solByReceipt.set(String(s.receipt_id), list);
+      }
+    }
+  }
+  const items = receipts.map((r) => {
+    const meta = buildRoomMeta({ ...(r as unknown as LiveReceiptRow), teacher_id: teacherId, answer_key: null });
+    const sols = solByReceipt.get(r.id) ?? [];
+    return {
+      receiptId: r.id,
+      caseId: (r.case_id as string | null) ?? null,
+      serialNo: String(r.serial_no || ''),
+      stage: String(r.stage || ''),
+      studentLabel: String(r.student_label || ''),
+      unitLabel: String(r.unit_label || ''),
+      createdAt: String(r.created_at || ''),
+      expiresAt: String(r.expires_at || ''),
+      shareEnabled: r.share_enabled !== false,
+      memoEnabled: true,
+      revealAnswers: Boolean(r.reveal_answers),
+      items: meta.items.map((key) => {
+        const s = sols.find((x) => x.item_key === key);
+        const result = (s?.result as { correct?: boolean | null } | null) ?? null;
+        return {
+          key,
+          submittedAt: (s?.submitted_at as string | null) ?? null,
+          submitCount: Number(s?.submit_count) || 0,
+          correct: result && typeof result.correct === 'boolean' ? result.correct : null,
+          teacherVerdict: s?.teacher_verdict === 'correct' || s?.teacher_verdict === 'wrong' ? s.teacher_verdict : null,
+          lastStudentAt: (s?.last_student_at as string | null) ?? null,
+          strokeCount: Number(s?.stroke_count) || 0,
+        };
+      }),
+    };
+  });
+  const lastActivity = (x: (typeof items)[number]) =>
+    Math.max(Date.parse(x.createdAt) || 0, ...x.items.map((i) => Date.parse(i.lastStudentAt || i.submittedAt || '') || 0));
+  items.sort((a, b) => lastActivity(b) - lastActivity(a));
+  return jsonResponse({ items }, 200, NO_STORE);
+}
+
+/* ------------------------------------------------------------------ retention */
+
+/** Nightly: delete solution copies whose receipt expired or stopped sharing (rooms purge themselves on expiry). */
+export async function purgeStaleLiveSolutions(env: WorkerEnv): Promise<number> {
+  if (!hasSupabaseConfig(env)) return 0;
+  const nowIso = encodeURIComponent(new Date().toISOString());
+  try {
+    const res = await sbAdminFetch(
+      env,
+      `/rest/v1/receipts?memo_enabled=eq.true&or=(expires_at.lt.${nowIso},share_enabled.eq.false)&select=id&limit=500`,
+    );
+    if (!res.ok) return 0;
+    const rows = (await res.json().catch(() => [])) as Array<{ id: string }>;
+    if (!rows.length) return 0;
+    const del = await sbAdminFetch(
+      env,
+      `/rest/v1/receipt_solutions?receipt_id=in.(${rows.map((r) => r.id).join(',')})`,
+      { method: 'DELETE', headers: { Prefer: 'return=minimal' } },
+    );
+    return del.ok ? rows.length : 0;
+  } catch (err) {
+    console.error('purge_live_solutions_failed', err);
+    return 0;
+  }
+}
+
+export const __test = { originAllowed, LIVE_ITEM_KEYS, isLiveItemKey };

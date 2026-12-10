@@ -1,5 +1,7 @@
 export interface SecurityHeaderOptions {
   isPublicReceipt?: boolean;
+  /** ws(s):// origin of this Worker for live solution pads (pages served via re.atimath.app connect here directly). */
+  liveSocketOrigin?: string;
 }
 
 export function buildSecurityHeaders(
@@ -21,6 +23,9 @@ export function buildSecurityHeaders(
   const connectSrc = ["'self'"];
   if (supaOrigin) connectSrc.push(supaOrigin);
   if (supaWssOrigin) connectSrc.push(supaWssOrigin);
+  if (options.liveSocketOrigin && /^wss?:\/\/[A-Za-z0-9.:-]+$/.test(options.liveSocketOrigin)) {
+    connectSrc.push(options.liveSocketOrigin);
+  }
 
   const imgSrc = ["'self'", 'data:', 'blob:'];
   if (supaOrigin) imgSrc.push(supaOrigin);

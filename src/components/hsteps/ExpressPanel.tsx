@@ -15,6 +15,7 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { HStack } from '@astryxdesign/core/HStack';
 import type {
   CurriculumCoreData,
   DiagnosticQuestion,
@@ -341,7 +342,7 @@ export function ExpressPanel({
             </div>
           )}
 
-          <div className="row" style={{ marginTop: 12 }}>
+          <div className="row photo-capture-actions">
             <input
               ref={cameraInputRef}
               type="file"
@@ -380,7 +381,7 @@ export function ExpressPanel({
               onClick={() => galleryInputRef.current?.click()}
             />
           </div>
-          <p className="hint" style={{ margin: '8px 0 0' }}>
+          <p className="hint photo-capture-hint">
             학생 실명이 보이지 않게 촬영해 주세요.
             {photoExpiresAt ? ` (단기 보관 만료 예정: ${new Date(photoExpiresAt).toLocaleDateString('ko-KR')})` : ''}
           </p>
@@ -401,7 +402,7 @@ export function ExpressPanel({
         />
       </div>
 
-      <div className="row" style={{ marginBottom: 16 }}>
+      <div className="row hsteps-action-row">
         <Button
           label={loading ? '손글씨 읽고 근거 찾는 중' : '풀이 분석하기 (AI)'}
           variant="primary"
@@ -422,18 +423,18 @@ export function ExpressPanel({
       />
 
       {error && (
-        <div style={{ marginBottom: 16 }}>
+        <div className="hsteps-banner-wrap">
           <Banner
             status="error"
             title="분석 오류"
             description={error}
-            endContent={
-              <div className="row" style={{ gap: 8 }}>
-                <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={() => runExpressAi(false)} />
-                <Button label="AI 없이 직접 고르기" variant="secondary" size="md" isDisabled={loading} onClick={runManual} />
-              </div>
-            }
-          />
+            collapsible={false}
+          >
+            <HStack gap={2} wrap="wrap" className="hsteps-banner-actions">
+              <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={() => runExpressAi(false)} />
+              <Button label="AI 없이 직접 고르기" variant="secondary" size="md" isDisabled={loading} onClick={runManual} />
+            </HStack>
+          </Banner>
         </div>
       )}
 
@@ -453,8 +454,8 @@ export function ExpressPanel({
               <h3><span className="step-num">4</span>{ex.manualMode ? '선생님 진단' : '전사 원문과 근거 진단'}</h3>
               {!ex.manualMode && (
                 <div style={{ marginBottom: 16 }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-                    <label htmlFor="express-transcript-input" className="field-label" style={{ marginBottom: 0 }}>
+                  <div className="row express-transcript-head">
+                    <label htmlFor="express-transcript-input" className="field-label express-transcript-label">
                       손글씨 인식 원문
                     </label>
                     <label
@@ -537,7 +538,7 @@ export function ExpressPanel({
                   <div className="field-label" style={{ color: 'var(--danger)' }}>AI 오류 관찰 제안 (교사 확인 필요)</div>
                   {ex.result.errorObservations.map((obs, i) => (
                     <div key={i} className="evidence-quote err">
-                      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                      <div className="row evidence-obs-head">
                         <Badge
                           label={
                             <>
@@ -546,7 +547,7 @@ export function ExpressPanel({
                           }
                           variant="error"
                         />
-                        <div className="row" style={{ gap: 6 }}>
+                        <div className="row evidence-obs-actions">
                           <button
                             type="button"
                             className={`chip-toggle ${obs.teacherDecision === 'accepted' ? 'status-ok' : ''}`}
@@ -1005,14 +1006,14 @@ export function ExpressPanel({
                 </div>
               ))}
 
-              <div className="row" style={{ marginTop: 12 }}>
+              <div className="row hsteps-inline-add">
                 <input
                   type="text"
                   aria-label="교사 질문 직접 추가"
                   value={customText}
                   onChange={(e) => setCustomText(e.target.value)}
                   placeholder="풀이를 보고 선생님 질문 추가"
-                  style={{ flex: '1 1 200px' }}
+                  className="hsteps-inline-add-input"
                 />
                 <Button
                   label="추가"
@@ -1031,7 +1032,7 @@ export function ExpressPanel({
             </div>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
+          <div className="row hsteps-footer-actions">
             <Button
               label="Express 질문 영수증 발급 (PNG · QR)"
               variant="primary"

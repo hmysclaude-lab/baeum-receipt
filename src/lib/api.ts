@@ -21,6 +21,7 @@ import { gateFigure } from './figure/gate.ts';
 import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
 import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
+import type { LiveItemKey, ReceiptAnswerKey } from './live/protocol.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
 const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
@@ -82,6 +83,23 @@ export function clearLocalStudentCache(): void {
   }
 }
 
+/**
+ * "개인 키로 연결" accounts: when the server answered from the shared pool because the personal key failed,
+ * tell the app shell (App listens for `baeum:ai-notice` and shows a toast).
+ */
+function notifyAiFallback(data: Record<string, unknown>): void {
+  const meta = data?.meta as { personalKeyFailed?: unknown } | undefined;
+  if (meta?.personalKeyFailed !== true || typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent('baeum:ai-notice', {
+      detail: {
+        kind: 'personal-key-fallback',
+        message: '개인 API 키 오류로 공용 AI를 사용했어요. 설정에서 키를 확인해 주세요.',
+      },
+    }),
+  );
+}
+
 async function apiFetch<T>(
   path: string,
   init: RequestInit = {},
@@ -140,6 +158,7 @@ async function apiFetch<T>(
     }
     throw new ApiHttpError(serverError || `요청 실패 (${res.status})`, res.status);
   }
+  notifyAiFallback(data);
   return data as T;
 }
 
@@ -762,9 +781,25 @@ export async function deleteCaseRecord(id: string): Promise<void> {
   }
 }
 
+/** Live solution pad options chosen at issuance (memo pad + co-writing, answer reveal, server-only answer key). */
+export interface IssueReceiptLiveOptions {
+  memoEnabled: boolean;
+  revealAnswers: boolean;
+  answerKey: ReceiptAnswerKey | null;
+}
+
+/** What a student's receipt page needs to open its live pads. Absent when the pad is off for the receipt. */
+export interface PublicReceiptLiveInfo {
+  items: LiveItemKey[];
+  /** Direct Worker WebSocket URL (re.atimath.app goes through Vercel, which does not pass WebSockets). */
+  wsUrl: string;
+  revealAnswers: boolean;
+}
+
 export async function issueShareableReceipt(params: {
   caseId: string | null;
   snapshot: ReceiptSnapshot;
+  live?: IssueReceiptLiveOptions;
 }): Promise<StoredReceipt> {
   const token = await getAccessToken();
   if (token && isSupabaseConfigured) {
@@ -785,6 +820,13 @@ export async function issueShareableReceipt(params: {
         studentLabel: params.snapshot.studentLabel,
         unitLabel: params.snapshot.unitLabel,
         snapshot: params.snapshot,
+        ...(params.live
+          ? {
+              memoEnabled: params.live.memoEnabled,
+              revealAnswers: params.live.revealAnswers,
+              answerKey: params.live.answerKey,
+            }
+          : {}),
       }),
     });
     return {
@@ -852,6 +894,7 @@ export async function fetchPublicReceipt(token: string): Promise<{
   snapshot: ReceiptSnapshot;
   studentChecks: Record<string, boolean>;
   expiresAt: string;
+  live?: PublicReceiptLiveInfo;
 } | null> {
   const normToken = normalizeClientReceiptToken(token);
   // Check local preview receipts first (honoring shareEnabled & expiresAt)

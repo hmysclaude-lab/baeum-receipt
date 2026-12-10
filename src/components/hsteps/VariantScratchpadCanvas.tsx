@@ -15,6 +15,7 @@ import {
   Ellipsis,
   Eraser,
   File as FileIcon,
+  FilePlus2,
   Grid3x3,
   Hand,
   Highlighter,
@@ -72,18 +73,52 @@ import {
   type PadTool,
   type PaperMode,
 } from '../../lib/scratchpad/atimathShortcuts.ts';
+import {
+  cloneHistoryOp,
+  redoLiveHistoryOp,
+  undoLiveHistoryOp,
+  type LiveHistoryOp,
+} from '../../lib/scratchpad/liveHistory.ts';
 import '../../styles/atimath-scratchpad.css';
+
+export interface RemoteCursorPoint {
+  from: string;
+  by: 'student' | 'teacher';
+  x: number;
+  y: number;
+}
 
 export interface VariantScratchpadCanvasProps {
   strokes: VariantStroke[];
   onChange: (next: VariantStroke[]) => void;
   height?: number;
   disabled?: boolean;
+  /** Co-writing mode: op-based undo/redo that only reverts my own operations without erasing remote strokes. */
+  liveMode?: boolean;
+  /** Returns false for strokes this user cannot erase, select, move, or edit (e.g. teacher strokes on student pad). */
+  isStrokeEditable?: (stroke: VariantStroke) => boolean;
+  /** Number of vertically stacked 1000×600 pages (default 1, max 20). */
+  pages?: number;
+  /** Adds one vertical page below the paper; renders the [종이 추가] button when provided. */
+  onAddPage?: () => void;
+  /** Other participants' pointers in normalized space (0..1000 × 0..pages*600). */
+  remoteCursors?: RemoteCursorPoint[];
+  /** Called with normalized pointer coordinates on pointer move/down. */
+  onCursorMove?: (x: number, y: number) => void;
+  /** Called when the pointer leaves the canvas. */
+  onCursorLeave?: () => void;
+  /** Initial pen color for this pad (takes precedence over remembered Reflect ink color, e.g. red for teachers). */
+  defaultPenColor?: string;
+  /** Read-only viewer mode (e.g. replay): hides editing toolbars while keeping paper/zoom/fullscreen. */
+  readOnly?: boolean;
+  /** Accessible label override for the canvas. */
+  ariaLabel?: string;
 }
 
-/* Stored strokes live in a fixed 1000 × 600 space so every saved stroke renders the same at any canvas size. */
+/* Stored strokes live in a fixed 1000 × 600 space per page so every saved stroke renders the same at any canvas size. */
 const NORM_W = 1000;
 const NORM_H = 600;
+const MAX_PAGES = 20;
 const MAX_UNDO_DEPTH = 80;
 const MIN_POINT_STEP = 1.6;
 const PASTE_OFFSET = 20;
@@ -110,6 +145,7 @@ interface TextEditorState {
   color: string;
   fontSize: number;
   editingId?: string;
+  openedAt?: number;
 }
 
 /** Tab-wide object clipboard, so Ctrl+C on one problem's pad pastes into the next one. */
@@ -258,12 +294,20 @@ function strokeDistance(p: Pt, stroke: VariantStroke, ws: number): number {
   }
 }
 
-function eraserHits(strokes: VariantStroke[], from: Pt, to: Pt, radius: number, ws: number, skip: Set<string>): string[] {
+function eraserHits(
+  strokes: VariantStroke[],
+  from: Pt,
+  to: Pt,
+  radius: number,
+  ws: number,
+  skip: Set<string>,
+  canEdit?: (stroke: VariantStroke) => boolean,
+): string[] {
   const hits: string[] = [];
   const dist = Math.hypot(to.x - from.x, to.y - from.y);
   const steps = Math.max(1, Math.ceil(dist / Math.max(2, radius * 0.45)));
   for (const s of strokes) {
-    if (skip.has(s.id) || !s.points.length) continue;
+    if (skip.has(s.id) || !s.points.length || (canEdit && !canEdit(s))) continue;
     const reach = radius + effectiveWidth(s, ws) / 2 + (s.tool === 'arrow' ? arrowHeadLength(s, ws) : 0);
     const b = strokeBounds(s);
     if (
@@ -297,58 +341,85 @@ function translateStroke(stroke: VariantStroke, dx: number, dy: number, id = str
 
 /* ── Painting (page CSS pixels; the caller applies the zoom/pan transform) ─────────────────── */
 
-function drawPaper(ctx: CanvasRenderingContext2D, w: number, h: number, paper: PaperMode, zoom: number) {
+function drawPaper(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  paper: PaperMode,
+  zoom: number,
+  pageCount = 1,
+  pageCssH = h,
+) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, w, h);
-  if (paper === 'blank') return;
-  ctx.save();
-  ctx.lineWidth = 1 / zoom;
-  const vertical = (step: number) => {
-    for (let x = step; x < w; x += step) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, h);
-      ctx.stroke();
+  if (paper !== 'blank') {
+    ctx.save();
+    ctx.lineWidth = 1 / zoom;
+    const vertical = (step: number) => {
+      for (let x = step; x < w; x += step) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, h);
+        ctx.stroke();
+      }
+    };
+    const horizontal = (step: number, origin = step) => {
+      for (let y = origin; y < h; y += step) {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(w, y);
+        ctx.stroke();
+      }
+    };
+    if (paper === 'grid') {
+      const minor = clamp(22 * zoom, 16, 34) / zoom;
+      const major = minor * 4;
+      ctx.setLineDash([1.5 / zoom, 3.5 / zoom]);
+      ctx.strokeStyle = '#dde6f1';
+      vertical(minor);
+      horizontal(minor);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#d6e0ed';
+      vertical(major);
+      horizontal(major);
+    } else {
+      ctx.strokeStyle = '#e7edf4';
+      horizontal(34, 42);
     }
-  };
-  const horizontal = (step: number, origin = step) => {
-    for (let y = origin; y < h; y += step) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(w, y);
-      ctx.stroke();
-    }
-  };
-  if (paper === 'grid') {
-    const minor = clamp(22 * zoom, 16, 34) / zoom;
-    const major = minor * 4;
-    ctx.setLineDash([1.5 / zoom, 3.5 / zoom]);
-    ctx.strokeStyle = '#dde6f1';
-    vertical(minor);
-    horizontal(minor);
-    ctx.setLineDash([]);
-    ctx.strokeStyle = '#d6e0ed';
-    vertical(major);
-    horizontal(major);
-  } else {
-    ctx.strokeStyle = '#e7edf4';
-    horizontal(34, 42);
+    ctx.restore();
   }
-  ctx.restore();
+  if (pageCount > 1) {
+    ctx.save();
+    ctx.strokeStyle = '#b4c3d8';
+    ctx.lineWidth = 1.25 / zoom;
+    ctx.setLineDash([6 / zoom, 5 / zoom]);
+    const fontPx = 11 / zoom;
+    ctx.font = `700 ${fontPx}px sans-serif`;
+    ctx.fillStyle = '#5c6b82';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    for (let p = 1; p < pageCount; p += 1) {
+      const py = p * pageCssH;
+      ctx.beginPath();
+      ctx.moveTo(0, py);
+      ctx.lineTo(w, py);
+      ctx.stroke();
+      ctx.fillText(`${p + 1}쪽`, w - 10 / zoom, py + 6 / zoom);
+    }
+    ctx.restore();
+  }
 }
 
 function drawStroke(
   ctx: CanvasRenderingContext2D,
   stroke: VariantStroke,
-  cssW: number,
-  cssH: number,
+  sx: number,
+  sy: number,
   minPx: number,
   fontFamily: string,
 ) {
   const pts = stroke.points;
   if (!pts.length) return;
-  const sx = cssW / NORM_W;
-  const sy = cssH / NORM_H;
   const ws = Math.sqrt(sx * sy);
   const toPx = (pt: Pt) => ({ x: pt.x * sx, y: pt.y * sy });
   const first = toPx(pts[0]);
@@ -488,10 +559,26 @@ function drawSelectionBox(ctx: CanvasRenderingContext2D, b: Bounds, sx: number, 
 
 /* ── Component ─────────────────────────────────────────────────────────────────────────────── */
 
-export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = false }: VariantScratchpadCanvasProps) {
+export function VariantScratchpadCanvas({
+  strokes,
+  onChange,
+  height,
+  disabled = false,
+  liveMode = false,
+  isStrokeEditable,
+  pages,
+  onAddPage,
+  remoteCursors,
+  onCursorMove,
+  onCursorLeave,
+  defaultPenColor,
+  readOnly = false,
+  ariaLabel,
+}: VariantScratchpadCanvasProps) {
   const memory = useState(readInkMemory)[0];
+  const nonEditable = disabled || readOnly;
   const [tool, setTool] = useState<PadTool>('pen');
-  const [penColor, setPenColor] = useState<string>(memory.penColor ?? PEN_COLORS[0]);
+  const [penColor, setPenColor] = useState<string>(() => defaultPenColor ?? memory.penColor ?? PEN_COLORS[0]);
   const [highlighterColor, setHighlighterColor] = useState<string>(memory.highlighterColor ?? HIGHLIGHTER_COLORS[0]);
   const [penWidth, setPenWidth] = useState<number>(memory.penWidth ?? PEN_WIDTH_DEFAULT);
   const [highlighterWidth, setHighlighterWidth] = useState<number>(memory.highlighterWidth ?? HIGHLIGHTER_WIDTH_DEFAULT);
@@ -523,6 +610,8 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
   strokesRef.current = strokes;
   const undoRef = useRef<VariantStroke[][]>([]);
   const redoRef = useRef<VariantStroke[][]>([]);
+  const liveUndoRef = useRef<LiveHistoryOp[]>([]);
+  const liveRedoRef = useRef<LiveHistoryOp[]>([]);
   const gestureRef = useRef<Gesture | null>(null);
   const touchesRef = useRef(new Map<number, { x: number; y: number }>());
   const penDownRef = useRef(false);
@@ -532,26 +621,36 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
   const fontFamilyRef = useRef('"Pretendard", "Noto Sans KR", sans-serif');
   const frameRef = useRef(0);
 
+  const canEditStroke = useCallback(
+    (stroke: VariantStroke) => (isStrokeEditable ? isStrokeEditable(stroke) : true),
+    [isStrokeEditable],
+  );
+  const canEditStrokeRef = useRef(canEditStroke);
+  canEditStrokeRef.current = canEditStroke;
+
   const setTextEditor = (next: TextEditorState | null) => {
     textEditorRef.current = next;
     setTextEditorState(next);
   };
 
-  /* Size: the inline pad keeps its historical height rule; fullscreen fits the true 1000×600 page. */
+  /* Size: each page is a true 1000×600 space stacked downward; inline keeps the historical single-page height rule. */
+  const pageCount = Math.max(1, Math.min(MAX_PAGES, Math.round(pages ?? 1)));
+  const totalNormH = NORM_H * pageCount;
   const isFull = fullscreen !== 'off';
   let cssW: number;
-  let cssH: number;
+  let pageCssH: number;
   if (isFull) {
     const availW = Math.max(240, stageSize.w);
     const availH = Math.max(160, stageSize.h);
     cssW = Math.floor(Math.min(availW, availH * (NORM_W / NORM_H)));
-    cssH = Math.floor(cssW * (NORM_H / NORM_W));
+    pageCssH = Math.floor(cssW * (NORM_H / NORM_W));
   } else {
     cssW = Math.max(240, stageSize.w);
-    cssH = height ?? Math.max(300, Math.min(460, Math.round(cssW * (NORM_H / NORM_W))));
+    pageCssH = height ?? Math.max(300, Math.min(460, Math.round(cssW * (NORM_H / NORM_W))));
   }
+  const cssH = pageCssH * pageCount;
   const sx = cssW / NORM_W;
-  const sy = cssH / NORM_H;
+  const sy = pageCssH / NORM_H;
   const ws = Math.sqrt(sx * sy);
 
   const clampView = useCallback(
@@ -579,12 +678,12 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clampView]);
 
-  const effectiveTool: PadTool = spaceHeld || panning ? 'hand' : tool;
+  const effectiveTool: PadTool = readOnly ? 'hand' : spaceHeld || panning ? 'hand' : tool;
   const highlighting = tool === 'highlighter';
   const color = highlighting ? highlighterColor : penColor;
   const width = highlighting ? highlighterWidth : penWidth;
-  const liveIds = new Set(strokes.map((s) => s.id));
-  const selection = selectedIds.filter((id) => liveIds.has(id));
+  const editableLiveIds = new Set(strokes.filter(canEditStroke).map((s) => s.id));
+  const selection = selectedIds.filter((id) => editableLiveIds.has(id));
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
@@ -607,7 +706,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     ctx.fillStyle = '#e9eef5';
     ctx.fillRect(0, 0, cssW, cssH);
     ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.panX, dpr * v.panY);
-    drawPaper(ctx, cssW, cssH, paper, v.zoom);
+    drawPaper(ctx, cssW, cssH, paper, v.zoom, pageCount, pageCssH);
 
     const g = gestureRef.current;
     const erased = g?.kind === 'erase' ? g.hits : null;
@@ -619,9 +718,9 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     for (const s of strokesRef.current) {
       if (erased?.has(s.id) || s.id === editingId) continue;
       const shown = moving && selected.has(s.id) ? translateStroke(s, moving.dx, moving.dy) : s;
-      drawStroke(ctx, shown, cssW, cssH, minPx, font);
+      drawStroke(ctx, shown, sx, sy, minPx, font);
     }
-    if (g?.kind === 'draw') drawStroke(ctx, g.stroke, cssW, cssH, minPx, font);
+    if (g?.kind === 'draw') drawStroke(ctx, g.stroke, sx, sy, minPx, font);
 
     if (selected.size && tool === 'select') {
       const picked = strokesRef.current.filter((s) => selected.has(s.id));
@@ -700,18 +799,40 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
 
   /* ── History ───────────────────────────────────────────────────────────────── */
 
-  const syncHistory = () => setHistory({ undo: undoRef.current.length, redo: redoRef.current.length });
-  const commit = (next: VariantStroke[], record = true) => {
+  const syncHistory = () =>
+    setHistory(
+      liveMode
+        ? { undo: liveUndoRef.current.length, redo: liveRedoRef.current.length }
+        : { undo: undoRef.current.length, redo: redoRef.current.length },
+    );
+  const commit = (next: VariantStroke[], op?: LiveHistoryOp, record = true) => {
     if (record) {
-      undoRef.current = [...undoRef.current.slice(-(MAX_UNDO_DEPTH - 1)), strokesRef.current];
-      redoRef.current = [];
+      if (liveMode) {
+        if (op) {
+          liveUndoRef.current = [...liveUndoRef.current.slice(-(MAX_UNDO_DEPTH - 1)), cloneHistoryOp(op)];
+          liveRedoRef.current = [];
+        }
+      } else {
+        undoRef.current = [...undoRef.current.slice(-(MAX_UNDO_DEPTH - 1)), strokesRef.current];
+        redoRef.current = [];
+      }
     }
     strokesRef.current = next;
     onChange(next);
     syncHistory();
   };
   const undo = () => {
-    if (disabled) return;
+    if (nonEditable) return;
+    if (liveMode) {
+      if (!liveUndoRef.current.length) return;
+      const entry = liveUndoRef.current[liveUndoRef.current.length - 1];
+      liveUndoRef.current = liveUndoRef.current.slice(0, -1);
+      liveRedoRef.current = [...liveRedoRef.current, entry];
+      const next = undoLiveHistoryOp(strokesRef.current, entry, canEditStrokeRef.current);
+      setSelectedIds([]);
+      commit(next, undefined, false);
+      return;
+    }
     const current = strokesRef.current;
     let prev: VariantStroke[] | undefined;
     if (undoRef.current.length) {
@@ -723,20 +844,37 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (!prev) return;
     redoRef.current = [...redoRef.current, current];
     setSelectedIds([]);
-    commit(prev, false);
+    commit(prev, undefined, false);
   };
   const redo = () => {
-    if (disabled || !redoRef.current.length) return;
+    if (nonEditable) return;
+    if (liveMode) {
+      if (!liveRedoRef.current.length) return;
+      const entry = liveRedoRef.current[liveRedoRef.current.length - 1];
+      liveRedoRef.current = liveRedoRef.current.slice(0, -1);
+      liveUndoRef.current = [...liveUndoRef.current, entry];
+      const next = redoLiveHistoryOp(strokesRef.current, entry, canEditStrokeRef.current);
+      setSelectedIds([]);
+      commit(next, undefined, false);
+      return;
+    }
+    if (!redoRef.current.length) return;
     const next = redoRef.current[redoRef.current.length - 1];
     redoRef.current = redoRef.current.slice(0, -1);
     undoRef.current = [...undoRef.current, strokesRef.current];
     setSelectedIds([]);
-    commit(next, false);
+    commit(next, undefined, false);
   };
   const clearAll = () => {
-    if (disabled || !strokesRef.current.length) return;
+    if (nonEditable || !strokesRef.current.length) return;
+    const removable = strokesRef.current.filter(canEditStrokeRef.current);
+    if (!removable.length) return;
+    const removeIds = new Set(removable.map((s) => s.id));
     setSelectedIds([]);
-    commit([]);
+    commit(
+      strokesRef.current.filter((s) => !removeIds.has(s.id)),
+      { kind: 'erase', strokes: removable },
+    );
   };
 
   /* ── Tools, colours, widths ────────────────────────────────────────────────── */
@@ -761,7 +899,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       writeInkMemory({ highlighterColor: value });
     } else {
       setPenColor(value);
-      writeInkMemory({ penColor: value });
+      if (!defaultPenColor) writeInkMemory({ penColor: value });
     }
   };
   const pickWidth = (value: number) => {
@@ -787,9 +925,15 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
 
   const deleteSelection = () => {
     const ids = new Set(selectionRef.current);
-    if (!ids.size || disabled) return;
+    if (!ids.size || nonEditable) return;
+    const removable = strokesRef.current.filter((s) => ids.has(s.id) && canEditStrokeRef.current(s));
+    if (!removable.length) return;
+    const removeIds = new Set(removable.map((s) => s.id));
     setSelectedIds([]);
-    commit(strokesRef.current.filter((s) => !ids.has(s.id)));
+    commit(
+      strokesRef.current.filter((s) => !removeIds.has(s.id)),
+      { kind: 'erase', strokes: removable },
+    );
   };
   const copySelection = () => {
     const ids = new Set(selectionRef.current);
@@ -798,15 +942,20 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     return picked.length;
   };
   const pasteClipboard = () => {
-    if (!padClipboard.length || disabled) return;
+    if (!padClipboard.length || nonEditable) return;
     const b = groupBounds(padClipboard);
     if (!b) return;
     const dx = clamp(PASTE_OFFSET, -b.minX, NORM_W - b.maxX);
-    const dy = clamp(PASTE_OFFSET, -b.minY, NORM_H - b.maxY);
-    const pasted = padClipboard.map((s) => translateStroke(s, dx, dy, newId()));
+    const dy = clamp(PASTE_OFFSET, -b.minY, totalNormH - b.maxY);
+    const now = Date.now();
+    const pasted = padClipboard.map((s) => {
+      const moved = translateStroke(s, dx, dy, newId());
+      const { author: _ignored, ...rest } = moved;
+      return { ...rest, t0: now, t1: now };
+    });
     // Repeated pastes cascade instead of stacking on one spot.
     padClipboard = pasted.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) }));
-    commit([...strokesRef.current, ...pasted]);
+    commit([...strokesRef.current, ...pasted], { kind: 'add', strokes: pasted });
     setTool('select');
     setSelectedIds(pasted.map((s) => s.id));
   };
@@ -884,16 +1033,17 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     let y = (s.y - v.panY) / v.zoom / sy;
     if (clampToPage) {
       x = clamp(x, 0, NORM_W);
-      y = clamp(y, 0, NORM_H);
+      y = clamp(y, 0, totalNormH);
     }
     return { x: roundCoord(x), y: roundCoord(y) };
   };
   const hitTolerance = () => 12 / (ws * viewRef.current.zoom);
-  const strokeAt = (p: Pt): VariantStroke | undefined => {
+  const strokeAt = (p: Pt, editableOnly = false): VariantStroke | undefined => {
     const tol = hitTolerance();
     const list = strokesRef.current;
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i];
+      if (editableOnly && !canEditStrokeRef.current(s)) continue;
       if (strokeDistance(p, s, ws) <= tol + effectiveWidth(s, ws) / 2) return s;
     }
     return undefined;
@@ -915,13 +1065,13 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       const a = Math.round(Math.atan2(dyPx, dxPx) / (Math.PI / 4)) * (Math.PI / 4);
       return {
         x: roundCoord(clamp(origin.x + (dist * Math.cos(a)) / sx, 0, NORM_W)),
-        y: roundCoord(clamp(origin.y + (dist * Math.sin(a)) / sy, 0, NORM_H)),
+        y: roundCoord(clamp(origin.y + (dist * Math.sin(a)) / sy, 0, totalNormH)),
       };
     }
     const side = Math.max(Math.abs(dxPx), Math.abs(dyPx));
     return {
       x: roundCoord(clamp(origin.x + (Math.sign(dxPx || 1) * side) / sx, 0, NORM_W)),
-      y: roundCoord(clamp(origin.y + (Math.sign(dyPx || 1) * side) / sy, 0, NORM_H)),
+      y: roundCoord(clamp(origin.y + (Math.sign(dyPx || 1) * side) / sy, 0, totalNormH)),
     };
   };
 
@@ -979,7 +1129,10 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (e.pointerType === 'mouse' && e.button === 1) active = 'hand';
     // Once a stylus has written, a lone finger moves the page instead of drawing (palm-safe).
     if (e.pointerType === 'touch' && penSeenRef.current && active !== 'select') active = 'hand';
-    if (disabled && active !== 'hand') return;
+    if (nonEditable && active !== 'hand') return;
+
+    const p = toNorm(e.clientX, e.clientY);
+    if (!nonEditable && onCursorMove) onCursorMove(p.x, p.y);
 
     if (active === 'hand') {
       const v = viewRef.current;
@@ -988,10 +1141,8 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       return;
     }
 
-    const p = toNorm(e.clientX, e.clientY);
-
     if (active === 'select') {
-      const hit = strokeAt(p);
+      const hit = strokeAt(p, true);
       const current = selectionRef.current;
       if (hit && e.shiftKey) {
         setSelectedIds(current.includes(hit.id) ? current.filter((id) => id !== hit.id) : [...current, hit.id]);
@@ -1004,7 +1155,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
         selectionRef.current = ids;
         setSelectedIds(ids);
         const set = new Set(ids);
-        const b = groupBounds(strokesRef.current.filter((s) => set.has(s.id)));
+        const b = groupBounds(strokesRef.current.filter((s) => set.has(s.id) && canEditStrokeRef.current(s)));
         if (b) gestureRef.current = { kind: 'move', id: e.pointerId, start: toNorm(e.clientX, e.clientY, false), dx: 0, dy: 0, bounds: b, moved: false };
       } else {
         setSelectedIds([]);
@@ -1015,12 +1166,13 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     }
 
     if (active === 'text') {
-      const hit = strokeAt(p);
+      const hit = strokeAt(p, true);
+      const openedAt = Date.now();
       if (hit?.tool === 'text') {
         const b = strokeBounds(hit);
-        setTextEditor({ x: b.minX, y: b.minY, value: hit.text ?? '', color: hit.color, fontSize: hit.fontSize ?? TEXT_FONT_SIZE, editingId: hit.id });
+        setTextEditor({ x: b.minX, y: b.minY, value: hit.text ?? '', color: hit.color, fontSize: hit.fontSize ?? TEXT_FONT_SIZE, editingId: hit.id, openedAt });
       } else {
-        setTextEditor({ x: p.x, y: p.y, value: '', color: penColor, fontSize: TEXT_FONT_SIZE });
+        setTextEditor({ x: p.x, y: p.y, value: '', color: penColor, fontSize: TEXT_FONT_SIZE, openedAt });
       }
       try {
         canvas?.releasePointerCapture(e.pointerId);
@@ -1032,7 +1184,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
 
     if (active === 'eraser') {
       const radius = eraserSize / 2 / (ws * viewRef.current.zoom);
-      const hits = new Set(eraserHits(strokesRef.current, p, p, radius, ws, new Set()));
+      const hits = new Set(eraserHits(strokesRef.current, p, p, radius, ws, new Set(), canEditStrokeRef.current));
       eraserCursorRef.current = p;
       gestureRef.current = { kind: 'erase', id: e.pointerId, last: p, hits };
       scheduleRender();
@@ -1042,11 +1194,12 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     const drawTool = active as DrawTool;
     const strokeColor = drawTool === 'highlighter' ? highlighterColor : penColor;
     const strokeWidth = drawTool === 'highlighter' ? highlighterWidth : penWidth;
+    const now = Date.now();
     gestureRef.current = {
       kind: 'draw',
       id: e.pointerId,
       origin: p,
-      stroke: { id: newId(), tool: drawTool, color: strokeColor, width: strokeWidth, points: isShapeTool(drawTool) ? [p, p] : [p] },
+      stroke: { id: newId(), tool: drawTool, color: strokeColor, width: strokeWidth, points: isShapeTool(drawTool) ? [p, p] : [p], t0: now, t1: now },
     };
     scheduleRender();
   };
@@ -1055,9 +1208,13 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (e.pointerType === 'touch' && touchesRef.current.has(e.pointerId)) {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
+    if (!nonEditable && onCursorMove && gestureRef.current?.kind !== 'pinch') {
+      const cp = toNorm(e.clientX, e.clientY, true);
+      onCursorMove(cp.x, cp.y);
+    }
     const g = gestureRef.current;
     if (!g) {
-      if (tool === 'eraser' && e.pointerType !== 'touch') {
+      if (tool === 'eraser' && !nonEditable && e.pointerType !== 'touch') {
         eraserCursorRef.current = toNorm(e.clientX, e.clientY, false);
         scheduleRender();
       }
@@ -1085,7 +1242,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (g.kind === 'move') {
       const p = toNorm(e.clientX, e.clientY, false);
       g.dx = roundCoord(clamp(p.x - g.start.x, -g.bounds.minX, NORM_W - g.bounds.maxX));
-      g.dy = roundCoord(clamp(p.y - g.start.y, -g.bounds.minY, NORM_H - g.bounds.maxY));
+      g.dy = roundCoord(clamp(p.y - g.start.y, -g.bounds.minY, totalNormH - g.bounds.maxY));
       g.moved = g.moved || g.dx !== 0 || g.dy !== 0;
       scheduleRender();
       return;
@@ -1098,7 +1255,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (g.kind === 'erase') {
       const radius = eraserSize / 2 / (ws * viewRef.current.zoom);
       const p = toNorm(e.clientX, e.clientY);
-      for (const id of eraserHits(strokesRef.current, g.last, p, radius, ws, g.hits)) g.hits.add(id);
+      for (const id of eraserHits(strokesRef.current, g.last, p, radius, ws, g.hits, canEditStrokeRef.current)) g.hits.add(id);
       g.last = p;
       eraserCursorRef.current = p;
       scheduleRender();
@@ -1154,7 +1311,17 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (g.kind === 'move') {
       if (!cancelled && g.moved) {
         const ids = new Set(selectionRef.current);
-        commit(strokesRef.current.map((s) => (ids.has(s.id) ? translateStroke(s, g.dx, g.dy) : s)));
+        const before = strokesRef.current.filter((s) => ids.has(s.id) && canEditStrokeRef.current(s));
+        if (before.length) {
+          const after = before.map((s) => translateStroke(s, g.dx, g.dy));
+          const afterById = new Map(after.map((s) => [s.id, s] as const));
+          commit(
+            strokesRef.current.map((s) => afterById.get(s.id) ?? s),
+            { kind: 'update', before, after },
+          );
+        } else {
+          scheduleRender();
+        }
       } else {
         scheduleRender();
       }
@@ -1170,6 +1337,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       if (!cancelled && (rect.maxX - rect.minX > 1 || rect.maxY - rect.minY > 1)) {
         const inside = strokesRef.current
           .filter((s) => {
+            if (!canEditStrokeRef.current(s)) return false;
             const b = strokeBounds(s);
             return !(b.maxX < rect.minX || b.minX > rect.maxX || b.maxY < rect.minY || b.minY > rect.maxY);
           })
@@ -1182,8 +1350,17 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     if (g.kind === 'erase') {
       if (e.pointerType === 'touch') eraserCursorRef.current = null;
       if (!cancelled && g.hits.size) {
-        commit(strokesRef.current.filter((s) => !g.hits.has(s.id)));
-        if (!keepToolActive) chooseTool('pen');
+        const erasedStrokes = strokesRef.current.filter((s) => g.hits.has(s.id) && canEditStrokeRef.current(s));
+        if (erasedStrokes.length) {
+          const removeIds = new Set(erasedStrokes.map((s) => s.id));
+          commit(
+            strokesRef.current.filter((s) => !removeIds.has(s.id)),
+            { kind: 'erase', strokes: erasedStrokes },
+          );
+          if (!keepToolActive) chooseTool('pen');
+        } else {
+          scheduleRender();
+        }
       } else {
         scheduleRender();
       }
@@ -1202,16 +1379,19 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
           return;
         }
       }
-      commit([...strokesRef.current, s]);
-      if (!keepToolActive && AUTO_SWITCH_TOOLS.includes(s.tool as PadTool) && SHAPE_TOOLS.includes(s.tool as PadTool)) {
+      const now = Date.now();
+      const stamped: VariantStroke = { ...s, t0: s.t0 ?? now, t1: Math.max(s.t0 ?? now, now) };
+      commit([...strokesRef.current, stamped], { kind: 'add', strokes: [stamped] });
+      if (!keepToolActive && AUTO_SWITCH_TOOLS.includes(stamped.tool as PadTool) && SHAPE_TOOLS.includes(stamped.tool as PadTool)) {
         setTool('select');
         setPanel(null);
-        setSelectedIds([s.id]);
+        setSelectedIds([stamped.id]);
       }
     }
   };
 
   const onPointerLeave = () => {
+    onCursorLeave?.();
     if (eraserCursorRef.current && !gestureRef.current) {
       eraserCursorRef.current = null;
       scheduleRender();
@@ -1252,8 +1432,14 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     setTextEditor(null);
     const value = state.value.replace(/\s+$/, '');
     const existing = state.editingId ? strokesRef.current.find((s) => s.id === state.editingId) : undefined;
+    if (existing && !canEditStrokeRef.current(existing)) return;
     if (!value.trim()) {
-      if (existing) commit(strokesRef.current.filter((s) => s.id !== existing.id));
+      if (existing) {
+        commit(
+          strokesRef.current.filter((s) => s.id !== existing.id),
+          { kind: 'erase', strokes: [existing] },
+        );
+      }
       return;
     }
     if (existing && existing.text === value) return;
@@ -1272,7 +1458,8 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
     const w = maxW / sx;
     const h = lines.length * state.fontSize * 1.3;
     const x = clamp(state.x, 0, Math.max(0, NORM_W - w));
-    const y = clamp(state.y, 0, Math.max(0, NORM_H - h));
+    const y = clamp(state.y, 0, Math.max(0, totalNormH - h));
+    const now = Date.now();
     const stroke: VariantStroke = {
       id: existing?.id ?? newId(),
       tool: 'text',
@@ -1284,8 +1471,18 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       ],
       text: value,
       fontSize: state.fontSize,
+      ...(existing
+        ? { author: existing.author, t0: existing.t0, t1: existing.t1 }
+        : { t0: state.openedAt ?? now, t1: now }),
     };
-    commit(existing ? strokesRef.current.map((s) => (s.id === existing.id ? stroke : s)) : [...strokesRef.current, stroke]);
+    if (existing) {
+      commit(
+        strokesRef.current.map((s) => (s.id === existing.id ? stroke : s)),
+        { kind: 'update', before: [existing], after: [stroke] },
+      );
+    } else {
+      commit([...strokesRef.current, stroke], { kind: 'add', strokes: [stroke] });
+    }
   }
   useEffect(() => {
     if (!textEditor) return;
@@ -1329,7 +1526,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       redo();
       return;
     }
-    if (disabled) {
+    if (nonEditable) {
       if (e.key === 'Escape' && fullscreen === 'fallback') {
         e.preventDefault();
         setFullscreen('off');
@@ -1337,10 +1534,11 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       return;
     }
     if (cmd && letter === 'a') {
-      if (!strokesRef.current.length) return;
+      const selectable = strokesRef.current.filter(canEditStrokeRef.current).map((s) => s.id);
+      if (!selectable.length) return;
       e.preventDefault();
       setTool('select');
-      setSelectedIds(strokesRef.current.map((s) => s.id));
+      setSelectedIds(selectable);
       return;
     }
     if (cmd && letter === 'c') {
@@ -1403,7 +1601,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       } else {
         chooseTool('pen');
         setPenColor(RGB_PEN_COLORS[rgb]);
-        writeInkMemory({ penColor: RGB_PEN_COLORS[rgb] });
+        if (!defaultPenColor) writeInkMemory({ penColor: RGB_PEN_COLORS[rgb] });
       }
       return;
     }
@@ -1490,9 +1688,9 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
   const moreActive = MORE_TOOLS.includes(tool) ? PAD_TOOLS[tool] : null;
   const MoreIcon = moreActive ? TOOL_ICONS[moreActive.id] : Ellipsis;
   const canStyle = STYLED_TOOLS.includes(tool);
-  const canUndo = !disabled && (history.undo > 0 || strokes.length > 0);
-  const canRedo = !disabled && history.redo > 0;
-  const hasInk = strokes.length > 0;
+  const canUndo = !nonEditable && (liveMode ? history.undo > 0 : history.undo > 0 || strokes.length > 0);
+  const canRedo = !nonEditable && history.redo > 0;
+  const hasInk = strokes.some(canEditStroke);
   const swatches = highlighting ? HIGHLIGHTER_COLORS : PEN_COLORS;
   const widths = highlighting ? HIGHLIGHTER_WIDTHS : PEN_WIDTHS;
   const textPos = textEditor
@@ -1507,33 +1705,96 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
       ref={rootRef}
       className="atx-pad"
       data-fullscreen={isFull ? fullscreen : undefined}
-      data-disabled={disabled || undefined}
+      data-disabled={nonEditable || undefined}
+      data-readonly={readOnly || undefined}
+      data-multipage={pageCount > 1 || undefined}
       onPointerDownCapture={() => {
         lastActivePad = padId;
       }}
     >
       <div ref={stageRef} className="atx-pad-stage">
-        <canvas
-          ref={canvasRef}
-          className="atx-pad-canvas"
-          tabIndex={0}
-          role="img"
-          aria-label="동형문제 필기 연습장 캔버스"
-          aria-roledescription="필기 캔버스"
-          data-tool={disabled ? 'disabled' : effectiveTool}
-          data-panning={panning || undefined}
-          style={{ width: cssW, height: cssH }}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={(e) => onPointerEnd(e, false)}
-          onPointerCancel={(e) => onPointerEnd(e, true)}
-          onLostPointerCapture={(e) => onPointerEnd(e, false)}
-          onPointerLeave={onPointerLeave}
-          onContextMenu={(e) => e.preventDefault()}
-        />
+        <div className="atx-pad-scroll" data-multipage={pageCount > 1 || undefined}>
+          <div className="atx-pad-surface" style={{ width: cssW, height: cssH }}>
+            <canvas
+              ref={canvasRef}
+              className="atx-pad-canvas"
+              tabIndex={0}
+              role="img"
+              aria-label={ariaLabel || '동형문제 필기 연습장 캔버스'}
+              aria-roledescription="필기 캔버스"
+              data-tool={readOnly ? 'hand' : disabled ? 'disabled' : effectiveTool}
+              data-panning={panning || undefined}
+              style={{ width: cssW, height: cssH }}
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={(e) => onPointerEnd(e, false)}
+              onPointerCancel={(e) => onPointerEnd(e, true)}
+              onLostPointerCapture={(e) => onPointerEnd(e, false)}
+              onPointerLeave={onPointerLeave}
+              onContextMenu={(e) => e.preventDefault()}
+            />
+
+            {remoteCursors && remoteCursors.length > 0 && (
+              <div className="atx-pad-cursors" aria-hidden="true">
+                {remoteCursors.map((c) => {
+                  const cx = clamp(view.panX + c.x * sx * view.zoom, 0, cssW);
+                  const cy = clamp(view.panY + c.y * sy * view.zoom, 0, cssH);
+                  const label = c.by === 'teacher' ? '선생님' : '학생';
+                  return (
+                    <div
+                      key={c.from}
+                      className="atx-pad-remote-cursor"
+                      data-role={c.by}
+                      data-remote-cursor={c.by}
+                      style={{ transform: `translate3d(${cx}px, ${cy}px, 0)` }}
+                    >
+                      <span className="atx-pad-remote-dot" />
+                      <span className="atx-pad-remote-tag">{label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {textEditor && textPos && !nonEditable && (
+              <textarea
+                ref={textAreaRef}
+                className="atx-pad-text-editor"
+                aria-label="캔버스 텍스트 입력"
+                placeholder="텍스트 입력 · Enter 확정"
+                rows={Math.max(1, textEditor.value.split('\n').length)}
+                value={textEditor.value}
+                style={{
+                  left: textPos.left,
+                  top: textPos.top,
+                  color: textEditor.color,
+                  fontSize: textEditor.fontSize * sy * view.zoom,
+                }}
+                onChange={(event) => {
+                  const current = textEditorRef.current;
+                  if (current) setTextEditor({ ...current, value: event.target.value });
+                }}
+                onBlur={commitText}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    commitText();
+                    canvasRef.current?.focus({ preventScroll: true });
+                  } else if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setTextEditor(null);
+                    canvasRef.current?.focus({ preventScroll: true });
+                  }
+                }}
+              />
+            )}
+          </div>
+        </div>
 
         {/* 상단 알약 툴바 — 선택·그리기·형광펜·지우개 | 실행 취소·다시 실행 | 단축키 */}
-        <div className="atx-pad-toolbar" role="toolbar" aria-label="필기 도구" aria-disabled={disabled || undefined}>
+        {!readOnly && (
+          <div className="atx-pad-toolbar" role="toolbar" aria-label="필기 도구" aria-disabled={disabled || undefined}>
           {PRIMARY_TOOLS.map((id) => {
             const meta = PAD_TOOLS[id];
             const Icon = TOOL_ICONS[id];
@@ -1599,9 +1860,10 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
             <CircleHelp size={18} aria-hidden="true" />
           </button>
         </div>
+        )}
 
         {/* 우측 가장자리 「도구 더 보기」 — 손(이동)·도형·선·텍스트. 고른 도구가 버튼 아이콘이 된다. */}
-        {!disabled && (
+        {!nonEditable && (
           <div className="atx-pad-more">
             <button
               ref={moreButtonRef}
@@ -1648,7 +1910,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
         )}
 
         {/* 색상·굵기 팝오버 */}
-        {panel === 'style' && canStyle && !disabled && (
+        {panel === 'style' && canStyle && !nonEditable && (
           <div className="atx-pad-panel atx-pad-popover" role="group" aria-label={highlighting ? '형광펜 색상 및 굵기' : '선 색상 및 굵기'} data-tool={highlighting ? 'highlighter' : 'pen'}>
             <strong>{highlighting ? '형광펜 색상' : '선 색상'}</strong>
             <div className="atx-pad-swatches" role="group" aria-label="색상">
@@ -1700,7 +1962,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
         )}
 
         {/* 지우개 설정 */}
-        {panel === 'eraser' && tool === 'eraser' && !disabled && (
+        {panel === 'eraser' && tool === 'eraser' && !nonEditable && (
           <div className="atx-pad-panel atx-pad-popover" role="group" aria-label="지우개 설정" data-tool="eraser">
             <label className="atx-pad-eraser-size">
               <strong>지우개 크기</strong>
@@ -1760,34 +2022,38 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
         {/* 하단 바 — 색상·잠금·종이 | 선택 · 확대/축소 · 전체 화면 · 전체 지우기 (모바일은 버튼 하나 뒤로 접힘) */}
         <div className="atx-pad-bottom atx-pad-popover" role="group" aria-label="연습장 도구 모음" data-mobile-open={mobileOpen}>
           <div className="atx-pad-bottom-group">
-            <button
-              type="button"
-              className="atx-pad-icon atx-pad-trigger"
-              aria-label={tool === 'eraser' ? '지우개 설정' : '색상 및 굵기 설정'}
-              aria-expanded={panel !== null}
-              data-active={panel !== null}
-              disabled={disabled || (!canStyle && tool !== 'eraser')}
-              title={tool === 'eraser' ? '지우개 크기' : canStyle ? '색상 · 굵기' : '그리기 도구에서 색상을 설정할 수 있어요'}
-              onClick={() => {
-                setHelpOpen(false);
-                setPanel((p) => (p ? null : tool === 'eraser' ? 'eraser' : 'style'));
-              }}
-            >
-              <Palette size={17} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="atx-pad-icon"
-              aria-label="선택한 도구 유지하기 - Q"
-              aria-pressed={keepToolActive}
-              data-active={keepToolActive}
-              disabled={disabled}
-              title={keepToolActive ? '선택한 도구 유지 (Q) · 켜짐' : '선택한 도구 유지 (Q) · 꺼짐: 도형은 그린 뒤 선택, 지우개는 펜으로'}
-              onClick={() => setKeepToolActive((v) => !v)}
-            >
-              {keepToolActive ? <Lock size={16} aria-hidden="true" /> : <LockOpen size={16} aria-hidden="true" />}
-            </button>
-            <span className="atx-pad-bottom-divider" aria-hidden="true" />
+            {!readOnly && (
+              <>
+                <button
+                  type="button"
+                  className="atx-pad-icon atx-pad-trigger"
+                  aria-label={tool === 'eraser' ? '지우개 설정' : '색상 및 굵기 설정'}
+                  aria-expanded={panel !== null}
+                  data-active={panel !== null}
+                  disabled={disabled || (!canStyle && tool !== 'eraser')}
+                  title={tool === 'eraser' ? '지우개 크기' : canStyle ? '색상 · 굵기' : '그리기 도구에서 색상을 설정할 수 있어요'}
+                  onClick={() => {
+                    setHelpOpen(false);
+                    setPanel((p) => (p ? null : tool === 'eraser' ? 'eraser' : 'style'));
+                  }}
+                >
+                  <Palette size={17} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  className="atx-pad-icon"
+                  aria-label="선택한 도구 유지하기 - Q"
+                  aria-pressed={keepToolActive}
+                  data-active={keepToolActive}
+                  disabled={disabled}
+                  title={keepToolActive ? '선택한 도구 유지 (Q) · 켜짐' : '선택한 도구 유지 (Q) · 꺼짐: 도형은 그린 뒤 선택, 지우개는 펜으로'}
+                  onClick={() => setKeepToolActive((v) => !v)}
+                >
+                  {keepToolActive ? <Lock size={16} aria-hidden="true" /> : <LockOpen size={16} aria-hidden="true" />}
+                </button>
+                <span className="atx-pad-bottom-divider" aria-hidden="true" />
+              </>
+            )}
             <div className="atx-pad-paper" role="radiogroup" aria-label="종이">
               {PAPER_ITEMS.map(({ id, label, icon: Icon }) => (
                 <button
@@ -1807,7 +2073,7 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
             </div>
           </div>
           <div className="atx-pad-bottom-group">
-            {selection.length > 0 && !disabled ? (
+            {selection.length > 0 && !nonEditable ? (
               <>
                 <span className="atx-pad-select-count" aria-label={`${selection.length}개 선택됨`}>
                   {selection.length}
@@ -1843,10 +2109,14 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
             >
               {isFull ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
             </button>
-            <span className="atx-pad-bottom-divider" aria-hidden="true" />
-            <button type="button" className="atx-pad-icon" data-danger="true" aria-label="전체 지우기" title="전체 지우기" disabled={disabled || !hasInk} onClick={clearAll}>
-              <Trash2 size={17} aria-hidden="true" />
-            </button>
+            {!readOnly && (
+              <>
+                <span className="atx-pad-bottom-divider" aria-hidden="true" />
+                <button type="button" className="atx-pad-icon" data-danger="true" aria-label="전체 지우기" title="전체 지우기" disabled={disabled || !hasInk} onClick={clearAll}>
+                  <Trash2 size={17} aria-hidden="true" />
+                </button>
+              </>
+            )}
           </div>
         </div>
         <button
@@ -1862,41 +2132,22 @@ export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = 
         >
           {mobileOpen ? <X size={21} aria-hidden="true" /> : <Palette size={21} aria-hidden="true" />}
         </button>
-
-        {textEditor && textPos && !disabled && (
-          <textarea
-            ref={textAreaRef}
-            className="atx-pad-text-editor"
-            aria-label="캔버스 텍스트 입력"
-            placeholder="텍스트 입력 · Enter 확정"
-            rows={Math.max(1, textEditor.value.split('\n').length)}
-            value={textEditor.value}
-            style={{
-              left: textPos.left,
-              top: textPos.top,
-              color: textEditor.color,
-              fontSize: textEditor.fontSize * sy * view.zoom,
-            }}
-            onChange={(event) => {
-              const current = textEditorRef.current;
-              if (current) setTextEditor({ ...current, value: event.target.value });
-            }}
-            onBlur={commitText}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                commitText();
-                canvasRef.current?.focus({ preventScroll: true });
-              } else if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                setTextEditor(null);
-                canvasRef.current?.focus({ preventScroll: true });
-              }
-            }}
-          />
-        )}
       </div>
+
+      {onAddPage && !readOnly && (
+        <div className="atx-pad-footer">
+          <span className="atx-pad-page-info">종이 {pageCount}쪽</span>
+          <button
+            type="button"
+            className="atx-pad-add-page-btn"
+            disabled={disabled || pageCount >= MAX_PAGES}
+            onClick={onAddPage}
+          >
+            <FilePlus2 size={15} aria-hidden="true" />
+            <span>{pageCount >= MAX_PAGES ? '최대 20쪽' : '종이 추가'}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }

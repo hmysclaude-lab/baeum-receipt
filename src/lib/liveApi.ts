@@ -1,0 +1,108 @@
+import { getAccessToken } from './supabase.ts';
+import type { ClientMsg, LiveItemKey, LiveLogEntry, LiveRoomState, ServerMsg } from './live/protocol.ts';
+
+/**
+ * REST side of live solutions (teacher inbox, workspace + replay log, tickets; student HTTP fallback).
+ * The realtime side is src/lib/live/useLiveSolution.ts.
+ */
+
+export interface SubmissionItemSummary {
+  key: LiveItemKey;
+  submittedAt: string | null;
+  submitCount: number;
+  /** Auto-grade of the last submission (null = needs the teacher). */
+  correct: boolean | null;
+  teacherVerdict: 'correct' | 'wrong' | null;
+  lastStudentAt: string | null;
+  strokeCount: number;
+}
+
+export interface SubmissionSummary {
+  receiptId: string;
+  caseId: string | null;
+  serialNo: string;
+  stage: string;
+  studentLabel: string;
+  unitLabel: string;
+  createdAt: string;
+  expiresAt: string;
+  shareEnabled: boolean;
+  memoEnabled: boolean;
+  revealAnswers: boolean;
+  items: SubmissionItemSummary[];
+}
+
+export interface LiveWorkspace {
+  receiptId: string;
+  serialNo: string;
+  studentLabel: string;
+  unitLabel: string;
+  items: LiveItemKey[];
+  state: LiveRoomState;
+  /** Append-only edit history for replay (`buildReplay`). */
+  log: LiveLogEntry[];
+}
+
+export class LiveApiError extends Error {
+  override readonly name = 'LiveApiError';
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function call<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  if (auth) {
+    const token = await getAccessToken();
+    if (!token) throw new LiveApiError('로그인이 필요합니다.', 401);
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers });
+  } catch {
+    throw new LiveApiError('서버와 연결이 끊어졌습니다. 네트워크 상태를 확인해 주세요.', 0);
+  }
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) throw new LiveApiError(String(data.error || `요청 실패 (${res.status})`), res.status);
+  return data as T;
+}
+
+/** Teacher inbox (제출함): every receipt with the memo pad on, newest activity first. */
+export async function fetchSubmissions(): Promise<SubmissionSummary[]> {
+  const res = await call<{ items: SubmissionSummary[] }>('/api/receipts/submissions');
+  return res.items || [];
+}
+
+/** Full state + replay log of one receipt, for the teacher view. */
+export function fetchLiveWorkspace(receiptId: string): Promise<LiveWorkspace> {
+  return call<LiveWorkspace>(`/api/receipts/${encodeURIComponent(receiptId)}/live/workspace`);
+}
+
+/** Short-lived (60 s) WebSocket URL for the teacher to join a receipt's room. */
+export async function fetchTeacherLiveUrl(receiptId: string): Promise<string> {
+  const res = await call<{ wsUrl: string }>(`/api/receipts/${encodeURIComponent(receiptId)}/live/ticket`, { method: 'POST' });
+  return res.wsUrl;
+}
+
+/** Teacher toggles on an issued receipt. Turning sharing off deletes the student's solution (retention rule). */
+export function patchReceiptLive(
+  receiptId: string,
+  patch: { revealAnswers?: boolean; memoEnabled?: boolean },
+): Promise<{ ok: true; revealAnswers: boolean; memoEnabled: boolean }> {
+  return call(`/api/receipts/${encodeURIComponent(receiptId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+/** Student HTTP fallback when WebSockets are blocked: send queued messages, receive what the room would push. */
+export async function exchangeStudentLive(token: string, msgs: ClientMsg[]): Promise<ServerMsg[]> {
+  const res = await call<{ replies: ServerMsg[] }>(
+    `/api/public/receipts/${encodeURIComponent(token)}/live`,
+    { method: 'POST', body: JSON.stringify({ msgs }) },
+    false,
+  );
+  return res.replies || [];
+}

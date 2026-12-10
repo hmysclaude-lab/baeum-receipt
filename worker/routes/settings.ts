@@ -10,6 +10,7 @@ import {
 import { jsonResponse } from '../securityHeaders.ts';
 import { callAnthropicMessages } from '../ai/anthropic.ts';
 import { callPersonalGeminiApi } from '../ai/vertex.ts';
+import { resolvePersonalKeyModel } from '../ai/waterfall.ts';
 import {
   CLAUDE_PRESET_IDS,
   DEFAULT_TEACHING_LINK_LABEL,
@@ -70,7 +71,7 @@ export async function handleSettingsRoute(
   if (subpath === '/preferences' && request.method === 'GET') {
     const res = await sbAdminFetch(
       env,
-      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(user.id)}&select=preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label`,
+      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(user.id)}&select=preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label,reveal_answers_default,personal_key_first`,
     );
     if (!res.ok) {
       return jsonResponse({ error: '계정 환경설정을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.' }, 503);
@@ -82,6 +83,8 @@ export async function handleSettingsRoute(
       allow_fallback?: boolean | null;
       teaching_link_url?: string | null;
       teaching_link_label?: string | null;
+      reveal_answers_default?: boolean | null;
+      personal_key_first?: boolean | null;
     }>;
     const r = rows[0];
     const preferredProvider: PreferredAiProvider =
@@ -93,6 +96,8 @@ export async function handleSettingsRoute(
       allowFallback: r?.allow_fallback !== false,
       teachingLinkUrl: sanitizeTeachingLinkUrl(r?.teaching_link_url) || DEFAULT_TEACHING_LINK_URL,
       teachingLinkLabel: sanitizeTeachingLinkLabel(r?.teaching_link_label || DEFAULT_TEACHING_LINK_LABEL),
+      revealAnswersDefault: r?.reveal_answers_default === true,
+      personalKeyFirst: r?.personal_key_first === true,
     };
     return jsonResponse({ ok: true, preferences, userRole: user.role });
   }
@@ -175,6 +180,29 @@ export async function handleSettingsRoute(
       patch.teaching_link_label = sanitizeTeachingLinkLabel(body.teachingLinkLabel ?? DEFAULT_TEACHING_LINK_LABEL);
     }
 
+    if (body.revealAnswersDefault !== undefined) {
+      if (typeof body.revealAnswersDefault !== 'boolean') {
+        return jsonResponse({ error: 'revealAnswersDefault 값은 true 또는 false여야 합니다.' }, 400);
+      }
+      patch.reveal_answers_default = body.revealAnswersDefault;
+    }
+
+    if (body.personalKeyFirst !== undefined) {
+      if (typeof body.personalKeyFirst !== 'boolean') {
+        return jsonResponse({ error: 'personalKeyFirst 값은 true 또는 false여야 합니다.' }, 400);
+      }
+      if (body.personalKeyFirst) {
+        const keysRes = await sbAdminFetch(
+          env,
+          `/rest/v1/teacher_api_keys?teacher_id=eq.${encodeURIComponent(user.id)}&select=provider&limit=1`,
+        );
+        if (!keysRes.ok) return jsonResponse({ error: '개인 API 키 정보를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.' }, 503);
+        const keys = (await keysRes.json().catch(() => [])) as unknown[];
+        if (!keys.length) return jsonResponse({ error: '먼저 개인 API 키를 등록해 주세요.' }, 400);
+      }
+      patch.personal_key_first = body.personalKeyFirst;
+    }
+
     const res = await sbAdminFetch(env, '/rest/v1/teacher_profiles?on_conflict=id', {
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
@@ -190,6 +218,8 @@ export async function handleSettingsRoute(
       allow_fallback?: boolean | null;
       teaching_link_url?: string | null;
       teaching_link_label?: string | null;
+      reveal_answers_default?: boolean | null;
+      personal_key_first?: boolean | null;
     }>;
     const r = savedRows[0];
     const preferences: TeacherPreferences = {
@@ -200,6 +230,8 @@ export async function handleSettingsRoute(
       allowFallback: r?.allow_fallback !== false,
       teachingLinkUrl: sanitizeTeachingLinkUrl(r?.teaching_link_url) || DEFAULT_TEACHING_LINK_URL,
       teachingLinkLabel: sanitizeTeachingLinkLabel(r?.teaching_link_label || DEFAULT_TEACHING_LINK_LABEL),
+      revealAnswersDefault: r?.reveal_answers_default === true,
+      personalKeyFirst: r?.personal_key_first === true,
     };
     return jsonResponse({ ok: true, preferences });
   }
@@ -241,11 +273,13 @@ export async function handleSettingsRoute(
 
     if (body.testBeforeSave === true) {
       const deadlineMs = Date.now() + 15_000;
+      // Test with exactly the model the AI calls will use (account Claude choice when the key has no model).
+      const testModel = await resolvePersonalKeyModel(env, user.id, user.role ?? undefined, provider, modelOverride);
       try {
         if (provider === 'anthropic') {
           await callAnthropicMessages({
             apiKey,
-            model: modelOverride || env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5',
+            model: testModel,
             system: 'JSON {"ok":true}만 출력한다.',
             userPrompt: '연결 확인',
             maxTokens: 64,
@@ -255,7 +289,7 @@ export async function handleSettingsRoute(
         } else {
           await callPersonalGeminiApi({
             apiKey,
-            model: modelOverride || 'gemini-2.5-pro',
+            model: testModel,
             system: 'JSON {"ok":true}만 출력한다.',
             userPrompt: '연결 확인',
             timeoutMs: 15_000,
@@ -305,7 +339,18 @@ export async function handleSettingsRoute(
       { method: 'DELETE' },
     );
     if (!res.ok) return jsonResponse({ error: '키 삭제에 실패했습니다.' }, 500);
-    return jsonResponse({ ok: true, deleted: provider });
+    // Last key gone: "개인 키로 연결" can no longer work, so turn it off.
+    let personalKeyFirst: boolean | undefined;
+    const left = await sbAdminFetch(env, `/rest/v1/teacher_api_keys?teacher_id=eq.${encodeURIComponent(user.id)}&select=provider&limit=1`);
+    if (left.ok && !((await left.json().catch(() => [1])) as unknown[]).length) {
+      const off = await sbAdminFetch(env, `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(user.id)}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ personal_key_first: false }),
+      });
+      if (off.ok) personalKeyFirst = false;
+    }
+    return jsonResponse({ ok: true, deleted: provider, ...(personalKeyFirst === false ? { personalKeyFirst } : {}) });
   }
 
   return jsonResponse({ error: '알 수 없는 설정 경로입니다.' }, 404);

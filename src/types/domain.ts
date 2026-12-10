@@ -17,6 +17,10 @@ export interface TeacherPreferences {
   allowFallback: boolean;
   teachingLinkUrl: string;
   teachingLinkLabel: string;
+  /** Default for new receipts: show students ○/✕ and the answer right after they submit. */
+  revealAnswersDefault?: boolean;
+  /** "개인 키로 연결": call the teacher's own API key before the shared Claude/Vertex pool (falls back on failure). */
+  personalKeyFirst?: boolean;
 }
 
 export interface VariantStrokePoint {
@@ -32,6 +36,11 @@ export interface VariantStroke {
   points: VariantStrokePoint[];
   text?: string;
   fontSize?: number;
+  /** Live receipt pads: who drew it (server-stamped; see src/lib/live/protocol.ts). */
+  author?: 'student' | 'teacher';
+  /** Live receipt pads: pen-down / pen-up time (ms epoch) for stroke-order replay. */
+  t0?: number;
+  t1?: number;
 }
 
 export interface VariantAttemptState {
@@ -433,6 +442,10 @@ export interface MemberSummary {
   role: 'master' | 'teacher' | null;
   source: 'master-role' | 'master-email' | 'approved' | 'allowlist' | null;
   decidedAt: string | null;
+  /** Providers the member saved a personal API key for (never the key or its mask). */
+  personalKeys?: Array<'anthropic' | 'gemini'>;
+  /** Member uses "개인 키로 연결" (personal key first). */
+  personalKeyFirst?: boolean;
 }
 
 export interface AiProviderStatus {
@@ -462,6 +475,11 @@ export interface AiProviderStatus {
     anthropicMask: string | null;
     geminiSaved: boolean;
     geminiMask: string | null;
+    /** Model saved with each personal key (null = provider default). */
+    anthropicModel?: string | null;
+    geminiModel?: string | null;
+    /** True when "개인 키로 연결" is on and a usable personal key exists. */
+    preferredFirst?: boolean;
   };
   teacherDailyUsed: number;
   teacherDailyLimit: number;
@@ -474,4 +492,6 @@ export interface AiResponseMeta {
   provider: 'anthropic' | 'vertex' | 'byok_anthropic' | 'byok_gemini';
   model: string;
   fallbackFrom?: string[];
+  /** Personal-key-first account whose own key failed; this answer came from the shared pool. */
+  personalKeyFailed?: boolean;
 }

@@ -33,6 +33,22 @@ function providerLabel(providers: string[]): string {
   return providers.map((p) => (p === 'google' ? 'Google' : p === 'email' ? '이메일' : p)).join('·');
 }
 
+function personalKeyBadge(m: MemberSummary) {
+  const keys = Array.isArray(m.personalKeys) ? m.personalKeys : [];
+  if (keys.length === 0) return null;
+  const names = [
+    keys.includes('anthropic') ? 'Claude' : null,
+    keys.includes('gemini') ? 'Gemini' : null,
+  ]
+    .filter((x): x is string => Boolean(x))
+    .join('/');
+  if (!names) return null;
+  const label = m.personalKeyFirst
+    ? `개인 키 연결 중 · ${names} · 우선`
+    : `개인 키 연결 중 · ${names}`;
+  return <Badge label={label} variant={m.personalKeyFirst ? 'info' : 'neutral'} />;
+}
+
 function stateBadge(m: MemberSummary) {
   if (m.role === 'master') return <Badge label="마스터" variant="info" />;
   if (m.state === 'approved') {
@@ -239,19 +255,21 @@ export function MemberApprovalPanel({
         </div>
 
         <div className="member-filter-bar">
-          <SegmentedControl
-            label="회원 상태 필터"
-            size="md"
-            value={filter}
-            onChange={(val) =>
-              setFilter(val === 'approved' || val === 'rejected' || val === 'all' ? val : 'pending')
-            }
-          >
-            <SegmentedControlItem value="pending" label={`대기 ${counts.pending}`} />
-            <SegmentedControlItem value="approved" label={`승인 ${counts.approved}`} />
-            <SegmentedControlItem value="rejected" label={`거절 ${counts.rejected}`} />
-            <SegmentedControlItem value="all" label={`전체 ${counts.all}`} />
-          </SegmentedControl>
+          <div className="member-filter-scroll">
+            <SegmentedControl
+              label="회원 상태 필터"
+              size="md"
+              value={filter}
+              onChange={(val) =>
+                setFilter(val === 'approved' || val === 'rejected' || val === 'all' ? val : 'pending')
+              }
+            >
+              <SegmentedControlItem value="pending" label={`대기 ${counts.pending}`} />
+              <SegmentedControlItem value="approved" label={`승인 ${counts.approved}`} />
+              <SegmentedControlItem value="rejected" label={`거절 ${counts.rejected}`} />
+              <SegmentedControlItem value="all" label={`전체 ${counts.all}`} />
+            </SegmentedControl>
+          </div>
 
           <div className="member-search-wrap">
             <Search size={15} className="member-search-icon" aria-hidden="true" />
@@ -293,31 +311,34 @@ export function MemberApprovalPanel({
             isCompact
           />
         ) : (
-          <List hasDividers density="balanced" edge="flush">
-            {visible.map((m) => (
-              <ListItem
-                key={m.id}
-                itemKey={m.id}
-                align="start"
-                label={
-                  <span className="member-label">
-                    <strong>{m.name || m.email}</strong>
-                    {stateBadge(m)}
-                  </span>
-                }
-                description={
-                  <span className="member-meta">
-                    {m.name ? `${m.email} · ` : ''}
-                    {providerLabel(m.providers) ? `${providerLabel(m.providers)} 로그인 · ` : ''}
-                    가입 {formatKst(m.createdAt)}
-                    {m.lastSignInAt ? ` · 최근 로그인 ${formatKst(m.lastSignInAt)}` : ''}
-                    {m.decidedAt ? ` · 처리 ${formatKst(m.decidedAt)}` : ''}
-                  </span>
-                }
-                endContent={actionsFor(m)}
-              />
-            ))}
-          </List>
+          <div className="member-list-wrap">
+            <List hasDividers density="balanced" edge="flush">
+              {visible.map((m) => (
+                <ListItem
+                  key={m.id}
+                  itemKey={m.id}
+                  align="start"
+                  label={
+                    <span className="member-label">
+                      <strong>{m.name || m.email}</strong>
+                      {stateBadge(m)}
+                      {personalKeyBadge(m)}
+                    </span>
+                  }
+                  description={
+                    <span className="member-meta">
+                      {m.name ? `${m.email} · ` : ''}
+                      {providerLabel(m.providers) ? `${providerLabel(m.providers)} 로그인 · ` : ''}
+                      가입 {formatKst(m.createdAt)}
+                      {m.lastSignInAt ? ` · 최근 로그인 ${formatKst(m.lastSignInAt)}` : ''}
+                      {m.decidedAt ? ` · 처리 ${formatKst(m.decidedAt)}` : ''}
+                    </span>
+                  }
+                  endContent={actionsFor(m)}
+                />
+              ))}
+            </List>
+          </div>
         )}
 
         {unconfirmedCount > 0 && (

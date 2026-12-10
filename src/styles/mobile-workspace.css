@@ -1,0 +1,1105 @@
+/*
+ * Phone layout for the teacher H-STEPS workspace and photo capture/crop (owner: agy session A, w1:p27).
+ * Loaded after base stylesheets. Phones = max-width 599px; Galaxy Z Fold unfolded (673px) keeps the tablet layout.
+ * Uses Astryx design tokens exclusively (no raw hex colors or px outside media boundaries).
+ * See docs/agy/TASK-MOBILE-UX.md.
+ */
+
+/* ===== Base rules for agy A owned components (all viewports) ===== */
+
+.hsteps-workspace {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hsteps-workspace .card,
+.hsteps-workspace .q-card,
+.hsteps-workspace .q-guide,
+.hsteps-workspace .evidence-quote,
+.hsteps-workspace .variant-card,
+.hsteps-workspace .variant-prompt-box,
+.hsteps-workspace .variant-solve-box,
+.hsteps-workspace .variant-batch-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hsteps-workspace .grid-2 > *,
+.hsteps-workspace .row > * {
+  min-width: 0;
+}
+
+/* Math, code, tables, URLs and SVG figures never cause horizontal page scroll */
+.hsteps-workspace .math-display-block,
+.hsteps-workspace .katex-display,
+.curriculum-modal-box .math-display-block {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-block: var(--spacing-1);
+}
+
+.hsteps-workspace .math-inline {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.hsteps-workspace pre,
+.hsteps-workspace code,
+.hsteps-workspace .variant-figure-text,
+.hsteps-workspace .evidence-quote blockquote {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.hsteps-workspace table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hsteps-workspace .ac-figure {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.hsteps-workspace .ac-figure svg,
+.hsteps-workspace .ac-figure img {
+  max-width: 100%;
+  height: auto;
+}
+
+.hsteps-workspace .meta-tag,
+.hsteps-workspace .scan-signal-chip {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* Unit bar */
+.unit-bar-label {
+  font-weight: var(--font-weight-bold);
+}
+
+.unit-bar-school-level {
+  font-size: var(--font-size-xs);
+}
+
+.unit-bar-actions {
+  gap: var(--spacing-2);
+}
+
+.unit-bar-chain {
+  flex-basis: 100%;
+  padding-top: var(--spacing-3);
+  border-top: thin solid var(--hairline);
+  font-size: var(--font-size-sm);
+}
+
+.unit-bar-chain-tags {
+  gap: var(--spacing-1-5);
+  margin-bottom: var(--spacing-2);
+}
+
+.unit-bar-chain-current {
+  background: var(--ink);
+  color: var(--color-on-accent);
+}
+
+/* Photo capture & action bars */
+.photo-capture-actions {
+  margin-top: var(--spacing-3);
+  gap: var(--spacing-2);
+}
+
+.photo-capture-hint {
+  margin: var(--spacing-2) 0 0;
+}
+
+.hsteps-action-row {
+  margin-bottom: var(--spacing-4);
+  gap: var(--spacing-2);
+}
+
+.reflect-gen-actions {
+  margin-top: var(--spacing-3);
+  margin-bottom: 0;
+}
+
+.hsteps-banner-wrap {
+  margin-bottom: var(--spacing-4);
+}
+
+.hsteps-banner-actions {
+  margin-top: var(--spacing-1);
+}
+
+.prereq-item-card {
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: var(--radius-element);
+  background: var(--soft);
+  border: thin solid var(--color-accent-muted);
+}
+
+.prereq-item-head {
+  gap: var(--spacing-1-5);
+  margin-bottom: var(--spacing-1);
+}
+
+.prereq-item-concept {
+  font-size: var(--font-size-sm);
+}
+
+.hsteps-inline-add {
+  margin-top: var(--spacing-3);
+  gap: var(--spacing-2);
+}
+
+.hsteps-inline-add-input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.hsteps-footer-actions {
+  justify-content: space-between;
+  margin-top: var(--spacing-2);
+  gap: var(--spacing-2);
+}
+
+.hsteps-footer-secondary,
+.hsteps-footer-primary-group {
+  gap: var(--spacing-2);
+}
+
+.express-transcript-head {
+  justify-content: space-between;
+  margin-bottom: var(--spacing-1);
+}
+
+.express-transcript-label {
+  margin-bottom: 0;
+}
+
+.evidence-obs-head {
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
+
+.evidence-obs-actions {
+  gap: var(--spacing-1-5);
+}
+
+/* Feedback strategy row */
+.strategy-row-num {
+  margin-top: var(--spacing-2);
+}
+
+.strategy-row-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.strategy-name-input {
+  font-weight: var(--font-weight-bold);
+}
+
+/* Reflect & VariantAuthorEditor */
+.variant-active-card {
+  margin-top: var(--spacing-3);
+}
+
+.variant-card-head {
+  justify-content: space-between;
+  margin-bottom: var(--spacing-3);
+  gap: var(--spacing-2);
+}
+
+.variant-card-meta {
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.variant-card-title {
+  font-size: var(--font-size-base);
+}
+
+.variant-mode-switch {
+  flex-shrink: 0;
+}
+
+.variant-short-answer-row {
+  margin-top: 0;
+}
+
+.variant-solve-actions {
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-3);
+  justify-content: space-between;
+}
+
+.variant-solve-actions-group {
+  gap: var(--spacing-2);
+}
+
+.variant-reveal-actions {
+  margin-top: var(--spacing-3);
+  margin-bottom: 0;
+}
+
+.variant-card-footer {
+  margin-top: var(--spacing-4);
+}
+
+.variant-author-meta-row {
+  margin-top: var(--spacing-3);
+  gap: var(--spacing-3);
+  align-items: flex-end;
+}
+
+.variant-author-diff-wrap {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.variant-author-kind-wrap {
+  flex: 1 1 11rem;
+  min-width: 0;
+}
+
+.variant-author-choice-controls {
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.variant-author-choice-pick {
+  min-width: 5.5rem;
+  flex-shrink: 0;
+}
+
+.variant-author-choice-input-wrap,
+.variant-author-step-input-wrap {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.variant-author-step-controls {
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.variant-author-step-preview {
+  margin-top: var(--spacing-1-5);
+  margin-inline-start: var(--spacing-8);
+  padding: var(--spacing-1-5) var(--spacing-3);
+  border-radius: var(--radius-inner);
+  background: var(--surface-subtle);
+  border: thin solid var(--hairline);
+  font-size: var(--font-size-sm);
+}
+
+.variant-author-footer {
+  justify-content: space-between;
+  padding-top: var(--spacing-3);
+  border-top: thin solid var(--hairline);
+  gap: var(--spacing-2);
+}
+
+/* EditableMathField */
+.editable-math-field {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.editable-math-view {
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-element);
+  border: thin solid var(--hairline);
+  background: var(--surface-subtle);
+  min-height: 3.25rem;
+}
+
+.editable-math-field.is-compact .editable-math-view {
+  padding: var(--spacing-2) var(--spacing-2);
+  min-height: var(--spacing-11);
+}
+
+.editable-math-content {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: var(--ink);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  padding-top: var(--spacing-1);
+}
+
+.editable-math-content.is-empty {
+  color: var(--muted);
+}
+
+.editable-math-actions {
+  flex-shrink: 0;
+}
+
+.editable-math-control.is-monospace {
+  font-family: var(--font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.editable-math-preview {
+  margin-top: 0;
+}
+
+.editable-math-preview-label {
+  display: block;
+  margin-bottom: var(--spacing-1);
+}
+
+.editable-math-hint {
+  font-size: var(--font-size-xs);
+}
+
+/* CurriculumModal interior layout */
+.curriculum-modal-title-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.curriculum-modal-controls {
+  padding: var(--spacing-3) var(--spacing-5) 0;
+  flex-shrink: 0;
+}
+
+.curriculum-search-label {
+  margin-bottom: 0;
+}
+
+.curriculum-empty-msg {
+  text-align: center;
+  padding: var(--spacing-7);
+}
+
+.curriculum-grade-group {
+  margin-bottom: var(--spacing-5);
+}
+
+.curriculum-grade-label {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  color: var(--muted);
+  margin-bottom: var(--spacing-2);
+}
+
+.curriculum-unit-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: var(--spacing-2);
+}
+
+/* ImageCropModal interior layout (desktop/tablet baseline) */
+.modal-box.crop-modal-box {
+  width: min(45rem, 100%);
+}
+
+.crop-modal-title-wrap {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.modal-body.crop-modal-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 18rem;
+  max-height: 62dvh;
+  background: var(--color-background-inverted);
+  padding: var(--spacing-3);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: stretch;
+  touch-action: none;
+  overscroll-behavior: contain;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.crop-modal-canvas-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 16rem;
+  overflow: hidden;
+}
+
+.crop-modal-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.crop-modal-stage .cropper-container,
+.crop-modal-stage .cropper-wrap-box,
+.crop-modal-stage .cropper-canvas,
+.crop-modal-stage .cropper-drag-box,
+.crop-modal-stage .cropper-crop-box,
+.crop-modal-stage .cropper-face {
+  touch-action: none;
+}
+
+.crop-modal-primary {
+  display: inline-flex;
+}
+
+.crop-modal-cancel {
+  display: inline-flex;
+}
+
+/* ===== Phone Layout (<= 599px; Galaxy Z Fold unfolded 673px keeps tablet layout) ===== */
+@media (max-width: 599px) {
+  /* 1. Readable 16px body text & iOS auto-zoom prevention on all inputs */
+  .hsteps-workspace {
+    font-size: var(--font-size-base);
+  }
+
+  .hsteps-workspace input:not([type="checkbox"]):not([type="radio"]),
+  .hsteps-workspace select,
+  .hsteps-workspace textarea,
+  .curriculum-modal-box input:not([type="checkbox"]):not([type="radio"]),
+  .curriculum-modal-box select,
+  .curriculum-modal-box textarea {
+    font-size: var(--font-size-base);
+    min-height: var(--spacing-11);
+  }
+
+  .hsteps-workspace .editable-math-content,
+  .hsteps-workspace .q-guide,
+  .hsteps-workspace .variant-prompt-box,
+  .hsteps-workspace .stage-banner p {
+    font-size: var(--font-size-base);
+    line-height: 1.6;
+  }
+
+  .hsteps-workspace .editable-math-control.is-monospace {
+    font-size: var(--font-size-base);
+  }
+
+  /* 2. Horizontal scrollable H-STEPS stage tabs (44px+ tall, auto-scroll active tab, zero clipping) */
+  .hsteps-workspace .stage-stepper {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: var(--spacing-2);
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: var(--spacing-2);
+    padding: var(--spacing-0-5) var(--spacing-0-5) var(--spacing-2);
+    margin-bottom: var(--spacing-3);
+    scrollbar-width: none;
+  }
+
+  .hsteps-workspace .stage-stepper::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hsteps-workspace .stage-stepper > :last-child {
+    grid-column: auto;
+  }
+
+  .hsteps-workspace .stage-stepper .stage-btn {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: auto;
+    min-height: var(--spacing-12);
+    padding: var(--spacing-2) var(--spacing-3);
+    gap: var(--spacing-2);
+    flex-direction: row;
+    align-items: center;
+    scroll-snap-align: center;
+  }
+
+  .hsteps-workspace .stage-stepper .stage-step-icon {
+    width: var(--spacing-7);
+    height: var(--spacing-7);
+    flex: 0 0 auto;
+  }
+
+  .hsteps-workspace .stage-stepper .stage-btn-text {
+    display: flex;
+    flex-direction: column;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .hsteps-workspace .stage-stepper .st-ko {
+    white-space: nowrap;
+    overflow-wrap: normal;
+    word-break: keep-all;
+    font-size: var(--font-size-sm);
+    line-height: 1.25;
+  }
+
+  .hsteps-workspace .stage-stepper .st-en {
+    white-space: nowrap;
+    font-size: var(--font-size-xs);
+    line-height: 1.25;
+  }
+
+  .hsteps-workspace .stage-stepper .st-en-truncate {
+    max-width: 8.5rem;
+  }
+
+  /* 3. Unit bar & meaning bar */
+  .hsteps-workspace .unit-bar {
+    padding: var(--spacing-3);
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .unit-bar-cur {
+    flex: 1 1 100%;
+    font-size: var(--font-size-base);
+  }
+
+  .hsteps-workspace .unit-bar-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .unit-bar-actions > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .hsteps-workspace .unit-bar-actions button {
+    width: 100%;
+    min-height: var(--spacing-11);
+  }
+
+  .hsteps-workspace .hsteps-meaning-bar {
+    gap: var(--spacing-1-5);
+    margin-bottom: var(--spacing-2);
+    font-size: var(--font-size-xs);
+  }
+
+  /* 4. Stage banner & cards breathing room (safe down to 320px) */
+  .hsteps-workspace .stage-banner {
+    padding: var(--spacing-3);
+    gap: var(--spacing-2) var(--spacing-3);
+    margin-bottom: var(--spacing-3);
+  }
+
+  .hsteps-workspace .stage-banner .stage-banner-hsteps-icon {
+    width: var(--spacing-10);
+    height: var(--spacing-10);
+  }
+
+  .hsteps-workspace .stage-banner h2 {
+    font-size: var(--font-size-lg);
+    line-height: 1.3;
+  }
+
+  .hsteps-workspace .card {
+    padding: var(--spacing-4) var(--spacing-3);
+    margin-bottom: var(--spacing-3);
+  }
+
+  .hsteps-workspace .q-card,
+  .hsteps-workspace .variant-card {
+    padding: var(--spacing-3);
+  }
+
+  .hsteps-workspace .q-guide,
+  .hsteps-workspace .variant-prompt-box,
+  .hsteps-workspace .variant-solve-box,
+  .hsteps-workspace .variant-batch-panel {
+    padding: var(--spacing-3);
+  }
+
+  /* Prevent any button label from overflowing narrow 320px–344px cards */
+  .hsteps-workspace button:not(.mark-btn):not(.stage-btn):not(.variant-pill-btn),
+  .hsteps-workspace a[target="_blank"]:not(.stage-btn) {
+    max-width: 100%;
+    min-height: var(--spacing-11);
+    height: auto;
+    white-space: normal;
+    text-align: center;
+  }
+
+  /* 5. Photo capture & thumbnail */
+  .hsteps-workspace .photo-capture-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-2);
+    width: 100%;
+  }
+
+  .hsteps-workspace .photo-capture-actions button {
+    width: 100%;
+    min-height: var(--spacing-12);
+  }
+
+  .hsteps-workspace .photo-thumb {
+    display: block;
+    width: 100%;
+  }
+
+  .hsteps-workspace .photo-thumb img {
+    margin-inline: auto;
+  }
+
+  .hsteps-workspace .photo-thumb-acts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .photo-thumb-acts button {
+    width: 100%;
+  }
+
+  /* 6. Action rows, footer rows, inline add & error banners */
+  .hsteps-workspace .hsteps-action-row,
+  .hsteps-workspace .hsteps-footer-actions,
+  .hsteps-workspace .hsteps-footer-secondary,
+  .hsteps-workspace .hsteps-footer-primary-group,
+  .hsteps-workspace .hsteps-inline-add {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .hsteps-action-row > button,
+  .hsteps-workspace .hsteps-action-row > a,
+  .hsteps-workspace .hsteps-footer-actions > button,
+  .hsteps-workspace .hsteps-footer-secondary > button,
+  .hsteps-workspace .hsteps-footer-secondary > a,
+  .hsteps-workspace .hsteps-footer-primary-group > button,
+  .hsteps-workspace .hsteps-inline-add > button {
+    width: 100%;
+  }
+
+  .hsteps-workspace .hsteps-inline-add-input {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .hsteps-workspace .hsteps-banner-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hsteps-workspace .hsteps-banner-actions > button {
+    width: 100%;
+    min-height: var(--spacing-11);
+  }
+
+  /* 7. AI progress banner — zero clipping on narrow phones */
+  .hsteps-workspace .ai-progress-card {
+    padding: var(--spacing-3);
+    overflow: visible;
+  }
+
+  .hsteps-workspace .ai-progress-head {
+    align-items: flex-start;
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .ai-progress-title {
+    flex: 1 1 0;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+  }
+
+  .hsteps-workspace .ai-progress-desc {
+    font-size: var(--font-size-sm);
+  }
+
+  /* 8. Question cards & ○△✕ mark buttons (strict 44x44+ touch area) */
+  .hsteps-workspace .q-head {
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .mark-group {
+    gap: var(--spacing-1-5);
+    flex-shrink: 0;
+  }
+
+  .hsteps-workspace .mark-btn {
+    min-width: var(--spacing-11);
+    min-height: var(--spacing-11);
+    padding: 0 var(--spacing-2);
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .hsteps-workspace .q-response-box .row > button {
+    width: 100%;
+  }
+
+  /* Express evidence observation cards */
+  .hsteps-workspace .evidence-obs-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .hsteps-workspace .evidence-obs-actions {
+    width: 100%;
+  }
+
+  .hsteps-workspace .evidence-obs-actions .chip-toggle {
+    flex: 1 1 0;
+    min-height: var(--spacing-11);
+  }
+
+  /* 9. Feedback strategy row: number + delete on header row, fields full width below */
+  .hsteps-workspace .strategy-row {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: var(--spacing-2);
+    padding: var(--spacing-3);
+  }
+
+  .hsteps-workspace .strategy-row-num {
+    grid-column: 1;
+    grid-row: 1;
+    margin-top: 0;
+    align-self: center;
+  }
+
+  .hsteps-workspace .strategy-row-delete {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .hsteps-workspace .strategy-row-fields {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  /* 10. Reflect & VariantAuthorEditor phone ergonomics */
+  .hsteps-workspace .variant-pill-strip {
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    padding-bottom: var(--spacing-1-5);
+  }
+
+  .hsteps-workspace .variant-pill-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hsteps-workspace .variant-pill-btn {
+    min-height: var(--spacing-11);
+    scroll-snap-align: center;
+  }
+
+  .hsteps-workspace .variant-card-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hsteps-workspace .variant-mode-switch {
+    width: 100%;
+  }
+
+  .hsteps-workspace .variant-choices-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hsteps-workspace .variant-solve-actions,
+  .hsteps-workspace .variant-solve-actions-group {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .hsteps-workspace .variant-solve-actions button {
+    width: 100%;
+  }
+
+  .hsteps-workspace .variant-batch-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hsteps-workspace .variant-author-meta-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .hsteps-workspace .variant-author-diff-wrap,
+  .hsteps-workspace .variant-author-kind-wrap {
+    flex: 1 1 auto;
+    width: 100%;
+  }
+
+  .hsteps-workspace .variant-author-choice-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-workspace .variant-author-choice-pick {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: start;
+  }
+
+  .hsteps-workspace .variant-author-choice-delete {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .hsteps-workspace .variant-author-choice-input-wrap {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+  }
+
+  .hsteps-workspace .variant-author-step-controls {
+    flex-wrap: nowrap;
+  }
+
+  .hsteps-workspace .variant-author-step-input-wrap {
+    flex: 1 1 0;
+  }
+
+  .hsteps-workspace .variant-author-step-preview {
+    margin-inline-start: 0;
+  }
+
+  .hsteps-workspace .variant-author-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+
+  .hsteps-workspace .variant-author-footer > button {
+    width: 100%;
+  }
+
+  /* 11. EditableMathField compact wrap on narrow screens */
+  .hsteps-workspace .editable-math-view {
+    flex-wrap: wrap;
+    padding: var(--spacing-2) var(--spacing-3);
+  }
+
+  .hsteps-workspace .editable-math-actions {
+    margin-inline-start: auto;
+  }
+
+  .hsteps-workspace .editable-math-actions button,
+  .hsteps-workspace .editable-math-edit-bar button {
+    min-height: var(--spacing-11);
+  }
+
+  /* 12. CurriculumModal phone tuning (outer full-screen sheet owned by mobile-shell.css) */
+  .curriculum-modal-controls {
+    padding: var(--spacing-3) var(--spacing-4) var(--spacing-2);
+    border-bottom: thin solid var(--hairline);
+  }
+
+  .curriculum-unit-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-2);
+  }
+
+  .curriculum-modal-box .lineage-node-card {
+    min-height: var(--spacing-11);
+    width: 100%;
+    text-align: left;
+  }
+
+  /* 13. Full-screen ImageCropModal — image takes all remaining height, pinned bottom action bar */
+  .modal-bg.crop-modal-bg {
+    padding: 0;
+    align-items: stretch;
+    overscroll-behavior: contain;
+    touch-action: none;
+  }
+
+  .modal-box.crop-modal-box {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: var(--radius-none);
+    border: 0;
+  }
+
+  .modal-head.crop-modal-head {
+    flex: 0 0 auto;
+    padding-block-start: calc(var(--spacing-3) + env(safe-area-inset-top));
+    padding-block-end: var(--spacing-2);
+    padding-inline-start: calc(var(--spacing-4) + env(safe-area-inset-left));
+    padding-inline-end: calc(var(--spacing-4) + env(safe-area-inset-right));
+  }
+
+  .crop-modal-subtitle {
+    font-size: var(--font-size-xs);
+    line-height: 1.4;
+  }
+
+  .modal-body.crop-modal-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    height: auto;
+    padding: var(--spacing-2);
+    overflow: hidden;
+  }
+
+  .crop-modal-canvas-wrap {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+  }
+
+  /* Finger-friendly cropper corner handles */
+  .crop-modal-stage .cropper-point {
+    width: var(--spacing-3);
+    height: var(--spacing-3);
+    opacity: 0.95;
+  }
+
+  .crop-modal-stage .cropper-point.point-nw,
+  .crop-modal-stage .cropper-point.point-ne,
+  .crop-modal-stage .cropper-point.point-sw,
+  .crop-modal-stage .cropper-point.point-se {
+    width: var(--spacing-4);
+    height: var(--spacing-4);
+  }
+
+  .modal-foot.crop-modal-foot {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--spacing-2);
+    padding-block-start: var(--spacing-3);
+    padding-block-end: calc(var(--spacing-3) + env(safe-area-inset-bottom));
+    padding-inline-start: calc(var(--spacing-3) + env(safe-area-inset-left));
+    padding-inline-end: calc(var(--spacing-3) + env(safe-area-inset-right));
+  }
+
+  .crop-modal-cancel {
+    display: none;
+  }
+
+  .crop-modal-primary {
+    grid-column: 1 / -1;
+    display: flex;
+    width: 100%;
+  }
+
+  .modal-foot.crop-modal-foot button {
+    width: 100%;
+    min-height: var(--spacing-11);
+  }
+}
+
+/* Finger-friendly cropper handles on touch devices (phones, landscape phones, Fold unfolded) */
+@media (pointer: coarse) {
+  .crop-modal-stage .cropper-point {
+    width: var(--spacing-3);
+    height: var(--spacing-3);
+    opacity: 0.95;
+  }
+
+  .crop-modal-stage .cropper-point.point-nw,
+  .crop-modal-stage .cropper-point.point-ne,
+  .crop-modal-stage .cropper-point.point-sw,
+  .crop-modal-stage .cropper-point.point-se {
+    width: var(--spacing-4);
+    height: var(--spacing-4);
+  }
+}
+
+/* ===== Landscape phone safeguard (short viewport height, keep crop & workspace unbroken) ===== */
+@media (max-height: 500px) and (orientation: landscape) {
+  .hsteps-workspace input:not([type="checkbox"]):not([type="radio"]),
+  .hsteps-workspace select,
+  .hsteps-workspace textarea,
+  .curriculum-modal-box input:not([type="checkbox"]):not([type="radio"]),
+  .curriculum-modal-box select,
+  .curriculum-modal-box textarea {
+    font-size: var(--font-size-base);
+    min-height: var(--spacing-11);
+  }
+
+  .modal-bg.crop-modal-bg {
+    padding: 0;
+    align-items: stretch;
+    overscroll-behavior: contain;
+    touch-action: none;
+  }
+
+  .modal-box.crop-modal-box {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: var(--radius-none);
+    border: 0;
+  }
+
+  .modal-head.crop-modal-head {
+    flex: 0 0 auto;
+    padding-block: var(--spacing-1-5);
+    padding-inline: calc(var(--spacing-4) + env(safe-area-inset-left))
+      calc(var(--spacing-4) + env(safe-area-inset-right));
+  }
+
+  .modal-head.crop-modal-head button,
+  .modal-foot.crop-modal-foot button {
+    min-height: var(--spacing-12);
+  }
+
+  .crop-modal-subtitle {
+    display: none;
+  }
+
+  .modal-body.crop-modal-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    padding: var(--spacing-1-5);
+    overflow: hidden;
+  }
+
+  .crop-modal-canvas-wrap {
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+  }
+
+  .modal-foot.crop-modal-foot {
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    gap: var(--spacing-2);
+    padding-block: var(--spacing-1-5) calc(var(--spacing-1-5) + env(safe-area-inset-bottom));
+    padding-inline: calc(var(--spacing-4) + env(safe-area-inset-left))
+      calc(var(--spacing-4) + env(safe-area-inset-right));
+  }
+
+  .crop-modal-cancel {
+    display: none;
+  }
+
+  .crop-modal-primary {
+    grid-column: auto;
+    display: flex;
+    width: 100%;
+  }
+}

@@ -4,6 +4,7 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { HStack } from '@astryxdesign/core/HStack';
 import type { CurriculumCoreData, StudentCase } from '../../types/domain.ts';
 import { callFeedbackAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { getCurriculumIndex } from '../../lib/curriculum.ts';
@@ -220,7 +221,7 @@ export function FeedbackPanel({
         </div>
       </div>
 
-      <div className="row" style={{ marginBottom: 16 }}>
+      <div className="row hsteps-action-row">
         <Button
           label={loading ? '맞춤 해결 전략 생성 중' : '해결 전략 만들기 (AI)'}
           variant="primary"
@@ -241,18 +242,18 @@ export function FeedbackPanel({
       />
 
       {error && (
-        <div style={{ marginBottom: 16 }}>
+        <div className="hsteps-banner-wrap">
           <Banner
             status="error"
             title="전략 생성 오류"
             description={error}
-            endContent={
-              <div className="row" style={{ gap: 8 }}>
-                <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={runFeedbackAi} />
-                <Button label="AI 없이 전략 고르기" variant="secondary" size="md" isDisabled={loading} onClick={runManual} />
-              </div>
-            }
-          />
+            collapsible={false}
+          >
+            <HStack gap={2} wrap="wrap" className="hsteps-banner-actions">
+              <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={runFeedbackAi} />
+              <Button label="AI 없이 전략 고르기" variant="secondary" size="md" isDisabled={loading} onClick={runManual} />
+            </HStack>
+          </Banner>
         </div>
       )}
 
@@ -275,8 +276,8 @@ export function FeedbackPanel({
 
             {fb.result.strategies.map((st, idx) => (
               <div key={idx} className="strategy-row">
-                <div className="step-num" style={{ marginTop: 8 }}>{idx + 1}</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div className="step-num strategy-row-num">{idx + 1}</div>
+                <div className="strategy-row-fields">
                   <input
                     type="text"
                     aria-label={`전략 ${idx + 1} 이름`}
@@ -298,7 +299,7 @@ export function FeedbackPanel({
                       }))
                     }
                     placeholder="전략 이름"
-                    style={{ fontWeight: 700 }}
+                    className="strategy-name-input"
                   />
                   <EditableMathField
                     label={`전략 ${idx + 1} 적용 방법`}
@@ -323,27 +324,29 @@ export function FeedbackPanel({
                     placeholder="이 문제에 바로 쓰는 방법 한 문장"
                   />
                 </div>
-                <Button
-                  label={`전략 ${idx + 1} 삭제`}
-                  variant="ghost"
-                  size="lg"
-                  isIconOnly
-                  icon={<X size={16} />}
-                  onClick={() =>
-                    onUpdateCase((prev) => ({
-                      ...prev,
-                      feedback: {
-                        ...prev.feedback,
-                        result: prev.feedback.result
-                          ? {
-                              ...prev.feedback.result,
-                              strategies: prev.feedback.result.strategies.filter((_, i) => i !== idx),
-                            }
-                          : null,
-                      },
-                    }))
-                  }
-                />
+                <div className="strategy-row-delete">
+                  <Button
+                    label={`전략 ${idx + 1} 삭제`}
+                    variant="ghost"
+                    size="lg"
+                    isIconOnly
+                    icon={<X size={16} />}
+                    onClick={() =>
+                      onUpdateCase((prev) => ({
+                        ...prev,
+                        feedback: {
+                          ...prev.feedback,
+                          result: prev.feedback.result
+                            ? {
+                                ...prev.feedback.result,
+                                strategies: prev.feedback.result.strategies.filter((_, i) => i !== idx),
+                              }
+                            : null,
+                        },
+                      }))
+                    }
+                  />
+                </div>
               </div>
             ))}
 
@@ -408,7 +411,7 @@ export function FeedbackPanel({
             </div>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
+          <div className="row hsteps-footer-actions">
             <Button
               label="맞춤 피드백 영수증 발급 (PNG · QR)"
               variant="primary"

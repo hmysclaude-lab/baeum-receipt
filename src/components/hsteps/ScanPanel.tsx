@@ -3,6 +3,7 @@ import { ArrowDownCircle, Camera, Compass, ExternalLink, Image as ImageIcon, Rec
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
+import { HStack } from '@astryxdesign/core/HStack';
 import type {
   CurriculumCoreData,
   DiagnosticQuestion,
@@ -313,7 +314,7 @@ export function ScanPanel({
             </div>
           </div>
         )}
-        <div className="row" style={{ marginTop: 12 }}>
+        <div className="row photo-capture-actions">
           <input
             ref={cameraInputRef}
             type="file"
@@ -351,11 +352,11 @@ export function ScanPanel({
             icon={<ImageIcon size={16} />}
             onClick={() => galleryInputRef.current?.click()}
           />
-          <span className="hint">글 입력, 사진 촬영·선택, 데스크톱 붙여넣기(Ctrl+V)를 지원합니다.</span>
         </div>
+        <p className="hint photo-capture-hint">글 입력, 사진 촬영·선택, 데스크톱 붙여넣기(Ctrl+V)를 지원합니다.</p>
       </div>
 
-      <div className="row" style={{ marginBottom: 16 }}>
+      <div className="row hsteps-action-row">
         <Button
           label={loading ? '선수 개념 분석 중' : '선수 질문 만들기 (AI)'}
           variant="primary"
@@ -388,18 +389,18 @@ export function ScanPanel({
       />
 
       {error && (
-        <div style={{ marginBottom: 16 }}>
+        <div className="hsteps-banner-wrap">
           <Banner
             status="error"
             title="분석 오류"
             description={error}
-            endContent={
-              <div className="row" style={{ gap: 8 }}>
-                <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={runScanAi} />
-                <Button label="AI 없이 기본 질문 보기" variant="secondary" size="md" isDisabled={loading} onClick={runOfflineBasic} />
-              </div>
-            }
-          />
+            collapsible={false}
+          >
+            <HStack gap={2} wrap="wrap" className="hsteps-banner-actions">
+              <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={runScanAi} />
+              <Button label="AI 없이 기본 질문 보기" variant="secondary" size="md" isDisabled={loading} onClick={runOfflineBasic} />
+            </HStack>
+          </Banner>
         </div>
       )}
 
@@ -443,18 +444,10 @@ export function ScanPanel({
                 {scan.result.prereq.map((p, idx) => {
                   const pu = p.unitId ? unitMap.get(p.unitId) : null;
                   return (
-                    <div
-                      key={idx}
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 'var(--radius-md)',
-                        background: 'var(--soft)',
-                        border: '1px solid #c5d9f5',
-                      }}
-                    >
-                      <div className="row" style={{ gap: 6, marginBottom: 4 }}>
+                    <div key={idx} className="prereq-item-card">
+                      <div className="row prereq-item-head">
                         <span className="meta-tag">{pu ? pu.gradeLabel : '선수 개념'}</span>
-                        <strong style={{ fontSize: 14.5 }}>
+                        <strong className="prereq-item-concept">
                           <MathText text={p.concept} />
                         </strong>
                         {p.grade && (
@@ -638,14 +631,14 @@ export function ScanPanel({
                 </div>
               ))}
 
-              <div className="row" style={{ marginTop: 12 }}>
+              <div className="row hsteps-inline-add">
                 <input
                   type="text"
                   aria-label="교사 질문 직접 추가"
                   value={customText}
                   onChange={(e) => setCustomText(e.target.value)}
                   placeholder="선생님 질문 직접 추가"
-                  style={{ flex: '1 1 200px' }}
+                  className="hsteps-inline-add-input"
                   onKeyDown={(e) => {
                     if (isCommitEnter(e) && customText.trim()) {
                       e.preventDefault();
@@ -674,7 +667,7 @@ export function ScanPanel({
             </div>
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}>
+          <div className="row hsteps-footer-actions">
             <Button
               label="Scan 질문 영수증 발급 (PNG · QR)"
               variant="primary"
@@ -682,7 +675,7 @@ export function ScanPanel({
               icon={<Receipt size={16} />}
               onClick={onIssueReceipt}
             />
-            <div className="row" style={{ gap: 8 }}>
+            <div className="row hsteps-footer-secondary">
               <Button
                 label={`${safeTeachingLabel} 수업 열기`}
                 variant="secondary"

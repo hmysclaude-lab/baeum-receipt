@@ -1,23 +1,30 @@
 import { useMemo, useState } from 'react';
-import { CalendarClock, CheckCircle2, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Eye, Plus, Trash2 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, HStepsStage, StudentCase, SupportLevel } from '../types/domain.ts';
+import type { SubmissionSummary } from '../lib/liveApi.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../lib/reviewQueue.ts';
 import { MathText } from './MathText.tsx';
+import { formatShortDateTime, isRecentlyWriting, stageLabel } from './live/liveStatus.ts';
+import '../styles/live.css';
 
 export function CasesView({
   core,
   cases,
+  submissions = [],
   onOpenCase,
+  onOpenLiveSolution,
   onCreateNewCase,
   onUpdateCaseById,
   onDeleteCase,
 }: {
   core: CurriculumCoreData;
   cases: StudentCase[];
+  submissions?: SubmissionSummary[];
   onOpenCase: (c: StudentCase, stage?: HStepsStage) => void;
+  onOpenLiveSolution?: (receiptId: string, summary: SubmissionSummary) => void;
   onCreateNewCase: () => void;
   onUpdateCaseById: (id: string, updater: (prev: StudentCase) => StudentCase) => void;
   onDeleteCase: (id: string) => void;
@@ -28,6 +35,16 @@ export function CasesView({
   const [expandedFollowupCaseId, setExpandedFollowupCaseId] = useState<string | null>(null);
 
   const unitMap = useMemo(() => new Map(core.units.map((u) => [u.id, u])), [core]);
+  const receiptsByCaseId = useMemo(() => {
+    const map = new Map<string, SubmissionSummary[]>();
+    for (const s of submissions) {
+      if (!s.caseId || !s.memoEnabled || !s.shareEnabled) continue;
+      const list = map.get(s.caseId) ?? [];
+      list.push(s);
+      map.set(s.caseId, list);
+    }
+    return map;
+  }, [submissions]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -47,7 +64,7 @@ export function CasesView({
 
   return (
     <section aria-labelledby="cases-heading">
-      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 20 }}>
+      <div className="cases-header-row">
         <div className="workspace-heading" style={{ margin: 0 }}>
           <h1 id="cases-heading">사례 기록과 검토큐</h1>
           <p>저장된 상태만으로 검토 우선순위를 계산하며(AI 미호출), 학습 직후와 1주 후 지연 재확인 기록을 누적합니다.</p>
@@ -120,6 +137,7 @@ export function CasesView({
           const reasons = computeReviewReasons(c);
           const u = c.unitId ? unitMap.get(c.unitId) : null;
           const isOpenFu = expandedFollowupCaseId === c.id;
+          const caseReceipts = receiptsByCaseId.get(c.id) ?? [];
           return (
             <article key={c.id} className="case-record">
               <div className="case-record-head">
@@ -181,9 +199,44 @@ export function CasesView({
                 </div>
               )}
 
+              {caseReceipts.length > 0 && onOpenLiveSolution && (
+                <div className="case-receipts-strip">
+                  <span className="case-receipts-title">발급한 학생 풀이 영수증 ({caseReceipts.length})</span>
+                  <div className="case-receipts-list">
+                    {caseReceipts.map((r) => {
+                      const submitted = r.items.some((it) => it.submitCount > 0 || Boolean(it.submittedAt));
+                      const writing = r.items.some((it) => isRecentlyWriting(it.lastStudentAt));
+                      return (
+                        <div key={r.receiptId} className="case-receipt-item">
+                          <div className="case-receipt-meta">
+                            <strong>{r.serialNo}</strong>
+                            <span className="meta-tag muted">{stageLabel(r.stage)}</span>
+                            <span className="hint">{formatShortDateTime(r.createdAt)}</span>
+                            {writing ? (
+                              <Badge label="작성 중" variant="info" />
+                            ) : submitted ? (
+                              <Badge label="제출됨" variant="success" />
+                            ) : (
+                              <Badge label="작성 전" variant="neutral" />
+                            )}
+                          </div>
+                          <Button
+                            label="학생 풀이 보기"
+                            variant="secondary"
+                            size="md"
+                            icon={<Eye size={14} />}
+                            onClick={() => onOpenLiveSolution(r.receiptId, r)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {isOpenFu && (
                 <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--hairline)' }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+                  <div className="cases-followup-head">
                     <strong style={{ fontSize: 14.5 }}>시점별 재확인 기록 (덮어쓰지 않고 누적 보관)</strong>
                     <div className="row" style={{ gap: 8 }}>
                       <Button

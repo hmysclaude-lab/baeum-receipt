@@ -150,9 +150,10 @@ try {
 
   // 4. Test Cases / Review Queue & Curriculum Lineage Map
   await page.getByRole('button', { name: '닫기' }).click();
-  await page.locator('.main-nav button').nth(2).click();
+  // Select tabs by id, not position: tabs were added (제출함) and master-only tabs come and go.
+  await page.locator('.main-nav [data-nav="cases"]').click();
   await page.waitForSelector('.case-record', { timeout: 8000 });
-  await page.locator('.main-nav button').nth(3).click();
+  await page.locator('.main-nav [data-nav="curriculum"]').click();
   await page.waitForSelector('.lineage-shell .lineage-lanes', { timeout: 8000 });
 
   // 5. Verify mobile 390x844 has zero horizontal overflow across views
@@ -167,11 +168,13 @@ try {
   await checkOverflow('home');
   await mPage.getByRole('button', { name: /중1 유리수 예시 체험/ }).click();
   await checkOverflow('scan');
-  await mPage.locator('.main-nav button').nth(2).click();
+  await mPage.locator('.main-nav [data-nav="submissions"]').click();
+  await checkOverflow('submissions');
+  await mPage.locator('.main-nav [data-nav="cases"]').click();
   await checkOverflow('cases');
-  await mPage.locator('.main-nav button').nth(3).click();
+  await mPage.locator('.main-nav [data-nav="curriculum"]').click();
   await checkOverflow('curriculum');
-  await mPage.locator('.main-nav button').nth(4).click();
+  await mPage.locator('.main-nav [data-nav="settings"]').click();
   await checkOverflow('settings');
   await mCtx.close();
   if (mobileOverflows.length) {

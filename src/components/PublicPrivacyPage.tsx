@@ -5,7 +5,7 @@ export function PublicPrivacyPage() {
   return (
     <div className="privacy-shell">
       <div className="privacy-inner">
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 20 }}>
+        <div className="privacy-header-row">
           <div className="row" style={{ gap: 10 }}>
             <img src="/icon.svg" alt="" width={32} height={32} />
             <strong>배움잇다 · H-STEPS 질문 영수증</strong>

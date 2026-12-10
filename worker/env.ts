@@ -24,6 +24,8 @@ export interface WorkerEnv {
   KEY_ENCRYPTION_SECRET?: string;
   // Public short-link origin for student receipts & QR codes (e.g. https://re.atimath.app)
   PUBLIC_RECEIPT_ORIGIN?: string;
+  // Live solution pads: one Durable Object room per receipt (worker/live/receiptRoom.ts)
+  RECEIPT_ROOM?: DurableObjectNamespace;
   // Quotas & photo retention
   OPERATOR_DAILY_CLAUDE_LIMIT?: string;
   OPERATOR_DAILY_VERTEX_LIMIT?: string;

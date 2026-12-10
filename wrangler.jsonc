@@ -17,6 +17,11 @@
   "triggers": {
     "crons": ["0 19 * * *"]
   },
+  // Live solution pads: one room per receipt (WebSocket hibernation, SQLite-backed storage)
+  "durable_objects": {
+    "bindings": [{ "name": "RECEIPT_ROOM", "class_name": "ReceiptRoom" }]
+  },
+  "migrations": [{ "tag": "v1-receipt-room", "new_sqlite_classes": ["ReceiptRoom"] }],
   "vars": {
     "APP_ENV": "production",
     "MASTER_EMAILS": "hotdeli88@gmail.com",

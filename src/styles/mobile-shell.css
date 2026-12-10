@@ -1,0 +1,1020 @@
+/*
+ * Phone layout for the app shell, full-screen dialogs, home/login/settings/members and the teacher inbox/live view
+ * (owner: agy session B, w1:p23). Loaded after every other stylesheet. Phones = max-width 599px; Galaxy Z Fold
+ * unfolded (673px) keeps the tablet layout. See docs/agy/TASK-MOBILE-UX.md.
+ */
+
+/* ===== 공용 레이아웃 보조 클래스 (전 뷰포트, 토큰 기반) ===== */
+.privacy-shell {
+  background: var(--color-background-body);
+  padding-top: calc(var(--spacing-6) + env(safe-area-inset-top));
+  padding-bottom: calc(var(--spacing-10) + env(safe-area-inset-bottom));
+  padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+  padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+}
+
+.privacy-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin-bottom: var(--spacing-5);
+}
+
+.home-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-0-5);
+}
+
+.home-login-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  padding: var(--spacing-4);
+  margin-bottom: var(--spacing-4);
+  border-radius: var(--radius-container);
+  background: var(--color-background-surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-subtle);
+}
+
+.home-login-strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
+
+.home-recent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-3);
+}
+
+.settings-tier-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--spacing-3);
+}
+
+.settings-tier-card {
+  padding: var(--spacing-4);
+  border-radius: var(--radius-element);
+  border: 1.5px solid var(--line);
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.settings-tier-card.is-ok {
+  border-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.settings-tier-card.is-accent {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.settings-tier-card.is-warn {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.settings-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  margin-top: var(--spacing-1);
+}
+
+.settings-form-actions-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.settings-magic-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--spacing-2);
+}
+
+.settings-magic-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.settings-account-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.settings-account-box.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--color-border-warning);
+}
+
+.settings-account-info {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.settings-account-email {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.settings-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.settings-master-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+}
+
+.settings-master-info {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.member-filter-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.member-filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.account-popover-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
+
+.account-popover-close-mobile {
+  display: none;
+}
+
+.account-popover-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.dialog-sheet-body {
+  padding: var(--spacing-4) var(--spacing-5);
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.dialog-sheet-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-5) var(--spacing-4);
+  border-top: 1px solid var(--hairline);
+  background: var(--color-background-surface);
+  flex-shrink: 0;
+}
+
+.receipt-modal-foot {
+  justify-content: space-between;
+}
+
+.receipt-foot-primary,
+.receipt-foot-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.cases-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin-bottom: var(--spacing-5);
+}
+
+.cases-followup-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-3);
+}
+
+/* ===== AI 개인 키 폴백 전용 배너 (일반 toast와 분리 · 동시에 표시) ===== */
+.ai-notice-region {
+  position: fixed;
+  left: 50%;
+  bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - var(--spacing-6)));
+  z-index: 125;
+  pointer-events: none;
+}
+
+.ai-notice-banner {
+  pointer-events: auto;
+}
+
+.ai-notice-banner .astryx-banner {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.ai-notice-banner .astryx-banner-message {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.ai-notice-banner .astryx-banner-title,
+.ai-notice-banner .astryx-banner-description {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.ai-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+/* 긴 수식·코드·URL 가로 넘침 방지 */
+.katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: var(--spacing-1);
+}
+
+code,
+pre,
+a {
+  overflow-wrap: anywhere;
+}
+
+/* 태블릿·폰 가로 모드(짧은 세로 높이)에서 좌측 레일 7탭 잘림 방지 */
+@media (max-width: 1024px) and (min-width: 641px) and (max-height: 560px) {
+  .sidebar {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: calc(var(--spacing-3) + env(safe-area-inset-top));
+    padding-bottom: calc(var(--spacing-3) + env(safe-area-inset-bottom));
+  }
+}
+
+/* ===== 폰 전용 규칙 (<= 599px; Z Fold 펼침 673px은 태블릿 배치 유지) ===== */
+@media (max-width: 599px) {
+  html,
+  body {
+    font-size: 16px;
+    overflow-x: clip;
+  }
+
+  body {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+
+  /* iOS 자동 확대 방지: 모든 입력칸·선택칸 16px + 44px 터치 높이 */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  select,
+  textarea,
+  .member-search-input,
+  .student-field input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  /* ── 앱 셸 상단 바 & 노치·다이내믹 아일랜드 안전 영역 ── */
+  .topbar {
+    min-height: calc(56px + env(safe-area-inset-top));
+    padding-top: calc(var(--spacing-1-5) + env(safe-area-inset-top));
+    padding-bottom: var(--spacing-1-5);
+    padding-inline-start: max(var(--spacing-2), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-2), env(safe-area-inset-right));
+    gap: var(--spacing-1-5);
+  }
+
+  .topbar.is-account-open {
+    z-index: 95;
+  }
+
+  .topbar-brand-mobile {
+    gap: var(--spacing-1-5);
+    min-height: 44px;
+    font-size: 15px;
+    min-width: 0;
+  }
+
+  .topbar-brand-mobile img {
+    flex-shrink: 0;
+  }
+
+  .topbar-brand-mobile span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .topbar-right {
+    gap: var(--spacing-1-5);
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .student-field input {
+    width: 60px;
+    min-height: 44px;
+    padding: var(--spacing-1-5) var(--spacing-2);
+  }
+
+  .auth-quick-btn {
+    min-height: 44px;
+    padding: var(--spacing-1-5) var(--spacing-2);
+    max-width: min(124px, 38vw);
+    min-width: 44px;
+    gap: var(--spacing-1);
+    overflow: hidden;
+  }
+
+  .auth-label-short {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+
+  /* ── 하단 탭 바 (안전 영역 + 6/7탭 320~344px 가로 넘침 0) ── */
+  .main-nav {
+    padding-top: var(--spacing-1-5);
+    padding-bottom: calc(var(--spacing-1-5) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-1), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-1), env(safe-area-inset-right));
+    gap: 2px;
+    box-sizing: border-box;
+    width: 100%;
+  }
+
+  .main-nav.has-7-tabs {
+    padding-inline-start: max(2px, env(safe-area-inset-left));
+    padding-inline-end: max(2px, env(safe-area-inset-right));
+    gap: 1px;
+  }
+
+  .main-nav .nav-item {
+    min-width: 0;
+    min-height: 52px;
+    padding: var(--spacing-1) 1px;
+    overflow: visible;
+  }
+
+  .main-nav.has-7-tabs .nav-item {
+    min-width: 0;
+    padding: var(--spacing-1) 0;
+  }
+
+  .main-nav.has-7-tabs .nav-label-short {
+    font-size: 10px;
+    letter-spacing: -0.02em;
+  }
+
+  .main-nav .nav-badge {
+    top: 2px;
+    right: 2px;
+    padding: 1px 4px;
+    font-size: 10px;
+    min-width: 16px;
+    text-align: center;
+  }
+
+  /* ── 본문 영역 ── */
+  .main-content {
+    padding-top: var(--spacing-4);
+    padding-bottom: calc(var(--spacing-8) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right));
+    min-width: 0;
+    box-sizing: border-box;
+  }
+
+  .workspace-heading {
+    margin-bottom: var(--spacing-4);
+  }
+
+  .workspace-heading h1 {
+    font-size: clamp(1.375rem, 6vw, 1.65rem);
+    line-height: 1.3;
+  }
+
+  .workspace-heading p {
+    font-size: 1rem;
+    line-height: 1.6;
+  }
+
+  .card,
+  .start-card,
+  .journey-card {
+    padding: var(--spacing-4);
+    min-width: 0;
+  }
+
+  /* ── 토스트 (하단 네비·홈 바 회피) ── */
+  .toast {
+    bottom: calc(78px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - var(--spacing-6) - env(safe-area-inset-left) - env(safe-area-inset-right));
+    font-size: 0.9375rem;
+  }
+
+  /* ── AI 개인 키 폴백 배너 (폰에서는 safe-area 아래 상단 고정 · 토스트와 분리) ── */
+  .ai-notice-region {
+    top: calc(env(safe-area-inset-top, 0px) + var(--spacing-2));
+    bottom: auto;
+    left: calc(env(safe-area-inset-left, 0px) + var(--spacing-3));
+    right: calc(env(safe-area-inset-right, 0px) + var(--spacing-3));
+    transform: none;
+    width: auto;
+    z-index: 130;
+  }
+
+  .ai-notice-banner .astryx-banner {
+    align-items: flex-start;
+  }
+
+  .ai-notice-actions {
+    width: 100%;
+    padding-top: var(--spacing-1);
+  }
+
+  .ai-notice-actions > button {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+
+  /* ── 배너 (앱 내장 브라우저 안내·로그인 오류·미승인 안내 잘림 방지) ── */
+  .auth-banner-stack .astryx-banner,
+  .card .astryx-banner {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .auth-banner-stack .astryx-banner-message,
+  .card .astryx-banner-message {
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  .auth-banner-stack .astryx-banner-title,
+  .auth-banner-stack .astryx-banner-description,
+  .card .astryx-banner-title,
+  .card .astryx-banner-description {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: keep-all;
+  }
+
+  .auth-banner-actions {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .auth-banner-actions > * {
+    width: 100%;
+  }
+
+  /* ── 공용 팝업 전체 화면 시트 (.modal-bg / .modal-box / .modal-head / .modal-body / .modal-foot) ── */
+  .modal-bg {
+    align-items: stretch;
+    justify-content: stretch;
+    padding: 0;
+    overscroll-behavior: contain;
+  }
+
+  .modal-box {
+    width: 100vw !important;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .modal-head {
+    flex-shrink: 0;
+    padding-top: calc(var(--spacing-3) + env(safe-area-inset-top));
+    padding-bottom: var(--spacing-3);
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+    background: var(--color-background-surface);
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+
+  .modal-head > div {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .modal-head h3 {
+    font-size: var(--font-size-lg);
+    line-height: 1.32;
+    overflow-wrap: anywhere;
+  }
+
+  .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-top: var(--spacing-3);
+    padding-bottom: var(--spacing-4);
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right));
+  }
+
+  :where(.modal-foot) {
+    flex-shrink: 0;
+    padding-top: var(--spacing-3);
+    padding-bottom: calc(var(--spacing-3) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+    background: var(--color-background-surface);
+    border-top: 1px solid var(--hairline);
+    gap: var(--spacing-2);
+  }
+
+  /* 영수증 발급 모달 푸터: 주 버튼 전체 폭 + 보조 버튼 균등 줄바꿈 */
+  .receipt-modal-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .receipt-foot-primary,
+  .receipt-foot-secondary {
+    width: 100%;
+    display: grid;
+    gap: var(--spacing-2);
+  }
+
+  .receipt-foot-primary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .receipt-foot-primary.is-issued {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .receipt-foot-primary.is-issued > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .receipt-foot-secondary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .receipt-modal-foot button,
+  .receipt-modal-foot a {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .receipt-modal-body .receipt-paper {
+    max-width: 100%;
+    padding: var(--spacing-4) var(--spacing-3);
+  }
+
+  .receipt-modal-body .receipt-qr-row {
+    flex-wrap: wrap;
+  }
+
+  /* Astryx Dialog 전체 화면 시트 (Tier 3 개인 키 안내 등 — 열린 [open] 상태에만 적용) */
+  .astryx-dialog[open][data-variant="fullscreen"] {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .astryx-dialog[open][data-variant="fullscreen"] .astryx-dialog-header {
+    padding-top: calc(var(--spacing-3) + env(safe-area-inset-top));
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+    flex-shrink: 0;
+  }
+
+  .dialog-sheet-body {
+    padding: var(--spacing-4);
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+  }
+
+  .dialog-sheet-foot {
+    flex-direction: column-reverse;
+    align-items: stretch;
+    padding: var(--spacing-3) var(--spacing-4) calc(var(--spacing-3) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+  }
+
+  .dialog-sheet-foot > * {
+    width: 100%;
+  }
+
+  /* ── 계정 빠른 전환 팝오버 → 폰 전체 화면 시트 ── */
+  .account-popover {
+    position: fixed;
+    inset: 0;
+    top: 0;
+    right: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    z-index: 95;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .account-popover-head {
+    flex-shrink: 0;
+    padding-top: calc(var(--spacing-3) + env(safe-area-inset-top));
+    padding-bottom: var(--spacing-3);
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+  }
+
+  .account-popover-close-mobile {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .account-popover-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .account-popover-section {
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+  }
+
+  .account-popover-foot {
+    flex-shrink: 0;
+    padding-top: var(--spacing-3);
+    padding-bottom: calc(var(--spacing-3) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-4), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-4), env(safe-area-inset-right));
+    border-top: 1px solid var(--hairline);
+    background: var(--color-background-surface);
+  }
+
+  .account-popover-foot > * {
+    flex: 1 1 0;
+  }
+
+  /* ── 홈·로그인 ── */
+  .home-action-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .home-action-row > * {
+    width: 100%;
+  }
+
+  .home-recent-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .home-recent-head > button {
+    width: 100%;
+  }
+
+  .journey-step-t-link {
+    padding: var(--spacing-3);
+    gap: var(--spacing-2);
+  }
+
+  .hsteps-human-callout {
+    padding: var(--spacing-3);
+    gap: var(--spacing-2);
+  }
+
+  /* ── 설정 ── */
+  .settings-tier-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-2);
+  }
+
+  .settings-tier-card {
+    padding: var(--spacing-3);
+  }
+
+  .settings-form-actions,
+  .settings-form-actions-group,
+  .settings-magic-row,
+  .settings-account-actions,
+  .settings-master-row {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .settings-form-actions > *,
+  .settings-form-actions-group > *,
+  .settings-magic-row > input,
+  .settings-magic-row > button,
+  .settings-account-info,
+  .settings-account-actions > *,
+  .settings-master-info,
+  .settings-master-row > button,
+  .settings-save-row > button {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .settings-account-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .settings-segmented-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-segmented-wrap .astryx-segmented-control {
+    width: 100%;
+  }
+
+  .personal-key-saved-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .personal-key-saved-row > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  /* ── 회원 관리 (마스터): 카드형 목록 + 배지 줄바꿈 ── */
+  .member-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .member-toolbar > button {
+    width: 100%;
+  }
+
+  .member-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .member-filter-scroll > *,
+  .member-filter-scroll [role="radiogroup"] {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .member-filter-scroll [role="radio"] {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .member-search-wrap {
+    flex: 0 0 auto;
+    max-width: none;
+    width: 100%;
+  }
+
+  .member-search-input {
+    padding-right: 44px;
+  }
+
+  .member-search-clear {
+    right: 0;
+    width: 44px;
+    height: 44px;
+  }
+
+  .member-list-wrap .astryx-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-3);
+  }
+
+  .member-list-wrap .astryx-list > li {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-container);
+    background: var(--color-background-surface);
+    box-shadow: var(--shadow-subtle);
+    list-style: none;
+    overflow: hidden;
+  }
+
+  .member-list-wrap .astryx-list > li::after,
+  .member-list-wrap .astryx-list > li::before {
+    display: none;
+  }
+
+  .member-list-wrap .astryx-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-3);
+    padding: var(--spacing-3);
+  }
+
+  .member-list-wrap .astryx-item > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .member-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-1-5);
+    max-width: 100%;
+  }
+
+  .member-label .astryx-badge {
+    max-width: 100%;
+    white-space: normal;
+    height: auto;
+    line-height: 1.35;
+  }
+
+  .member-meta {
+    font-size: 0.875rem;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .member-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: var(--spacing-2);
+    width: 100%;
+    padding-top: var(--spacing-2);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .member-actions > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  /* ── 사례 기록·검토큐 ── */
+  .cases-header-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cases-header-row > button {
+    width: 100%;
+  }
+
+  .case-record-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: var(--spacing-2);
+    width: 100%;
+  }
+
+  .case-record-actions > button:not(:last-child) {
+    width: 100%;
+  }
+
+  .cases-followup-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cases-followup-head > .row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cases-followup-head > .row > button {
+    width: 100%;
+  }
+
+  .case-receipt-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .case-receipt-item > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  /* ── 개인정보 처리방침 ── */
+  .privacy-header-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .privacy-header-row > button {
+    width: 100%;
+  }
+}
+
+/* ===== 320px~359px 초소형 폭 (Z Fold 접힘 344px 포함) 미세 조정 ===== */
+@media (max-width: 359px) {
+  .topbar-brand-mobile {
+    font-size: 14px;
+  }
+
+  .student-field input {
+    width: 54px;
+    padding: var(--spacing-1) var(--spacing-1-5);
+  }
+
+  .auth-quick-btn {
+    padding: var(--spacing-1-5) var(--spacing-1-5);
+    max-width: 106px;
+  }
+
+  .receipt-foot-secondary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .receipt-foot-secondary > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .case-record-actions {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .case-record-actions > :first-child {
+    grid-column: 1 / -1;
+  }
+}

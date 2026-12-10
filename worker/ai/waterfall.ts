@@ -25,6 +25,7 @@ import {
   type AiImageInput,
 } from './anthropic.ts';
 import { getAiFeatureProfile, resolveVertexThinkingLevel } from '../../src/lib/aiFeatureProfiles.ts';
+import { PERSONAL_GEMINI_DEFAULT_MODEL } from '../../src/lib/personalKeyModels.ts';
 import { callPersonalGeminiApi, callVertexGemini, parseVertexEnvConfig } from './vertex.ts';
 import { extractAndParseJson } from './jsonRepair.ts';
 
@@ -297,6 +298,29 @@ function resolveEffectiveModel(
   return presetIds.has(trimmed) ? trimmed : defaultModel;
 }
 
+/**
+ * Model a personal key is called with at run time (same rule as `runWaterfallJson`): the key's own model, else
+ * for Claude the account's Claude model choice, else for Gemini the AI Studio default. Used by the save-time test.
+ */
+export async function resolvePersonalKeyModel(
+  env: WorkerEnv,
+  teacherId: string,
+  userRole: 'master' | 'teacher' | undefined,
+  provider: 'anthropic' | 'gemini',
+  modelOverride: string | null,
+): Promise<string> {
+  if (modelOverride && isSafeModelName(modelOverride)) return modelOverride;
+  if (provider === 'gemini') return PERSONAL_GEMINI_DEFAULT_MODEL;
+  const profile = await loadTeacherProfileConfig(env, teacherId, 14);
+  const defaultClaudeModel = (env.ANTHROPIC_DEFAULT_MODEL || 'claude-opus-5-5').trim();
+  return resolveEffectiveModel(
+    profile.preferences.preferredClaudeModel,
+    defaultClaudeModel,
+    CLAUDE_PRESET_IDS,
+    userRole === 'master' ? 'master' : 'teacher',
+  );
+}
+
 type TeacherProfileLoadResult =
   | { ok: true; photoRetentionDays: number; preferences: TeacherPreferences }
   | { ok: false; photoRetentionDays: number; preferences: TeacherPreferences };
@@ -320,7 +344,7 @@ async function loadTeacherProfileConfig(
   try {
     const profRes = await sbAdminFetch(
       env,
-      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(teacherId)}&select=photo_retention_days,preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label`,
+      `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(teacherId)}&select=photo_retention_days,preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label,personal_key_first,reveal_answers_default`,
     );
     if (!profRes.ok) return { ok: false, photoRetentionDays: defaultRetention, preferences: defaults };
     const rows = (await profRes.json().catch(() => [])) as Array<{
@@ -331,6 +355,8 @@ async function loadTeacherProfileConfig(
       allow_fallback?: boolean | null;
       teaching_link_url?: string | null;
       teaching_link_label?: string | null;
+      personal_key_first?: boolean | null;
+      reveal_answers_default?: boolean | null;
     }>;
     const row = rows[0];
     // Genuine no-row case (new teacher before first preference save) safely uses defaults
@@ -347,6 +373,8 @@ async function loadTeacherProfileConfig(
         allowFallback: row.allow_fallback !== false,
         teachingLinkUrl: sanitizeTeachingLinkUrl(row.teaching_link_url) || DEFAULT_TEACHING_LINK_URL,
         teachingLinkLabel: sanitizeTeachingLinkLabel(row.teaching_link_label || DEFAULT_TEACHING_LINK_LABEL),
+        personalKeyFirst: row.personal_key_first === true,
+        revealAnswersDefault: row.reveal_answers_default === true,
       },
     };
   } catch {
@@ -486,6 +514,9 @@ export async function getAiProviderStatus(
   } else {
     activeTier = tier1Avail ? 1 : tier2Avail ? 2 : tier3Avail ? 3 : 0;
   }
+  // "개인 키로 연결": the personal key answers first whenever one is usable.
+  const personalFirstActive = preferences.personalKeyFirst === true && tier3Avail;
+  if (personalFirstActive) activeTier = 3;
 
   return {
     mode: hasSupabaseConfig(env) && (claudeConfigured || Boolean(vertexConfig) || tier3Avail) ? 'live' : 'local-offline',
@@ -511,6 +542,9 @@ export async function getAiProviderStatus(
       anthropicMask: anthKey?.key_mask || null,
       geminiSaved: Boolean(gemKey),
       geminiMask: gemKey?.key_mask || null,
+      anthropicModel: anthKey?.model_override || null,
+      geminiModel: gemKey?.model_override || null,
+      preferredFirst: personalFirstActive,
     },
     teacherDailyUsed,
     teacherDailyLimit: teacherLimit,
@@ -869,24 +903,10 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
           : ['anthropic']
         : ['anthropic', 'vertex'];
 
-  for (const step of operatorPlan) {
-    const out = step === 'anthropic' ? await tryTier1Claude() : await tryTier2Vertex();
-    if (out) return out;
-  }
-
-  // An operator tier answered but incompletely and no other operator tier recovered: report that, and do not
-  // silently move on to spend the teacher's personal key.
-  if (lastIncomplete) {
-    console.warn('waterfall_incomplete', { teacherId, feature, internal: fallbackFrom, ms: Date.now() - startedAt });
-    throw lastIncomplete;
-  }
-
   // ---------------- TIER 3: Teacher Personal API Key (BYOK) ----------------
-  // Strict read so DB failure surfaces as 503 rather than misleading 402 PERSONAL_KEY_REQUIRED
-  const personalKeys = await loadTeacherPersonalKeys(env, teacherId, { strict: true });
   const encSecret = env.KEY_ENCRYPTION_SECRET || '';
   let triedPersonalKey = false;
-
+  let personalKeys: StoredPersonalKey[] | null = null;
   // Honor teacher's preferredProvider & allowFallback in Tier 3 BYOK as well
   const byokOrder: Array<'anthropic' | 'gemini'> =
     preferences.preferredProvider === 'gemini'
@@ -899,170 +919,167 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
           : ['anthropic']
         : ['anthropic', 'gemini'];
 
-  for (const byokProvider of byokOrder) {
-    if (encSecret.length < 16) break;
-    if (remainingMs() < profile.minAttemptMs) {
-      fallbackFrom.push(`tier3_${byokProvider}:deadline`);
-      break;
+  /**
+   * Calls the teacher's own keys in preference order.
+   * failSoft (account set to "개인 키로 연결"): every failure — key error, credit, timeout, incomplete, bad request —
+   * is recorded and returns null so the shared operator pool answers instead. Otherwise (last-resort tier) the
+   * original semantics hold: incomplete and bad-request responses are re-thrown.
+   */
+  const tryPersonalKeys = async (failSoft: boolean): Promise<{ data: T; meta: AiResponseMeta } | null> => {
+    if (encSecret.length < 16) return null;
+    if (!personalKeys) {
+      // Strict read on the last-resort path so a DB failure surfaces as 503, not a misleading 402.
+      personalKeys = failSoft
+        ? await loadTeacherPersonalKeys(env, teacherId).catch(() => [])
+        : await loadTeacherPersonalKeys(env, teacherId, { strict: true });
     }
-    if (byokProvider === 'anthropic') {
-      const personalAnth = personalKeys.find((k) => k.provider === 'anthropic');
-      if (!personalAnth) continue;
+    for (const byokProvider of byokOrder) {
+      const stored = personalKeys.find((k) => k.provider === byokProvider);
+      if (!stored) continue;
+      if (remainingMs() < profile.minAttemptMs) {
+        fallbackFrom.push(`tier3_${byokProvider}:deadline`);
+        break;
+      }
       triedPersonalKey = true;
+      const providerTag = byokProvider === 'anthropic' ? 'byok_anthropic' : 'byok_gemini';
+      const codePrefix = `tier3_${byokProvider}`;
       const model =
-        personalAnth.model_override && isSafeModelName(personalAnth.model_override)
-          ? personalAnth.model_override
-          : claudeModel;
+        stored.model_override && isSafeModelName(stored.model_override)
+          ? stored.model_override
+          : byokProvider === 'anthropic'
+            ? claudeModel
+            : PERSONAL_GEMINI_DEFAULT_MODEL;
+      const t0 = Date.now();
+      let recorded = false;
       try {
-        const plainKey = await decryptPersonalKey(personalAnth.encrypted_key, personalAnth.key_iv, encSecret, {
+        const plainKey = await decryptPersonalKey(stored.encrypted_key, stored.key_iv, encSecret, {
           teacherId,
-          provider: 'anthropic',
-          keyVersion: personalAnth.key_version ?? 1,
+          provider: byokProvider,
+          keyVersion: stored.key_version ?? 1,
         });
-        const res = await callAnthropicMessages({
-          apiKey: plainKey,
-          model,
-          system,
-          userPrompt,
-          image,
-          maxTokens: maxTokens ?? 12288,
-          effort: profile.claudeEffort,
-          timeoutMs: attemptTimeoutMs(),
-          deadlineMs,
-        });
+        const res =
+          byokProvider === 'anthropic'
+            ? await callAnthropicMessages({
+                apiKey: plainKey,
+                model,
+                system,
+                userPrompt,
+                image,
+                maxTokens: maxTokens ?? 12288,
+                effort: profile.claudeEffort,
+                timeoutMs: attemptTimeoutMs(),
+                deadlineMs,
+              })
+            : await callPersonalGeminiApi({
+                apiKey: plainKey,
+                model,
+                system,
+                userPrompt,
+                image,
+                thinkingLevel: profile.vertexThinkingLevel,
+                maxOutputTokens: Math.max(maxTokens ?? 12288, 16384),
+                timeoutMs: attemptTimeoutMs(),
+                deadlineMs,
+              });
         let parsed: T;
         try {
           parsed = extractAndParseJson<T>(res.text);
         } catch {
+          recorded = true;
           await runTracked(
             recordTier3Usage(env, {
               teacherId,
               feature,
-              provider: 'byok_anthropic',
+              provider: providerTag,
               model: res.model,
               status: 'error',
               inputTokens: res.inputTokens,
               outputTokens: res.outputTokens,
-              errorCode: 'tier3_anthropic:unparseable',
+              errorCode: `${codePrefix}:unparseable`,
             }),
           );
-          throw new IncompleteAiResponseError('byok_anthropic', 'unparseable');
+          throw new IncompleteAiResponseError(providerTag, 'unparseable');
         }
         await runTracked(
           recordTier3Usage(env, {
             teacherId,
             feature,
-            provider: 'byok_anthropic',
+            provider: providerTag,
             model: res.model,
             status: 'ok',
             inputTokens: res.inputTokens,
             outputTokens: res.outputTokens,
           }),
         );
+        logAttempt('tier3', res.model, 'ok', t0, { provider: providerTag, personalFirst: failSoft });
         return {
           data: parsed,
           meta: {
             tier: 3,
-            provider: 'byok_anthropic',
+            provider: providerTag,
             model: res.model,
             fallbackFrom: toClientSafeFallbackCodes(fallbackFrom),
           },
         };
       } catch (err) {
-        if (err instanceof IncompleteAiResponseError) throw err;
-        console.error('tier3_byok_anthropic_failed', err);
-        await runTracked(
-          recordTier3Usage(env, {
-            teacherId,
-            feature,
-            provider: 'byok_anthropic',
-            model,
-            status: 'error',
-            errorCode: err instanceof BadAiRequestError ? 'tier3_anthropic:bad_request' : 'tier3_anthropic:error',
-          }),
-        );
-        if (err instanceof BadAiRequestError) throw err;
-        fallbackFrom.push('tier3_anthropic:error');
-      }
-    } else {
-      const personalGem = personalKeys.find((k) => k.provider === 'gemini');
-      if (!personalGem) continue;
-      triedPersonalKey = true;
-      const model =
-        personalGem.model_override && isSafeModelName(personalGem.model_override)
-          ? personalGem.model_override
-          : 'gemini-2.5-pro';
-      try {
-        const plainKey = await decryptPersonalKey(personalGem.encrypted_key, personalGem.key_iv, encSecret, {
-          teacherId,
-          provider: 'gemini',
-          keyVersion: personalGem.key_version ?? 1,
-        });
-        const res = await callPersonalGeminiApi({
-          apiKey: plainKey,
-          model,
-          system,
-          userPrompt,
-          image,
-          deadlineMs,
-        });
-        let parsed: T;
-        try {
-          parsed = extractAndParseJson<T>(res.text);
-        } catch {
+        const incomplete = err instanceof IncompleteAiResponseError;
+        const bad = err instanceof BadAiRequestError;
+        const kind = incomplete ? 'incomplete' : bad ? 'bad_request' : err instanceof AiTimeoutError ? 'timeout' : 'error';
+        console.error(`tier3_${providerTag}_failed`, err);
+        logAttempt('tier3', model, kind, t0, { provider: providerTag, personalFirst: failSoft });
+        if (!recorded && !(incomplete && !failSoft)) {
           await runTracked(
             recordTier3Usage(env, {
               teacherId,
               feature,
-              provider: 'byok_gemini',
-              model: res.model,
+              provider: providerTag,
+              model,
               status: 'error',
-              errorCode: 'tier3_gemini:unparseable',
+              errorCode: `${codePrefix}:${kind === 'timeout' ? 'error' : kind}`,
             }),
           );
-          throw new IncompleteAiResponseError('byok_gemini', 'unparseable');
         }
-        await runTracked(
-          recordTier3Usage(env, {
-            teacherId,
-            feature,
-            provider: 'byok_gemini',
-            model: res.model,
-            status: 'ok',
-          }),
-        );
-        return {
-          data: parsed,
-          meta: {
-            tier: 3,
-            provider: 'byok_gemini',
-            model: res.model,
-            fallbackFrom: toClientSafeFallbackCodes(fallbackFrom),
-          },
-        };
-      } catch (err) {
-        if (err instanceof IncompleteAiResponseError) throw err;
-        console.error('tier3_byok_gemini_failed', err);
-        await runTracked(
-          recordTier3Usage(env, {
-            teacherId,
-            feature,
-            provider: 'byok_gemini',
-            model,
-            status: 'error',
-            errorCode: err instanceof BadAiRequestError ? 'tier3_gemini:bad_request' : 'tier3_gemini:error',
-          }),
-        );
-        if (err instanceof BadAiRequestError) throw err;
-        fallbackFrom.push('tier3_gemini:error');
+        if (failSoft) {
+          fallbackFrom.push(`${codePrefix}:${kind}`);
+          continue;
+        }
+        if (incomplete || bad) throw err;
+        fallbackFrom.push(`${codePrefix}:error`);
       }
     }
+    return null;
+  };
+
+  // "개인 키로 연결": the teacher's own key goes first; any failure falls through to the shared pool.
+  const personalFirst = preferences.personalKeyFirst === true;
+  if (personalFirst) {
+    const own = await tryPersonalKeys(true);
+    if (own) return own;
+  }
+  const personalFailedFirst = personalFirst && triedPersonalKey;
+
+  for (const step of operatorPlan) {
+    const out = step === 'anthropic' ? await tryTier1Claude() : await tryTier2Vertex();
+    if (out) return personalFailedFirst ? { ...out, meta: { ...out.meta, personalKeyFailed: true } } : out;
+  }
+
+  // An operator tier answered but incompletely and no other operator tier recovered: report that, and do not
+  // silently move on to spend the teacher's personal key.
+  if (lastIncomplete) {
+    console.warn('waterfall_incomplete', { teacherId, feature, internal: fallbackFrom, ms: Date.now() - startedAt });
+    throw lastIncomplete;
+  }
+
+  if (!personalFirst) {
+    const own = await tryPersonalKeys(false);
+    if (own) return own;
   }
 
   const clientSafeFallbacks = toClientSafeFallbackCodes(fallbackFrom);
   console.warn('waterfall_exhausted', { teacherId, feature, internal: fallbackFrom, ms: Date.now() - startedAt });
 
-  if (triedPersonalKey) {
+  const operatorTransient = fallbackFrom.some((code) => TRANSIENT_OPERATOR_CODES.has(code));
+  if (triedPersonalKey && !(personalFirst && operatorTransient)) {
     throw new PersonalKeyFailedError(
       '저장된 개인 API 키 호출에 실패했습니다. [설정 → 개인 API 키 등록]에서 키 상태와 한도를 확인해 주세요.',
       clientSafeFallbacks,

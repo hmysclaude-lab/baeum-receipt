@@ -763,7 +763,12 @@ export function BaeumLineageGraphModal({
   );
   const [liveStatus, setLiveStatus] = useState('');
 
-  // Responsive check for <= 768px inspector stacking
+  // Phones (<= 599px): full-screen sheet; <= 768px (incl. Z Fold unfolded 673px): stacked inspector inside centered modal
+  const [isPhone, setIsPhone] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? window.matchMedia('(max-width: 599px)').matches
+      : false,
+  );
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined'
       ? window.matchMedia('(max-width: 768px)').matches
@@ -772,11 +777,18 @@ export function BaeumLineageGraphModal({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const mq = window.matchMedia('(max-width: 768px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
-    setIsMobile(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    const mqPhone = window.matchMedia('(max-width: 599px)');
+    const mqNarrow = window.matchMedia('(max-width: 768px)');
+    const onPhone = (e: MediaQueryListEvent) => setIsPhone(e.matches);
+    const onNarrow = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    setIsPhone(mqPhone.matches);
+    setIsMobile(mqNarrow.matches);
+    mqPhone.addEventListener('change', onPhone);
+    mqNarrow.addEventListener('change', onNarrow);
+    return () => {
+      mqPhone.removeEventListener('change', onPhone);
+      mqNarrow.removeEventListener('change', onNarrow);
+    };
   }, []);
 
   // Load all school-level type shards when in type mode so cross-level links resolve cleanly
@@ -1367,17 +1379,17 @@ export function BaeumLineageGraphModal({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: isMobile ? 0 : 16,
+    padding: isPhone ? 0 : 16,
   };
 
   const dialogStyle: CSSProperties = {
-    width: isMobile ? '100vw' : 'min(1560px, calc(100vw - 32px))',
-    height: isMobile ? '100dvh' : 'min(960px, calc(100dvh - 32px))',
+    width: isPhone ? '100vw' : 'min(1560px, calc(100vw - 32px))',
+    height: isPhone ? '100dvh' : 'min(960px, calc(100dvh - 32px))',
     background: 'var(--surface, #ffffff)',
     color: 'var(--ink, #141923)',
-    borderRadius: isMobile ? 0 : 'var(--radius-xl, 16px)',
-    border: isMobile ? 'none' : '1px solid var(--line, #d4dbe4)',
-    boxShadow: 'var(--shadow-overlay, 0 18px 48px rgba(20, 25, 35, 0.18))',
+    borderRadius: isPhone ? 0 : 'var(--radius-xl, 16px)',
+    border: isPhone ? 'none' : '1px solid var(--line, #d4dbe4)',
+    boxShadow: isPhone ? 'none' : 'var(--shadow-overlay, 0 18px 48px rgba(20, 25, 35, 0.18))',
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
@@ -1389,7 +1401,9 @@ export function BaeumLineageGraphModal({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    padding: isMobile ? '10px 12px 10px 16px' : '14px 18px 14px 24px',
+    padding: isPhone
+      ? 'calc(10px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 10px max(16px, env(safe-area-inset-left))'
+      : '14px 18px 14px 24px',
     borderBottom: '1px solid var(--hairline, #e4e9f0)',
     background: 'var(--surface, #ffffff)',
     flexShrink: 0,

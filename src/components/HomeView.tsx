@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, ExternalLink, PenLine, Upload } from 'lucide-react';
+import { BookOpen, ExternalLink, LogIn, PenLine, Upload } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
@@ -16,6 +16,9 @@ import { HStepsIcon } from './HStepsIcon.tsx';
 export function HomeView({
   core,
   cases,
+  userEmail,
+  authBusy = false,
+  onGoogleLogin,
   teachingLinkUrl,
   teachingLinkLabel,
   onStartFromFile,
@@ -26,6 +29,9 @@ export function HomeView({
 }: {
   core: CurriculumCoreData;
   cases: StudentCase[];
+  userEmail?: string | null;
+  authBusy?: boolean;
+  onGoogleLogin?: () => void;
   teachingLinkUrl?: string;
   teachingLinkLabel?: string;
   onStartFromFile: (file: File) => void;
@@ -69,6 +75,28 @@ export function HomeView({
           교사 주도(H) 아래 출발점 진단(S), 수업 실행(T), 사고 드러내기(E), 맞춤 피드백(P), 성찰·문항 재구성(S)을 한 흐름으로 잇습니다.
         </p>
       </div>
+
+      {!userEmail && onGoogleLogin && (
+        <section className="home-login-strip" aria-label="교사 계정 로그인">
+          <div className="home-login-strip-head">
+            <div>
+              <strong style={{ fontSize: 15, color: 'var(--ink)' }}>교사 계정으로 시작하면 사례·영수증·제출함이 자동 동기화됩니다</strong>
+              <p className="hint" style={{ margin: '2px 0 0' }}>
+                로그인하지 않아도 아래에서 바로 체험할 수 있습니다.
+              </p>
+            </div>
+          </div>
+          <Button
+            label={authBusy ? 'Google 로그인 이동 중...' : 'Google 계정으로 교사 로그인'}
+            variant="secondary"
+            size="lg"
+            width="100%"
+            icon={<LogIn size={16} />}
+            isLoading={authBusy}
+            onClick={onGoogleLogin}
+          />
+        </section>
+      )}
 
       <div className="home-grid">
         <section
@@ -117,7 +145,7 @@ export function HomeView({
             이 화면에서 캡처 이미지를 <strong>Ctrl+V</strong> 또는 <strong>Cmd+V</strong>로 바로 붙여넣어도 시작됩니다.
           </div>
 
-          <div className="row" style={{ justifyContent: 'space-between', marginTop: 2 }}>
+          <div className="home-action-row">
             <Button
               label="사진 없이 직접 입력"
               variant="secondary"
@@ -222,7 +250,7 @@ export function HomeView({
       </div>
 
       <section style={{ marginTop: 32 }} aria-labelledby="recent-cases-title">
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 14 }}>
+        <div className="home-recent-head">
           <h2 id="recent-cases-title" style={{ margin: 0, fontSize: 19, fontWeight: 800 }}>
             이어서 살펴볼 사례
           </h2>

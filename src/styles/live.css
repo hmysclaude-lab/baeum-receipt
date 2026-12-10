@@ -1,0 +1,1213 @@
+/* 학생 풀이 메모장 · 교사 실시간 동시필기 · 제출함 · 리플레이 스타일 */
+
+/* ── 연결 상태 칩 & 접속 배너 ─────────────────────────────────────── */
+.live-status-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.live-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  flex: none;
+}
+
+.live-status-chip.is-live {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: var(--ok);
+}
+.live-status-chip.is-live .live-status-dot {
+  background: var(--ok);
+}
+
+.live-status-chip.is-warn {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: var(--warn);
+}
+.live-status-chip.is-warn .live-status-dot {
+  background: var(--warn);
+}
+
+.live-status-chip.is-danger {
+  background: var(--danger-bg);
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+.live-status-chip.is-danger .live-status-dot {
+  background: var(--danger);
+}
+
+.live-presence-banner {
+  width: 100%;
+  max-width: 410px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--ok-bg);
+  border: 1px solid var(--ok-line);
+  color: var(--ok);
+  font-size: 13.5px;
+  font-weight: 750;
+}
+
+.live-presence-banner.has-live-pad {
+  max-width: 820px;
+}
+
+.live-error-banner {
+  width: 100%;
+  max-width: 410px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.live-error-banner.has-live-pad {
+  max-width: 820px;
+}
+
+.live-error-banner.is-full {
+  max-width: none;
+  margin-bottom: 14px;
+}
+
+.live-pulse-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+  animation: live-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.88); }
+}
+
+/* ── 학생 영수증 내 풀이 메모장 섹션 ───────────────────────────────── */
+.live-pad-section {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.live-pad-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.live-pad-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-pad-title {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.live-pad-autosave {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.live-answer-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.live-answer-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+
+.live-answer-input-wrap {
+  min-width: 0;
+}
+
+.live-choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+}
+
+.live-choice-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.live-choice-btn:hover:not(:disabled) {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+
+.live-choice-btn.is-selected {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.live-choice-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.live-choice-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.live-choice-btn.is-selected .live-choice-num {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.live-choice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.live-submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.live-submit-meta {
+  font-size: 12.5px;
+  color: var(--muted);
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.live-result-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.live-result-card.is-correct {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+}
+
+.live-result-card.is-wrong {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+}
+
+.live-result-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.live-grade-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.live-grade-pill.is-correct {
+  color: var(--ok);
+}
+
+.live-grade-pill.is-wrong {
+  color: var(--danger);
+}
+
+.live-result-expected {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+/* ── 제출함 탭 (SubmissionsView) ───────────────────────────────────── */
+.submissions-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  margin-bottom: var(--spacing-4);
+}
+
+.submissions-filter-card {
+  padding: var(--spacing-3) var(--spacing-4);
+  margin-bottom: var(--spacing-3);
+}
+
+.submissions-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+}
+
+.submissions-filter-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.submissions-filter-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.submissions-search-box {
+  flex: 1 1 220px;
+  max-width: 320px;
+  min-width: 0;
+}
+
+.submissions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.submission-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-subtle);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.submission-row:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+
+.submission-row-main {
+  flex: 1 1 360px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.submission-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.submission-row-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.submission-student {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.submission-time {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.submission-items-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.submission-item-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.submission-item-name {
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--ink);
+}
+
+.submission-row-side {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+}
+
+.submission-reveal-toggle {
+  display: flex;
+  align-items: center;
+}
+
+/* ── 교사 실시간 동시필기 화면 (TeacherLiveView) ────────────────────── */
+.teacher-live-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.teacher-live-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.teacher-live-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.teacher-live-meta {
+  min-width: 0;
+}
+
+.teacher-live-heading {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 850;
+  letter-spacing: -0.02em;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.teacher-live-serial {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12.5px;
+  font-weight: 750;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+
+.teacher-live-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-presence-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 750;
+}
+
+.live-presence-pill.is-online {
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+  color: var(--ok);
+}
+
+.teacher-live-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.teacher-live-mode-wrap {
+  min-width: 0;
+}
+
+.teacher-live-toolbar-card {
+  padding: 12px 16px;
+  margin: 0;
+}
+
+.teacher-live-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.teacher-live-right-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.teacher-live-items {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.teacher-live-item-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.teacher-live-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.teacher-live-item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.teacher-live-item-title h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 800;
+}
+
+.teacher-grading-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.teacher-answer-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 18px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.teacher-answer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.teacher-field-kicker {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.teacher-answer-val {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.teacher-verdict-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.teacher-verdict-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.teacher-verdict-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.teacher-verdict-btn.is-correct:hover:not(:disabled),
+.teacher-verdict-btn.is-correct.is-active {
+  background: var(--ok-bg);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+.teacher-verdict-btn.is-wrong:hover:not(:disabled),
+.teacher-verdict-btn.is-wrong.is-active {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.teacher-verdict-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.teacher-pad-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.teacher-pad-hint {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+/* ── 리플레이 플레이어 (ReplayPlayer) ──────────────────────────────── */
+.live-replay-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.live-replay-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.live-replay-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.live-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.live-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.live-legend-dot.is-student {
+  background: #1d56b8;
+}
+
+.live-legend-dot.is-teacher {
+  background: #e03131;
+}
+
+.live-replay-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.live-replay-transport {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-replay-clock {
+  margin-left: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.live-replay-scrubber-wrap {
+  position: relative;
+  padding-bottom: 10px;
+}
+
+.live-replay-scrubber {
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.live-replay-marks {
+  position: relative;
+  height: 6px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: var(--hairline);
+  overflow: hidden;
+}
+
+.live-replay-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+}
+
+.live-replay-mark.is-student {
+  background: #1d56b8;
+}
+
+.live-replay-mark.is-teacher {
+  background: #e03131;
+}
+
+.live-replay-mark.is-erase {
+  background: #d97706;
+}
+
+.live-replay-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.live-speed-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.live-speed-label {
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.live-speed-btn {
+  min-height: 36px;
+  min-width: 40px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.live-speed-btn:hover {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+
+.live-speed-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.live-replay-switches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+
+/* ── 사례 화면 발급 영수증 목록 (CasesView) ────────────────────────── */
+.case-receipts-strip {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.case-receipts-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.case-receipts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.case-receipt-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.case-receipt-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+
+@media (max-width: 599px) {
+  /* ── 제출함 폰: 카드형 목록 + 가로 스크롤 필터 + 16px 검색 ── */
+  .submissions-header-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .submissions-header-row > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .submissions-filter-card {
+    padding: var(--spacing-3);
+  }
+
+  .submissions-filter-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .submissions-filter-scroll {
+    width: 100%;
+    padding-bottom: 2px;
+  }
+
+  .submissions-filter-scroll > *,
+  .submissions-filter-scroll [role="radiogroup"] {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .submissions-filter-scroll [role="radio"] {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .submissions-search-box {
+    flex: 0 0 auto;
+    max-width: none;
+    width: 100%;
+  }
+
+  .submissions-search-box input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .submission-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-3);
+    padding: var(--spacing-3);
+  }
+
+  .submission-row-main {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .submission-row-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--spacing-1);
+  }
+
+  .submission-item-pill {
+    width: 100%;
+    padding: var(--spacing-1-5) var(--spacing-2);
+  }
+
+  .submission-row-side {
+    width: 100%;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--spacing-2);
+    padding-top: var(--spacing-2);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .submission-row-side > button {
+    min-height: 44px;
+  }
+
+  /* ── 교사 실시간 동시필기 화면: 폰 전체 화면 시트 + 메모장 폭 맞춤 ── */
+  .teacher-live-view {
+    position: fixed;
+    inset: 0;
+    z-index: 85;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    background: var(--color-background-body);
+    gap: 0;
+    overflow: hidden;
+  }
+
+  .teacher-live-topbar {
+    flex-shrink: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+    padding-top: calc(var(--spacing-2) + env(safe-area-inset-top));
+    padding-bottom: var(--spacing-2);
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right));
+    background: var(--color-background-surface);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .teacher-live-title-row {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--spacing-2);
+  }
+
+  .teacher-live-title-row > button {
+    flex-shrink: 0;
+    min-height: 44px;
+  }
+
+  .teacher-live-heading {
+    font-size: 1.0625rem;
+    gap: var(--spacing-1-5);
+  }
+
+  .teacher-live-status-row {
+    gap: var(--spacing-1-5);
+  }
+
+  .teacher-live-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-top: var(--spacing-3);
+    padding-bottom: calc(var(--spacing-6) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right));
+    gap: var(--spacing-3);
+  }
+
+  .teacher-live-toolbar-card {
+    padding: var(--spacing-3);
+  }
+
+  .teacher-live-controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .teacher-live-mode-wrap,
+  .teacher-live-mode-wrap .astryx-segmented-control {
+    width: 100%;
+  }
+
+  .teacher-live-right-controls {
+    justify-content: space-between;
+    width: 100%;
+    gap: var(--spacing-2);
+  }
+
+  .teacher-live-item-card {
+    padding: var(--spacing-3);
+    gap: var(--spacing-3);
+    min-width: 0;
+  }
+
+  .teacher-grading-strip {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-3);
+    padding: var(--spacing-3);
+  }
+
+  .teacher-answer-summary {
+    flex: 1 1 auto;
+    gap: var(--spacing-3);
+  }
+
+  .teacher-verdict-group {
+    width: 100%;
+  }
+
+  .teacher-verdict-btns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .teacher-verdict-btn {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .teacher-pad-wrap {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .teacher-pad-wrap .atx-pad,
+  .live-replay-wrap .atx-pad {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  /* ── 리플레이 컨트롤 하단 고정 (안전 영역 포함) ── */
+  .live-replay-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .live-replay-head > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .live-replay-wrap .atx-pad-controls-toggle {
+    display: none;
+  }
+
+  .live-replay-controls {
+    position: sticky;
+    bottom: 0;
+    z-index: 30;
+    margin-inline: calc(var(--spacing-3) * -1);
+    margin-bottom: calc(var(--spacing-3) * -1);
+    padding: var(--spacing-3) var(--spacing-3) calc(var(--spacing-3) + env(safe-area-inset-bottom));
+    border-radius: var(--radius-container) var(--radius-container) 0 0;
+    border-inline: 0;
+    border-bottom: 0;
+    background: var(--color-background-surface);
+    box-shadow: var(--shadow-med);
+  }
+
+  .live-replay-transport {
+    gap: var(--spacing-2);
+  }
+
+  .live-replay-transport > button {
+    min-height: 44px;
+  }
+
+  .live-replay-scrubber {
+    min-height: 44px;
+  }
+
+  .live-replay-bottom {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2);
+  }
+
+  .live-speed-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: var(--spacing-1);
+  }
+
+  .live-speed-group::-webkit-scrollbar {
+    display: none;
+  }
+
+  .live-speed-btn {
+    min-height: 44px;
+    min-width: 44px;
+    flex-shrink: 0;
+  }
+
+  .live-replay-switches {
+    justify-content: space-between;
+    gap: var(--spacing-2);
+  }
+
+  /* 학생 풀이 메모장 기본 규칙 보존 */
+  .live-pad-section {
+    padding: var(--spacing-2) var(--spacing-2);
+  }
+
+  .live-choice-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  .public-receipt-bar,
+  .live-presence-banner,
+  .live-error-banner,
+  .live-answer-box,
+  .live-pad-header,
+  .atx-pad-toolbar,
+  .atx-pad-more,
+  .atx-pad-bottom,
+  .atx-pad-controls-toggle,
+  .atx-pad-footer,
+  .atx-pad-cursors {
+    display: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-pulse-dot {
+    animation: none;
+  }
+}

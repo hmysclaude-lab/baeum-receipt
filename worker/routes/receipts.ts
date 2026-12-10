@@ -10,6 +10,13 @@ import {
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
+import {
+  callRoom,
+  handleTeacherLiveRoute,
+  loadOwnedReceipt,
+  publicLiveInfo,
+  sanitizeAnswerKey,
+} from './live.ts';
 
 const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const SHORT_CODE_RE = /^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/i;
@@ -240,7 +247,7 @@ export async function handlePublicReceiptRoute(
     }
     const res = await sbAdminFetch(
       env,
-      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,serial_no,stage,snapshot,student_checks,expires_at,created_at`,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,serial_no,stage,snapshot,student_checks,expires_at,created_at,memo_enabled,reveal_answers`,
     );
     if (!res.ok) return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
     const rows = (await res.json().catch(() => [])) as Array<{
@@ -251,6 +258,8 @@ export async function handlePublicReceiptRoute(
       student_checks: Record<string, boolean>;
       expires_at: string;
       created_at: string;
+      memo_enabled?: boolean;
+      reveal_answers?: boolean;
     }>;
     const row = rows[0];
     if (!row) {
@@ -269,6 +278,15 @@ export async function handlePublicReceiptRoute(
         studentChecks: row.student_checks || {},
         expiresAt: row.expires_at,
         createdAt: row.created_at,
+        ...(() => {
+          const live = publicLiveInfo(request, token, {
+            id: row.id,
+            memo_enabled: Boolean(row.memo_enabled),
+            reveal_answers: Boolean(row.reveal_answers),
+            snapshot: safeReadSnapshot as unknown as Record<string, unknown>,
+          });
+          return live ? { live } : {};
+        })(),
       },
       200,
       PUBLIC_RECEIPT_HEADERS,
@@ -381,6 +399,10 @@ export async function handleTeacherReceiptsRoute(
   if (!user) return jsonResponse({ error: '로그인이 필요합니다.' }, 401);
   if (!hasSupabaseConfig(env)) return jsonResponse({ error: 'Supabase 미연결 상태입니다.' }, 503);
 
+  // Live solution pads: inbox, tickets, workspace (worker/routes/live.ts)
+  const liveRes = await handleTeacherLiveRoute(request, env, user, subpath);
+  if (liveRes) return liveRes;
+
   // POST /api/receipts — Create receipt snapshot + share token (allowlist-sanitized, server serial)
   if (subpath === '' && request.method === 'POST') {
     const bodyRes = await readBodyCapped(request, MAX_RECEIPT_BODY_BYTES);
@@ -395,6 +417,9 @@ export async function handleTeacherReceiptsRoute(
       unitLabel?: unknown;
       snapshot?: unknown;
       expireDays?: unknown;
+      memoEnabled?: unknown;
+      revealAnswers?: unknown;
+      answerKey?: unknown;
     } | null = null;
     try {
       body = JSON.parse(rawBody);
@@ -461,6 +486,9 @@ export async function handleTeacherReceiptsRoute(
           snapshot: safeSnapshot,
           share_enabled: true,
           expires_at: expiresAt,
+          memo_enabled: body.memoEnabled === true,
+          reveal_answers: body.revealAnswers === true,
+          answer_key: body.memoEnabled === true ? sanitizeAnswerKey(body.answerKey) : null,
         }),
       });
       if (res.ok || res.status !== 409) break;
@@ -492,7 +520,29 @@ export async function handleTeacherReceiptsRoute(
   if (subpath.startsWith('/') && request.method === 'PATCH') {
     const id = subpath.slice(1);
     if (!UUID_RE.test(id)) return jsonResponse({ error: '잘못된 영수증 ID입니다.' }, 400);
-    const body = (await request.json().catch(() => null)) as { shareEnabled?: unknown } | null;
+    const body = (await request.json().catch(() => null)) as {
+      shareEnabled?: unknown;
+      revealAnswers?: unknown;
+      memoEnabled?: unknown;
+    } | null;
+
+    // Live pad flags (answer reveal / memo pad) — no token rotation, then tell the open room.
+    if (body && typeof body.shareEnabled !== 'boolean' && (typeof body.revealAnswers === 'boolean' || typeof body.memoEnabled === 'boolean')) {
+      const patch: Record<string, boolean> = {};
+      if (typeof body.revealAnswers === 'boolean') patch.reveal_answers = body.revealAnswers;
+      if (typeof body.memoEnabled === 'boolean') patch.memo_enabled = body.memoEnabled;
+      const res = await sbAdminFetch(
+        env,
+        `/rest/v1/receipts?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,reveal_answers,memo_enabled`,
+        { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch) },
+      );
+      const rows = (await res.json().catch(() => [])) as Array<{ reveal_answers: boolean; memo_enabled: boolean }>;
+      if (!res.ok || !rows.length) return jsonResponse({ error: '영수증을 찾을 수 없습니다.' }, 404);
+      const row = await loadOwnedReceipt(env, id, user.id).catch(() => null);
+      if (row && row.memo_enabled) await callRoom(env, row, '/meta', { method: 'POST' }).catch(() => null);
+      return jsonResponse({ ok: true, revealAnswers: rows[0].reveal_answers, memoEnabled: rows[0].memo_enabled });
+    }
+
     if (typeof body?.shareEnabled !== 'boolean') {
       return jsonResponse({ error: 'shareEnabled(boolean) 값이 필요합니다.' }, 400);
     }
@@ -522,6 +572,15 @@ export async function handleTeacherReceiptsRoute(
     }>;
     if (!res.ok || !rows.length) {
       return jsonResponse({ error: '영수증을 찾을 수 없습니다.' }, 404);
+    }
+    if (body.shareEnabled === false) {
+      // Retention rule: stopping the share deletes the student's solution (room storage + Supabase copy).
+      const row = await loadOwnedReceipt(env, id, user.id).catch(() => null);
+      if (row) await callRoom(env, row, '/purge', { method: 'POST' }).catch(() => null);
+      await sbAdminFetch(env, `/rest/v1/receipt_solutions?receipt_id=eq.${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Prefer: 'return=minimal' },
+      }).catch(() => null);
     }
     const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({

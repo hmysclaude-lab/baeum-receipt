@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, KeyRound, Link2, LogIn, LogOut, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, UserCheck } from 'lucide-react';
+import { ExternalLink, FileCheck2, KeyRound, Link2, LogIn, LogOut, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, UserCheck } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { Switch } from '@astryxdesign/core/Switch';
 import type { AiProviderStatus, PreferredAiProvider, TeacherPreferences } from '../types/domain.ts';
 import { deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
 import {
@@ -14,6 +15,11 @@ import {
   sanitizeTeachingLinkLabel,
   sanitizeTeachingLinkUrl,
 } from '../lib/modelCatalog.ts';
+import {
+  PERSONAL_CLAUDE_MODELS,
+  PERSONAL_GEMINI_DEFAULT_MODEL,
+  PERSONAL_GEMINI_MODELS,
+} from '../lib/personalKeyModels.ts';
 import { getSupabase, isEmbeddedInAppBrowser, isSupabaseConfigured, startGoogleSignIn } from '../lib/supabase.ts';
 import { accessStateMessage } from '../lib/access.ts';
 
@@ -48,11 +54,16 @@ export function SettingsView({
 }) {
   const [provider, setProvider] = useState<'anthropic' | 'gemini'>('anthropic');
   const [apiKey, setApiKey] = useState('');
-  const [modelOverride, setModelOverride] = useState('');
+  const [modelChoice, setModelChoice] = useState<string>('');
+  const [customModelInput, setCustomModelInput] = useState('');
+  const [savedLocalModels, setSavedLocalModels] = useState<{ anthropic?: string | null; gemini?: string | null }>({});
   const [keyBusy, setKeyBusy] = useState(false);
+  const [personalKeyFirstBusy, setPersonalKeyFirstBusy] = useState(false);
+  const [optimisticKeyFirst, setOptimisticKeyFirst] = useState<boolean | null>(null);
   const [magicBusy, setMagicBusy] = useState(false);
   const [prefBusy, setPrefBusy] = useState(false);
   const [linkBusy, setLinkBusy] = useState(false);
+  const [revealBusy, setRevealBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
@@ -80,6 +91,26 @@ export function SettingsView({
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
   const isApprovedAccount = Boolean(userEmail && aiStatus.authState === 'authorized');
   const isMaster = aiStatus.userRole === 'master';
+  const personalKeyInfo = aiStatus.tier3PersonalKey as AiProviderStatus['tier3PersonalKey'] & {
+    anthropicModel?: string | null;
+    geminiModel?: string | null;
+  };
+  const hasAnyPersonalKey = Boolean(personalKeyInfo.anthropicSaved || personalKeyInfo.geminiSaved);
+  const savedPersonalProviderNames = [
+    personalKeyInfo.anthropicSaved ? 'Claude' : null,
+    personalKeyInfo.geminiSaved ? 'Gemini' : null,
+  ].filter((x): x is string => Boolean(x));
+  const savedPersonalKeyFirst = Boolean(
+    preferences.personalKeyFirst ?? personalKeyInfo.preferredFirst,
+  );
+  const isPersonalKeyFirstSwitchOn =
+    hasAnyPersonalKey && (optimisticKeyFirst ?? savedPersonalKeyFirst);
+  const isPersonalKeyFirstActive = Boolean(
+    hasAnyPersonalKey && (personalKeyInfo.preferredFirst ?? preferences.personalKeyFirst),
+  );
+  const defaultAccountClaudeModel =
+    preferences.preferredClaudeModel || aiStatus.tier1Claude.model || 'claude-opus-5-5';
+  const personalModelPresets = provider === 'anthropic' ? PERSONAL_CLAUDE_MODELS : PERSONAL_GEMINI_MODELS;
   const tier1Limit = aiStatus.tier1Claude.dailyLimit ?? 1000;
   const tier2Limit = aiStatus.tier2Vertex.dailyLimit ?? 1000;
   const poolLimitSummary =
@@ -88,6 +119,10 @@ export function SettingsView({
         ? `Claude·Vertex 각 일 ${tier1Limit.toLocaleString()}회`
         : 'Claude·Vertex 무제한'
       : `Claude 일 ${tier1Limit > 0 ? `${tier1Limit.toLocaleString()}회` : '무제한'} · Vertex 일 ${tier2Limit > 0 ? `${tier2Limit.toLocaleString()}회` : '무제한'}`;
+
+  useEffect(() => {
+    setOptimisticKeyFirst(null);
+  }, [savedPersonalKeyFirst, hasAnyPersonalKey]);
 
   useEffect(() => {
     return () => {
@@ -200,6 +235,17 @@ export function SettingsView({
     }
   };
 
+  const handleToggleRevealDefault = async (checked: boolean) => {
+    setRevealBusy(true);
+    try {
+      await onSavePreferences({ revealAnswersDefault: checked });
+    } catch {
+      // onSavePreferences already reports the error toast
+    } finally {
+      setRevealBusy(false);
+    }
+  };
+
   const handleGoogleLogin = async () => {
     setOauthBusy(true);
     try {
@@ -242,9 +288,31 @@ export function SettingsView({
     await onSignOut();
   };
 
+  const handleTogglePersonalKeyFirst = async (checked: boolean) => {
+    if (!hasAnyPersonalKey) {
+      onToast('먼저 개인 API 키를 등록해 주세요.');
+      return;
+    }
+    setOptimisticKeyFirst(checked);
+    setPersonalKeyFirstBusy(true);
+    try {
+      await onSavePreferences({ personalKeyFirst: checked });
+      await onRefreshStatus();
+    } catch {
+      setOptimisticKeyFirst(null);
+    } finally {
+      setPersonalKeyFirstBusy(false);
+    }
+  };
+
   const handleSaveKey = async () => {
     if (!apiKey.trim()) {
       onToast('API 키를 입력해 주세요.');
+      return;
+    }
+    const resolvedModel = modelChoice === '__custom__' ? customModelInput.trim() : modelChoice;
+    if (modelChoice === '__custom__' && !resolvedModel) {
+      onToast('직접 입력할 모델명을 적어 주세요.');
       return;
     }
     setKeyBusy(true);
@@ -253,15 +321,16 @@ export function SettingsView({
       const res = await savePersonalApiKey({
         provider,
         apiKey: apiKey.trim(),
-        modelOverride: modelOverride.trim() || undefined,
+        modelOverride: resolvedModel || undefined,
         testBeforeSave: true,
       });
       setApiKey('');
+      setSavedLocalModels((prev) => ({ ...prev, [provider]: resolvedModel || null }));
       setStatusMsg({
         ok: true,
         text: `개인 ${provider === 'anthropic' ? 'Claude' : 'Gemini'} 키를 AES-256-GCM으로 암호화 저장했습니다 (${res.keyMask}).`,
       });
-      onRefreshStatus();
+      await onRefreshStatus();
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '저장 실패' });
     } finally {
@@ -271,11 +340,21 @@ export function SettingsView({
 
   const handleDeleteKey = async (target: 'anthropic' | 'gemini') => {
     if (!window.confirm(`저장된 개인 ${target === 'anthropic' ? 'Claude' : 'Gemini'} 키를 삭제할까요?`)) return;
+    const isLastKey =
+      (target === 'anthropic' && !personalKeyInfo.geminiSaved) ||
+      (target === 'gemini' && !personalKeyInfo.anthropicSaved);
     setKeyBusy(true);
     try {
       await deletePersonalApiKey(target);
-      setStatusMsg({ ok: true, text: '개인 키를 서버에서 완전히 삭제했습니다.' });
-      onRefreshStatus();
+      setSavedLocalModels((prev) => ({ ...prev, [target]: null }));
+      if (isLastKey) setOptimisticKeyFirst(false);
+      setStatusMsg({
+        ok: true,
+        text: isLastKey
+          ? '개인 키를 서버에서 완전히 삭제했습니다. 개인 키 우선 연결도 자동으로 꺼졌습니다.'
+          : '개인 키를 서버에서 완전히 삭제했습니다.',
+      });
+      await onRefreshStatus();
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '삭제 실패' });
     } finally {
@@ -312,15 +391,16 @@ export function SettingsView({
       {/* 1. 3단 AI 폴백 실시간 상태판 */}
       <div className="card">
         <h3><span className="step-num">1</span>3단 AI 자동 폴백 상태</h3>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12 }}>
-          <div
-            style={{
-              padding: 16,
-              borderRadius: 'var(--radius-md)',
-              border: `1.5px solid ${aiStatus.activeTier === 1 ? 'var(--ok)' : 'var(--line)'}`,
-              background: aiStatus.activeTier === 1 ? 'var(--ok-bg)' : 'var(--surface-subtle)',
-            }}
-          >
+        {isPersonalKeyFirstActive && (
+          <div className="personal-key-status-strip" role="status">
+            <KeyRound size={15} aria-hidden="true" />
+            <span>
+              현재: 개인 키({savedPersonalProviderNames.join('/') || 'Claude/Gemini'}) 우선 · 실패 시 공용
+            </span>
+          </div>
+        )}
+        <div className="settings-tier-grid">
+          <div className={`settings-tier-card${aiStatus.activeTier === 1 ? ' is-ok' : ''}`}>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <strong>Tier 1 · Claude 공용</strong>
               <Badge
@@ -345,14 +425,7 @@ export function SettingsView({
             </div>
           </div>
 
-          <div
-            style={{
-              padding: 16,
-              borderRadius: 'var(--radius-md)',
-              border: `1.5px solid ${aiStatus.activeTier === 2 ? 'var(--accent)' : 'var(--line)'}`,
-              background: aiStatus.activeTier === 2 ? 'var(--soft)' : 'var(--surface-subtle)',
-            }}
-          >
+          <div className={`settings-tier-card${aiStatus.activeTier === 2 ? ' is-accent' : ''}`}>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <strong>Tier 2 · Vertex Gemini Neon</strong>
               <Badge
@@ -380,32 +453,27 @@ export function SettingsView({
           </div>
 
           <div
-            style={{
-              padding: 16,
-              borderRadius: 'var(--radius-md)',
-              border: `1.5px solid ${aiStatus.activeTier === 3 ? 'var(--warn)' : 'var(--line)'}`,
-              background: aiStatus.activeTier === 3 ? 'var(--warn-bg)' : 'var(--surface-subtle)',
-            }}
+            className={`settings-tier-card${
+              isPersonalKeyFirstActive ? ' is-ok' : aiStatus.activeTier === 3 ? ' is-warn' : ''
+            }`}
           >
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <strong>Tier 3 · 교사 개인 API 키</strong>
               <Badge
                 label={
-                  aiStatus.activeTier === 3
-                    ? '현재 활성'
-                    : aiStatus.tier3PersonalKey.anthropicSaved || aiStatus.tier3PersonalKey.geminiSaved
-                      ? '대기 중'
-                      : '미등록'
+                  isPersonalKeyFirstActive
+                    ? '우선 사용 중'
+                    : aiStatus.activeTier === 3
+                      ? '현재 활성'
+                      : hasAnyPersonalKey
+                        ? '대기 중'
+                        : '미등록'
                 }
-                variant={
-                  aiStatus.tier3PersonalKey.anthropicSaved || aiStatus.tier3PersonalKey.geminiSaved
-                    ? 'success'
-                    : 'neutral'
-                }
+                variant={isPersonalKeyFirstActive || hasAnyPersonalKey ? 'success' : 'neutral'}
               />
             </div>
-            <div className="hint">Claude: {aiStatus.tier3PersonalKey.anthropicMask || '미등록'}</div>
-            <div className="hint">Gemini: {aiStatus.tier3PersonalKey.geminiMask || '미등록'}</div>
+            <div className="hint">Claude: {personalKeyInfo.anthropicMask || '미등록'}</div>
+            <div className="hint">Gemini: {personalKeyInfo.geminiMask || '미등록'}</div>
           </div>
         </div>
         <div className="hint" style={{ marginTop: 12 }}>
@@ -440,19 +508,22 @@ export function SettingsView({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <div className="field-label">우선 사용할 AI 제공자</div>
-                <SegmentedControl
-                  label="우선 AI 제공자 선택"
-                  size="lg"
-                  value={prefProvider}
-                  onChange={(val) => {
-                    setAiPrefsDirty(true);
-                    setPrefProvider(val === 'anthropic' || val === 'gemini' ? val : 'auto');
-                  }}
-                >
-                  <SegmentedControlItem value="auto" label="자동 폴백" />
-                  <SegmentedControlItem value="anthropic" label="Claude" />
-                  <SegmentedControlItem value="gemini" label="Gemini" />
-                </SegmentedControl>
+                <div className="settings-segmented-wrap">
+                  <SegmentedControl
+                    label="우선 AI 제공자 선택"
+                    size="lg"
+                    layout="fill"
+                    value={prefProvider}
+                    onChange={(val) => {
+                      setAiPrefsDirty(true);
+                      setPrefProvider(val === 'anthropic' || val === 'gemini' ? val : 'auto');
+                    }}
+                  >
+                    <SegmentedControlItem value="auto" label="자동 폴백" />
+                    <SegmentedControlItem value="anthropic" label="Claude" />
+                    <SegmentedControlItem value="gemini" label="Gemini" />
+                  </SegmentedControl>
+                </div>
               </div>
 
               <div className="grid-2" style={{ gap: 10 }}>
@@ -533,7 +604,7 @@ export function SettingsView({
                 <span>선택한 제공자가 한도 도달 또는 일시 장애일 때 다른 공용 제공자로 자동 전환</span>
               </label>
 
-              <div className="row" style={{ justifyContent: 'flex-end' }}>
+              <div className="row settings-save-row" style={{ justifyContent: 'flex-end' }}>
                 <Button
                   label="AI 제공자·모델 저장"
                   variant="primary"
@@ -583,8 +654,8 @@ export function SettingsView({
                 placeholder="https://atimath.app"
               />
             </div>
-            <div className="row" style={{ gap: 8, justifyContent: 'space-between', marginTop: 4 }}>
-              <div className="row" style={{ gap: 8 }}>
+            <div className="settings-form-actions">
+              <div className="settings-form-actions-group">
                 <Button
                   label="T 링크 저장"
                   variant="primary"
@@ -617,11 +688,27 @@ export function SettingsView({
         </div>
       </div>
 
+      {/* 1-B2. 영수증 학생 풀이 기본 설정 */}
+      <div className="card">
+        <h3>
+          <FileCheck2 size={18} color="var(--accent)" aria-hidden="true" />
+          학생 풀이 영수증 기본 설정
+        </h3>
+        <Switch
+          label="학생에게 정답 바로 공개(새 영수증 기본값)"
+          description="기본은 꺼짐입니다. 켜면 새로 발급하는 영수증에서 학생이 답을 제출한 직후 ○/✕ 결과와 정답을 바로 볼 수 있습니다. 발급할 때 영수증별로 바꾸거나 제출함에서도 언제든 켜고 끌 수 있습니다."
+          value={Boolean(preferences.revealAnswersDefault)}
+          isLoading={revealBusy}
+          isDisabled={isUnauthorizedAccount}
+          onChange={(checked) => void handleToggleRevealDefault(checked)}
+        />
+      </div>
+
       {/* 1-C. 마스터 전용: 회원 승인 탭 바로가기 */}
       {userEmail && isApprovedAccount && isMaster && onOpenApprovals && (
         <div className="card">
-          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-            <div>
+          <div className="settings-master-row">
+            <div className="settings-master-info">
               <h3 style={{ margin: '0 0 6px' }}>
                 <UserCheck size={18} color="var(--accent)" aria-hidden="true" />
                 마스터 회원 가입 승인 관리
@@ -659,19 +746,10 @@ export function SettingsView({
           )}
           {userEmail ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div
-                className="row"
-                style={{
-                  justifyContent: 'space-between',
-                  padding: 14,
-                  borderRadius: 'var(--radius-md)',
-                  background: isUnauthorizedAccount ? 'var(--warn-bg)' : 'var(--surface-subtle)',
-                  border: `1px solid ${isUnauthorizedAccount ? '#d9a441' : 'var(--hairline)'}`,
-                }}
-              >
-                <div>
+              <div className={`settings-account-box${isUnauthorizedAccount ? ' is-warn' : ''}`}>
+                <div className="settings-account-info">
                   <div className="row" style={{ gap: 8, marginBottom: 4 }}>
-                    <strong>{userEmail}</strong>
+                    <strong className="settings-account-email">{userEmail}</strong>
                     {isUnauthorizedAccount ? (
                       <Badge
                         label={
@@ -695,7 +773,7 @@ export function SettingsView({
                       : '사례 기록, 1주 후 재확인, 영수증 QR이 Supabase DB에 동기화됩니다.'}
                   </div>
                 </div>
-                <div className="row" style={{ gap: 8 }}>
+                <div className="settings-account-actions">
                   {isUnauthorizedAccount && aiStatus.accessState !== 'rejected' && (
                     <Button
                       label="승인 상태 확인"
@@ -747,14 +825,13 @@ export function SettingsView({
               </p>
               <div>
                 <label htmlFor="settings-magic-email" className="field-label">이메일 매직링크 로그인</label>
-                <div className="row" style={{ gap: 8 }}>
+                <div className="settings-magic-row">
                   <input
                     id="settings-magic-email"
                     type="email"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                     placeholder="승인된 교사 이메일 (예: teacher@school.kr)"
-                    style={{ flex: '1 1 200px' }}
                   />
                   <Button
                     label="링크 전송"
@@ -776,12 +853,91 @@ export function SettingsView({
           <p className="hint" style={{ marginTop: 0 }}>
             브라우저에 키를 노출하지 않고 서버에서 AES-256-GCM 암호화 후 프록시로만 호출합니다.
           </p>
-          <div style={{ marginBottom: 12 }}>
+
+          <div className={`personal-key-priority-box${isPersonalKeyFirstSwitchOn ? ' is-active' : ''}`}>
+            <Switch
+              label="개인 키로 연결(개인 키 우선 사용)"
+              description={
+                !hasAnyPersonalKey
+                  ? '먼저 키를 등록하세요. 등록된 개인 키가 있으면 공용 AI보다 먼저 사용할 수 있습니다.'
+                  : isPersonalKeyFirstSwitchOn
+                    ? isPersonalKeyFirstActive
+                      ? '개인 키로 먼저 호출합니다. 실패하면 공용 AI로 자동 대체됩니다.'
+                      : '개인 키 우선이 켜져 있지만, 현재 선택한 AI 제공자에 맞는 개인 키가 없어 공용 AI가 먼저 동작합니다.'
+                    : '끄면 공용 Claude·Vertex AI를 먼저 사용하고 개인 키는 비상용으로만 사용합니다.'
+              }
+              value={isPersonalKeyFirstSwitchOn}
+              isLoading={personalKeyFirstBusy}
+              isDisabled={!userEmail || isUnauthorizedAccount || !hasAnyPersonalKey || keyBusy}
+              onChange={(checked) => void handleTogglePersonalKeyFirst(checked)}
+            />
+          </div>
+
+          {hasAnyPersonalKey && (
+            <div className="personal-key-saved-list" role="list" aria-label="등록된 개인 API 키 목록">
+              {personalKeyInfo.anthropicSaved && (
+                <div className="personal-key-saved-row" role="listitem">
+                  <div className="personal-key-saved-info">
+                    <div className="row" style={{ gap: 6 }}>
+                      <strong>Claude</strong>
+                      <code className="personal-key-mask">{personalKeyInfo.anthropicMask || '등록됨'}</code>
+                    </div>
+                    <span className="hint">
+                      모델:{' '}
+                      {personalKeyInfo.anthropicModel ||
+                        savedLocalModels.anthropic ||
+                        `계정 기본 (${defaultAccountClaudeModel})`}
+                    </span>
+                  </div>
+                  <Button
+                    label="삭제"
+                    variant="destructive"
+                    size="sm"
+                    icon={<Trash2 size={14} />}
+                    isDisabled={keyBusy}
+                    onClick={() => void handleDeleteKey('anthropic')}
+                  />
+                </div>
+              )}
+              {personalKeyInfo.geminiSaved && (
+                <div className="personal-key-saved-row" role="listitem">
+                  <div className="personal-key-saved-info">
+                    <div className="row" style={{ gap: 6 }}>
+                      <strong>Gemini</strong>
+                      <code className="personal-key-mask">{personalKeyInfo.geminiMask || '등록됨'}</code>
+                    </div>
+                    <span className="hint">
+                      모델:{' '}
+                      {personalKeyInfo.geminiModel ||
+                        savedLocalModels.gemini ||
+                        PERSONAL_GEMINI_DEFAULT_MODEL}
+                    </span>
+                  </div>
+                  <Button
+                    label="삭제"
+                    variant="destructive"
+                    size="sm"
+                    icon={<Trash2 size={14} />}
+                    isDisabled={keyBusy}
+                    onClick={() => void handleDeleteKey('gemini')}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="settings-segmented-wrap" style={{ marginBottom: 12 }}>
             <SegmentedControl
               label="개인 API 키 제공자"
               size="lg"
+              layout="fill"
               value={provider}
-              onChange={(val) => setProvider(val === 'gemini' ? 'gemini' : 'anthropic')}
+              onChange={(val) => {
+                const next = val === 'gemini' ? 'gemini' : 'anthropic';
+                setProvider(next);
+                setModelChoice('');
+                setCustomModelInput('');
+              }}
             >
               <SegmentedControlItem value="anthropic" label="Anthropic Claude" />
               <SegmentedControlItem value="gemini" label="Google Gemini" />
@@ -798,16 +954,37 @@ export function SettingsView({
             />
           </div>
           <div style={{ marginBottom: 12 }}>
-            <label htmlFor="settings-model-override" className="field-label">선호 모델명 (선택)</label>
-            <input
+            <label htmlFor="settings-model-override" className="field-label">선호 모델 (선택)</label>
+            <select
               id="settings-model-override"
-              type="text"
-              value={modelOverride}
-              onChange={(e) => setModelOverride(e.target.value)}
-              placeholder="비워 두면 개인 키 기본값(claude-opus-5-5 / gemini-2.5-pro) 사용"
-            />
+              value={modelChoice}
+              onChange={(e) => setModelChoice(e.target.value)}
+            >
+              <option value="">
+                {provider === 'anthropic'
+                  ? `기본값 사용 (계정 Claude 모델: ${defaultAccountClaudeModel})`
+                  : `기본값 사용 (${PERSONAL_GEMINI_DEFAULT_MODEL})`}
+              </option>
+              {personalModelPresets.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label} ({m.note})
+                </option>
+              ))}
+              <option value="__custom__">직접 입력</option>
+            </select>
+            {modelChoice === '__custom__' && (
+              <input
+                id="settings-model-override-custom"
+                type="text"
+                aria-label="개인 API 키 모델명 직접 입력"
+                value={customModelInput}
+                onChange={(e) => setCustomModelInput(e.target.value)}
+                placeholder={provider === 'anthropic' ? '예: claude-opus-5-5' : '예: gemini-4-neon'}
+                style={{ marginTop: 8 }}
+              />
+            )}
           </div>
-          <div className="row" style={{ gap: 8 }}>
+          <div className="row settings-save-row" style={{ gap: 8 }}>
             <Button
               label="연결 확인 후 암호화 저장"
               variant="primary"
@@ -815,28 +992,8 @@ export function SettingsView({
               icon={<KeyRound size={15} />}
               isLoading={keyBusy}
               isDisabled={!userEmail || isUnauthorizedAccount}
-              onClick={handleSaveKey}
+              onClick={() => void handleSaveKey()}
             />
-            {aiStatus.tier3PersonalKey.anthropicSaved && (
-              <Button
-                label="Claude 키 삭제"
-                variant="destructive"
-                size="lg"
-                icon={<Trash2 size={15} />}
-                isDisabled={keyBusy}
-                onClick={() => handleDeleteKey('anthropic')}
-              />
-            )}
-            {aiStatus.tier3PersonalKey.geminiSaved && (
-              <Button
-                label="Gemini 키 삭제"
-                variant="destructive"
-                size="lg"
-                icon={<Trash2 size={15} />}
-                isDisabled={keyBusy}
-                onClick={() => handleDeleteKey('gemini')}
-              />
-            )}
           </div>
           {(!userEmail || isUnauthorizedAccount) && (
             <p className="hint" style={{ marginTop: 8 }}>
@@ -863,17 +1020,20 @@ export function SettingsView({
         <div className="grid-2">
           <div>
             <div className="field-label">학생 풀이 사진 자동 삭제 주기 (비공개 Storage)</div>
-            <SegmentedControl
-              label="사진 보관 기간 선택"
-              size="lg"
-              value={String(photoRetentionDays)}
-              onChange={(val) => handleRetentionChange(Number(val))}
-            >
-              <SegmentedControlItem value="7" label="7일" />
-              <SegmentedControlItem value="14" label="14일" />
-              <SegmentedControlItem value="21" label="21일" />
-              <SegmentedControlItem value="30" label="30일" />
-            </SegmentedControl>
+            <div className="settings-segmented-wrap">
+              <SegmentedControl
+                label="사진 보관 기간 선택"
+                size="lg"
+                layout="fill"
+                value={String(photoRetentionDays)}
+                onChange={(val) => handleRetentionChange(Number(val))}
+              >
+                <SegmentedControlItem value="7" label="7일" />
+                <SegmentedControlItem value="14" label="14일" />
+                <SegmentedControlItem value="21" label="21일" />
+                <SegmentedControlItem value="30" label="30일" />
+              </SegmentedControl>
+            </div>
             <p className="hint" style={{ marginTop: 10 }}>
               Cloudflare Cron이 매일 만료된 사진을 자동 삭제합니다. Express 화면에서 즉시 삭제도 가능합니다.
             </p>

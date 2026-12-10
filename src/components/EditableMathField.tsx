@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Pencil } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
+import { HStack } from '@astryxdesign/core/HStack';
+import { VStack } from '@astryxdesign/core/VStack';
 import { MathText } from './MathText.tsx';
 import { isCommitEnter } from '../lib/variant.ts';
 
@@ -63,6 +65,7 @@ export function EditableMathField({
     'editable-math-field',
     editing ? 'is-editing' : 'is-viewing',
     compact ? 'is-compact' : '',
+    monospace ? 'is-monospace' : '',
     className,
   ]
     .filter(Boolean)
@@ -71,36 +74,11 @@ export function EditableMathField({
   if (!editing) {
     return (
       <div className={rootClassName}>
-        <div
-          className="editable-math-view"
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            justifyContent: 'space-between',
-            gap: compact ? 8 : 10,
-            padding: compact ? '8px 10px' : '10px 12px',
-            borderRadius: 'var(--radius-md)',
-            border: '1px solid var(--hairline)',
-            background: 'var(--surface-subtle)',
-            minHeight: compact ? 44 : 52,
-          }}
-        >
-          <div
-            className={`editable-math-content ${isEmpty ? 'is-empty' : ''}`}
-            style={{
-              flex: '1 1 auto',
-              minWidth: 0,
-              fontSize: compact ? 14 : 14.5,
-              lineHeight: 1.6,
-              color: isEmpty ? 'var(--muted)' : 'var(--ink)',
-              wordBreak: 'keep-all',
-              overflowWrap: 'anywhere',
-              paddingTop: compact ? 4 : 5,
-            }}
-          >
+        <HStack gap={compact ? 2 : 3} align="start" justify="between" className="editable-math-view">
+          <div className={`editable-math-content ${isEmpty ? 'is-empty' : ''}`}>
             <MathText text={isEmpty ? placeholder : value} />
           </div>
-          <div className="editable-math-actions" style={{ flexShrink: 0 }}>
+          <div className="editable-math-actions">
             <Button
               ref={editTriggerRef}
               id={id}
@@ -112,31 +90,21 @@ export function EditableMathField({
               onClick={() => setEditing(true)}
             />
           </div>
-        </div>
+        </HStack>
       </div>
     );
   }
 
-  const editControlStyle = monospace
-    ? {
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-        fontSize: 13.5,
-        minHeight: multiline ? Math.max(62, rows * 26) : undefined,
-      }
-    : multiline
-      ? { minHeight: Math.max(62, rows * 26) }
-      : undefined;
+  const controlClassName = [
+    'editable-math-control',
+    monospace ? 'is-monospace' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <div className={rootClassName}>
-      <div
-        className="editable-math-edit"
-        style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-        }}
-      >
+      <VStack gap={2} className="editable-math-edit">
         {multiline ? (
           <textarea
             ref={textareaRef}
@@ -145,7 +113,7 @@ export function EditableMathField({
             value={value}
             rows={rows}
             placeholder={placeholder}
-            style={editControlStyle}
+            className={controlClassName}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
@@ -163,7 +131,7 @@ export function EditableMathField({
             aria-label={label}
             value={value}
             placeholder={placeholder}
-            style={editControlStyle}
+            className={controlClassName}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
@@ -179,27 +147,14 @@ export function EditableMathField({
         )}
 
         {value.includes('$') && (
-          <div className="q-guide editable-math-preview" style={{ marginTop: 0 }}>
-            <span className="hint" style={{ display: 'block', marginBottom: 4 }}>
-              수식 미리보기
-            </span>
+          <div className="q-guide editable-math-preview">
+            <span className="hint editable-math-preview-label">수식 미리보기</span>
             <MathText text={value} />
           </div>
         )}
 
-        <div
-          className="editable-math-edit-bar"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            flexWrap: 'wrap',
-          }}
-        >
-          <span className="hint" style={{ fontSize: 12 }}>
-            수식은 $...$로 입력 · Esc로 닫기
-          </span>
+        <HStack gap={2} align="center" justify="between" wrap="wrap" className="editable-math-edit-bar">
+          <span className="hint editable-math-hint">수식은 $...$로 입력 · Esc로 닫기</span>
           <Button
             label="완료"
             aria-label={`${label} 수정 완료`}
@@ -208,8 +163,8 @@ export function EditableMathField({
             icon={<Check size={14} aria-hidden="true" />}
             onClick={closeEdit}
           />
-        </div>
-      </div>
+        </HStack>
+      </VStack>
     </div>
   );
 }

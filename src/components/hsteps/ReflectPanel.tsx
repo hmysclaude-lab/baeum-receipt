@@ -106,6 +106,7 @@ export function ReflectPanel({
   const [batchExpanded, setBatchExpanded] = useState(true);
   const batchAbortRef = useRef(false);
   const mountedRef = useRef(true);
+  const pillStripRef = useRef<HTMLDivElement | null>(null);
 
   const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
@@ -129,9 +130,23 @@ export function ReflectPanel({
   }, [studentCase.id]);
 
   // Always reset reveal toggles when active item changes (including after deletion)
+  // and scroll the active variant pill smoothly into view on horizontal mobile strip
   useEffect(() => {
     setHintOpen(false);
     setSolutionOpen(false);
+    const strip = pillStripRef.current;
+    if (!strip) return;
+    const activeBtn = strip.querySelector<HTMLElement>('.variant-pill-btn.active');
+    if (!activeBtn || strip.scrollWidth <= strip.clientWidth + 1) return;
+    const targetLeft = Math.max(
+      0,
+      Math.min(
+        strip.scrollWidth - strip.clientWidth,
+        activeBtn.offsetLeft - (strip.clientWidth - activeBtn.offsetWidth) / 2,
+      ),
+    );
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    strip.scrollTo({ left: targetLeft, behavior: reduced ? 'auto' : 'smooth' });
   }, [activeItem?.id]);
 
   const pullOriginal = () => {
@@ -509,10 +524,10 @@ export function ReflectPanel({
       <div className="stage-banner">
         <HStepsIcon stage="reflect" size={48} className="stage-banner-hsteps-icon" />
         <div>
-          <h2>S · 메타인지 성찰과 Atimath 동형문항 저작</h2>
+          <h2>S · 메타인지 성찰·문항 재구성 (Self-reflection)</h2>
           <p>
-            배움 계통도 지도로 선행·현재·후속을 잇고, Atimath 방식의 동형·유사·심화 문항 생성, 직접 편집,
-            자동 채점, 펜·지우개 필기 연습장까지 한 화면에서 운영합니다.
+            계통도 배움 지도로 선행·현재·후속 단원을 되짚고, 학생이 스스로 점검할 동형·유사·심화 문항(수식·SVG 도형)을
+            재구성해 영수증과 QR로 배부합니다.
           </p>
           <span className="meta-tag">재구성 문항의 숫자, 정답, 도형은 교사가 최종 확인</span>
         </div>
@@ -535,9 +550,12 @@ export function ReflectPanel({
         />
       </div>
 
-      {/* 2. Atimath 동형문항 저작 및 배치 생성 */}
+      {/* 2. 문항 재구성: 동형·유사·심화 생성과 배치 */}
       <div className="card">
-        <h3><span className="step-num">2</span>Atimath 동형문항 저작 · 재구성</h3>
+        <h3>
+          <span className="step-num">2</span>문항 재구성
+          <span className="hint" style={{ fontWeight: 450 }}>동형·유사·심화 문항 만들기, 편집, 풀이 확인</span>
+        </h3>
 
         <div className="field-label">
           원본 문제 <span className="hint">(비어 있으면 E 단계 풀이 사진 속 문제를 사용합니다)</span>
@@ -561,6 +579,7 @@ export function ReflectPanel({
             <SegmentedControl
               label="재구성 난이도 선택"
               size="lg"
+              layout="fill"
               value={rf.difficulty}
               onChange={(val) =>
                 onUpdateCase((prev) => ({
@@ -612,7 +631,7 @@ export function ReflectPanel({
           </div>
         </div>
 
-        <div className="row" style={{ marginTop: 14, gap: 8 }}>
+        <div className="row hsteps-action-row reflect-gen-actions">
           <Button
             label={loading ? `동형문항 ${rf.batchCount}개 생성·검산 중` : 'AI 동형문항 만들기'}
             variant="primary"
@@ -780,7 +799,7 @@ export function ReflectPanel({
             />
           ) : (
             <>
-              <div className="variant-pill-strip" role="group" aria-label="생성된 동형문항 목록">
+              <div ref={pillStripRef} className="variant-pill-strip" role="group" aria-label="생성된 동형문항 목록">
                 {rf.items.map((item, idx) => {
                   const selected = activeItem?.id === item.id;
                   const pill = verdictPill(item.attempt);
@@ -807,25 +826,28 @@ export function ReflectPanel({
               </div>
 
               {activeItem && (
-                <article className="variant-card selected" style={{ marginTop: 12 }}>
-                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 14, gap: 10 }}>
-                    <div className="row" style={{ gap: 8 }}>
+                <article className="variant-card selected variant-active-card">
+                  <div className="row variant-card-head">
+                    <div className="row variant-card-meta">
                       <Badge label={DIFF_META[activeItem.difficulty]?.label || activeItem.difficulty} variant="info" />
                       <span className="meta-tag muted">
                         {RESPONSE_KIND_LABELS[activeItem.responseKind] || activeItem.responseKind}
                       </span>
-                      <strong style={{ fontSize: 16 }}>{activeItem.title}</strong>
+                      <strong className="variant-card-title">{activeItem.title}</strong>
                       {activeItem.__sample && <Badge label="예시" variant="warning" />}
                     </div>
-                    <SegmentedControl
-                      label="문항 보기 모드 전환"
-                      size="md"
-                      value={cardMode}
-                      onChange={(val) => setCardMode(val === 'author' ? 'author' : 'solve')}
-                    >
-                      <SegmentedControlItem value="solve" label="문제 풀기 · 연습장" />
-                      <SegmentedControlItem value="author" label="문항 편집 · 저작" />
-                    </SegmentedControl>
+                    <div className="variant-mode-switch">
+                      <SegmentedControl
+                        label="문항 보기 모드 전환"
+                        size="md"
+                        layout="fill"
+                        value={cardMode}
+                        onChange={(val) => setCardMode(val === 'author' ? 'author' : 'solve')}
+                      >
+                        <SegmentedControlItem value="solve" label="문제 풀기 · 연습장" />
+                        <SegmentedControlItem value="author" label="문항 편집 · 저작" />
+                      </SegmentedControl>
+                    </div>
                   </div>
 
                   {cardMode === 'author' ? (
@@ -847,7 +869,7 @@ export function ReflectPanel({
                         <FigureView
                           figure={activeItem.figure}
                           fallbackUrl=""
-                          caption={activeItem.figure.caption || '자동 검증된 수학 도형/그래프 (ati-figure/1)'}
+                          caption={activeItem.figure.caption || '자동 검증된 수학 도형·그래프'}
                         />
                       )}
                       {activeItem.figureGuardWarning && (
@@ -933,7 +955,7 @@ export function ReflectPanel({
                             <label htmlFor="variant-short-answer" className="field-label">
                               {activeItem.responseKind === 'math-input' ? '수식·숫자 답안 입력' : '단답 입력'}
                             </label>
-                            <div className="row" style={{ gap: 8 }}>
+                            <div className="row hsteps-inline-add variant-short-answer-row">
                               <input
                                 id="variant-short-answer"
                                 type="text"
@@ -949,7 +971,7 @@ export function ReflectPanel({
                                   if (isCommitEnter(e)) handleCheckAnswer(activeItem);
                                 }}
                                 placeholder="예: -3/2 또는 12"
-                                style={{ flex: '1 1 200px' }}
+                                className="hsteps-inline-add-input"
                               />
                               <Button
                                 label="채점하기"
@@ -967,8 +989,8 @@ export function ReflectPanel({
                           </div>
                         )}
 
-                        <div className="row" style={{ gap: 8, marginTop: 10, justifyContent: 'space-between' }}>
-                          <div className="row" style={{ gap: 8 }}>
+                        <div className="row variant-solve-actions">
+                          <div className="row variant-solve-actions-group">
                             {activeItem.responseKind === 'multiple-choice' && (
                               <Button
                                 label="채점하기"
@@ -1034,7 +1056,7 @@ export function ReflectPanel({
                       )}
 
                       {/* 힌트 · 정답 · 단계별 풀이 토글 (수식 완벽 렌더링) */}
-                      <div className="row" style={{ gap: 8, marginTop: 14 }}>
+                      <div className="row hsteps-action-row variant-reveal-actions">
                         {activeItem.hint && (
                           <Button
                             label={hintOpen ? '힌트 숨기기' : '학생용 힌트 보기'}
@@ -1136,8 +1158,8 @@ export function ReflectPanel({
                         </div>
                       )}
 
-                      <div className="row" style={{ marginTop: 16, justifyContent: 'space-between', gap: 8 }}>
-                        <div className="row" style={{ gap: 8 }}>
+                      <div className="row hsteps-footer-actions variant-card-footer">
+                        <div className="row hsteps-footer-primary-group">
                           <Button
                             label="이 문항으로 영수증 발급 (PNG · QR)"
                             variant="primary"

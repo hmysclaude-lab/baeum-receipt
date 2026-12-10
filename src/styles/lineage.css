@@ -150,8 +150,8 @@
 @media (max-width: 780px) {
   .lineage-lanes {
     grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-    padding: 14px;
+    gap: var(--spacing-3);
+    padding: var(--spacing-3);
   }
   .lineage-col-head {
     margin: 0 0 2px;
@@ -165,5 +165,103 @@
     justify-content: center;
     padding: 0;
     color: var(--muted);
+  }
+}
+
+.lineage-controls-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.lineage-controls-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+@media (max-width: 599px) {
+  .lineage-bar {
+    flex-direction: column;
+    align-items: stretch;
+    padding: var(--spacing-3);
+    gap: var(--spacing-2);
+  }
+
+  .lineage-bar-controls,
+  .lineage-bar-actions {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .lineage-controls-scroll > *,
+  .lineage-controls-scroll [role="radiogroup"] {
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .lineage-controls-scroll [role="radio"] {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .lineage-bar-actions > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .lineage-type-bar {
+    padding: var(--spacing-3);
+  }
+
+  .lineage-type-bar > .row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .lineage-type-bar input[type="search"] {
+    width: 100%;
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .lineage-type-list {
+    max-height: 180px;
+  }
+
+  .lineage-detail-box {
+    padding: var(--spacing-3);
+  }
+
+  .lineage-detail-box > .row > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  /* 계통도 모달 폰 전체 화면 툴바: 가로 스크롤로 캔버스 세로 공간 확보 */
+  .baeum-graph-toolbar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: var(--spacing-2) !important;
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left)) !important;
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right)) !important;
+  }
+
+  .baeum-graph-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .baeum-graph-toolbar-left,
+  .baeum-graph-toolbar-right,
+  .baeum-graph-zoom-group,
+  .baeum-graph-depth-group {
+    flex-wrap: nowrap !important;
+    flex-shrink: 0;
+  }
+
+  .baeum-graph-legend {
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left)) !important;
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right)) !important;
   }
 }

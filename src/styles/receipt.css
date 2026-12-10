@@ -10,6 +10,18 @@
   border: 1px solid #d4dbe4;
   box-shadow: 0 8px 24px rgba(20, 25, 35, 0.08);
   position: relative;
+  min-width: 0;
+}
+
+.receipt-paper.has-live-pad {
+  max-width: 820px;
+}
+
+@media (max-width: 480px) {
+  .receipt-paper.has-live-pad {
+    padding: 16px 12px;
+    border-radius: 10px;
+  }
 }
 
 .receipt-top {
@@ -252,6 +264,74 @@
   flex-direction: column;
   align-items: center;
   gap: 14px;
+  min-width: 0;
+}
+
+.public-receipt-page.has-live-pad {
+  padding: 16px 12px 56px;
+}
+
+.public-receipt-bar {
+  max-width: 410px;
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.public-receipt-bar.has-live-pad {
+  max-width: 820px;
+}
+
+.public-receipt-bar-left,
+.public-receipt-bar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 발급 모달 라이브 옵션 */
+.receipt-live-options {
+  max-width: 410px;
+  margin: 0 auto 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.receipt-live-options-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 13.5px;
+}
+
+.receipt-live-switches {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.receipt-live-issued-bar {
+  max-width: 410px;
+  margin: 0 auto 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .student-check-btn {

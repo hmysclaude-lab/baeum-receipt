@@ -27,6 +27,42 @@ export interface MemberSummary {
   role: 'master' | 'teacher' | null;
   source: AccessDecision['source'];
   decidedAt: string | null;
+  /** Providers with a saved personal API key (never the key or its mask). */
+  personalKeys?: Array<'anthropic' | 'gemini'>;
+  personalKeyFirst?: boolean;
+}
+
+/**
+ * Attaches personal-key badges (provider names + "개인 키로 연결") to the member list for the master view.
+ * Best effort: a failed lookup leaves the list without badges rather than failing the page.
+ */
+async function attachPersonalKeyBadges(env: WorkerEnv, members: MemberSummary[]): Promise<void> {
+  if (!members.length) return;
+  try {
+    const [keysRes, profRes] = await Promise.all([
+      sbAdminFetch(env, '/rest/v1/teacher_api_keys?select=teacher_id,provider'),
+      sbAdminFetch(env, '/rest/v1/teacher_profiles?personal_key_first=eq.true&select=id'),
+    ]);
+    if (!keysRes.ok) return;
+    const keys = (await keysRes.json().catch(() => [])) as Array<{ teacher_id: string; provider: string }>;
+    const first = profRes.ok ? new Set(((await profRes.json().catch(() => [])) as Array<{ id: string }>).map((r) => r.id)) : new Set<string>();
+    const byTeacher = new Map<string, Array<'anthropic' | 'gemini'>>();
+    for (const k of keys) {
+      if (k.provider !== 'anthropic' && k.provider !== 'gemini') continue;
+      const list = byTeacher.get(k.teacher_id) ?? [];
+      list.push(k.provider);
+      byTeacher.set(k.teacher_id, list);
+    }
+    for (const m of members) {
+      const list = byTeacher.get(m.id);
+      if (list?.length) {
+        m.personalKeys = list.sort();
+        m.personalKeyFirst = first.has(m.id);
+      }
+    }
+  } catch (err) {
+    console.error('member_personal_key_badges_failed', err);
+  }
 }
 
 function toMemberSummary(u: SupabaseUserRecord, decision: AccessDecision): MemberSummary | null {
@@ -162,6 +198,7 @@ export async function handleAdminMembersRoute(
       if (m) members.push(m);
     }
     sortMembers(members);
+    await attachPersonalKeyBadges(env, members);
     return jsonResponse({
       ok: true,
       members,
@@ -229,6 +266,8 @@ export async function handleAdminMembersRoute(
     const updated = (await res.json().catch(() => null)) as SupabaseUserRecord | null;
     const after = updated?.id ? classifyAccess(updated, env) : null;
     const member = updated && after ? toMemberSummary(updated, after) : null;
+    // Keep the personal-key badges on the row the master just approved/rejected.
+    if (member) await attachPersonalKeyBadges(env, [member]);
     console.log('admin_member_decision', { action, by: user.id, target: targetId, state: after?.state ?? null });
     return jsonResponse({ ok: true, member });
   }

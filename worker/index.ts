@@ -5,10 +5,14 @@ import { handleAiRoute } from './routes/ai.ts';
 import { sweepAbandonedReservations } from './ai/waterfall.ts';
 import { handleSettingsRoute } from './routes/settings.ts';
 import { handleAccessRoute, handleAdminMembersRoute } from './routes/members.ts';
-import { handlePublicReceiptRoute, handleTeacherReceiptsRoute } from './routes/receipts.ts';
+import { handlePublicReceiptRoute, handleTeacherReceiptsRoute, normalizeReceiptToken } from './routes/receipts.ts';
+import { handlePublicLiveRoute, handleTeacherLiveSocket, purgeStaleLiveSolutions } from './routes/live.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
 
 export { sweepAbandonedReservations };
+export { ReceiptRoom } from './live/receiptRoom.ts';
+
+const TEACHER_LIVE_SOCKET_RE = /^\/api\/receipts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/live$/i;
 
 const PUBLIC_RECEIPT_PAGE_RE =
   /^\/(?:r\/(?:[a-f0-9]{32}|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})$/i;
@@ -103,8 +107,19 @@ export default {
         }
 
         if (pathname.startsWith('/api/public/receipts/')) {
-          const token = pathname.slice('/api/public/receipts/'.length);
-          return await handlePublicReceiptRoute(request, env, token);
+          const rest = pathname.slice('/api/public/receipts/'.length);
+          if (rest.endsWith('/live')) {
+            const liveToken = normalizeReceiptToken(rest.slice(0, -'/live'.length));
+            if (!liveToken) return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400);
+            return await handlePublicLiveRoute(request, env, liveToken);
+          }
+          return await handlePublicReceiptRoute(request, env, rest);
+        }
+
+        const teacherSocket = TEACHER_LIVE_SOCKET_RE.exec(pathname);
+        if (teacherSocket) {
+          // WebSockets carry no Authorization header: a 60 s ticket from /live/ticket authenticates instead.
+          return await handleTeacherLiveSocket(request, env, teacherSocket[1]);
         }
 
         const receiptsSub = matchPrefix(pathname, '/api/receipts');
@@ -164,7 +179,10 @@ export default {
         });
       }
 
-      const secHeaders = buildSecurityHeaders(env.SUPABASE_URL, { isPublicReceipt });
+      const secHeaders = buildSecurityHeaders(env.SUPABASE_URL, {
+        isPublicReceipt,
+        liveSocketOrigin: `${url.protocol === 'https:' ? 'wss:' : 'ws:'}//${url.host}`,
+      });
       const indexUrl = new URL('/index.html', url.origin);
       const indexRes = await env.ASSETS.fetch(new Request(indexUrl, { method: request.method }));
       if (indexRes.status >= 400) {
@@ -195,7 +213,8 @@ export default {
       (async () => {
         const result = await purgeExpiredPhotos(env);
         const swept = await sweepAbandonedReservations(env);
-        console.log('cron_cleanup_complete', { ...result, abandonedReservationsSwept: swept });
+        const liveReceiptsPurged = await purgeStaleLiveSolutions(env);
+        console.log('cron_cleanup_complete', { ...result, abandonedReservationsSwept: swept, liveReceiptsPurged });
       })(),
     );
   },

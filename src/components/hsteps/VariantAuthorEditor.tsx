@@ -239,12 +239,13 @@ export function VariantAuthorEditor({
           </div>
         </div>
 
-        <div className="row" style={{ marginTop: 12, gap: 14, alignItems: 'flex-end' }}>
-          <div>
+        <div className="row variant-author-meta-row">
+          <div className="variant-author-diff-wrap">
             <div className="field-label">난이도</div>
             <SegmentedControl
               label="문항 난이도 선택"
               size="lg"
+              layout="fill"
               value={item.difficulty}
               onChange={(val) => onChange({ difficulty: val as VariantDifficulty })}
             >
@@ -254,7 +255,7 @@ export function VariantAuthorEditor({
             </SegmentedControl>
           </div>
 
-          <div style={{ minWidth: 180 }}>
+          <div className="variant-author-kind-wrap">
             <label htmlFor={`author-kind-${item.id}`} className="field-label">
               문항 형식
             </label>
@@ -308,7 +309,7 @@ export function VariantAuthorEditor({
             <FigureView
               figure={item.figure}
               fallbackUrl=""
-              caption={item.figure.caption || '자동 검증된 수학 도형/그래프 (ati-figure/1)'}
+              caption={item.figure.caption || '자동 검증된 수학 도형·그래프'}
             />
           </div>
         </section>
@@ -356,20 +357,19 @@ export function VariantAuthorEditor({
                     background: isCorrect ? 'var(--ok-bg)' : 'var(--surface)',
                   }}
                 >
-                  <div className="row" style={{ alignItems: 'center', gap: 8 }}>
+                  <div className="row variant-author-choice-controls">
                     <button
                       type="button"
-                      className={`chip-toggle${isCorrect ? ' status-ok' : ''}`}
+                      className={`chip-toggle variant-author-choice-pick${isCorrect ? ' status-ok' : ''}`}
                       aria-pressed={isCorrect}
                       aria-label={`보기 ${idx + 1}을 정답으로 지정`}
                       onClick={() => handlePickCorrectChoice(ch.id)}
-                      style={{ minWidth: 88, flexShrink: 0 }}
                     >
                       {isCorrect && <Check size={14} aria-hidden="true" />}
                       <span>{isCorrect ? `정답 ${idx + 1}` : `보기 ${idx + 1}`}</span>
                     </button>
 
-                    <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+                    <div className="variant-author-choice-input-wrap">
                       <input
                         type="text"
                         aria-label={`보기 ${idx + 1} 내용`}
@@ -379,15 +379,17 @@ export function VariantAuthorEditor({
                       />
                     </div>
 
-                    <Button
-                      label={`보기 ${idx + 1} 삭제`}
-                      variant="ghost"
-                      size="md"
-                      isIconOnly
-                      icon={<Trash2 size={15} />}
-                      isDisabled={choices.length <= MIN_CHOICES}
-                      onClick={() => handleRemoveChoice(ch.id)}
-                    />
+                    <div className="variant-author-choice-delete">
+                      <Button
+                        label={`보기 ${idx + 1} 삭제`}
+                        variant="ghost"
+                        size="md"
+                        isIconOnly
+                        icon={<Trash2 size={15} />}
+                        isDisabled={choices.length <= MIN_CHOICES}
+                        onClick={() => handleRemoveChoice(ch.id)}
+                      />
+                    </div>
                   </div>
                   {ch.text.includes('$') && (
                     <div
@@ -566,9 +568,9 @@ export function VariantAuthorEditor({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {steps.map((step, idx) => (
               <div key={idx} className="variant-author-step-row">
-                <div className="row" style={{ alignItems: 'center', gap: 8 }}>
+                <div className="row variant-author-step-controls">
                   <span className="step-num">{idx + 1}</span>
-                  <div style={{ flex: '1 1 240px', minWidth: 0 }}>
+                  <div className="variant-author-step-input-wrap">
                     <input
                       type="text"
                       aria-label={`풀이 ${idx + 1}단계`}
@@ -587,17 +589,7 @@ export function VariantAuthorEditor({
                   />
                 </div>
                 {step.includes('$') && (
-                  <div
-                    style={{
-                      marginTop: 5,
-                      marginLeft: 32,
-                      padding: '6px 10px',
-                      borderRadius: 'var(--radius-sm)',
-                      background: 'var(--surface-subtle)',
-                      border: '1px solid var(--hairline)',
-                      fontSize: 13.5,
-                    }}
-                  >
+                  <div className="variant-author-step-preview">
                     <MathText text={step} />
                   </div>
                 )}
@@ -637,14 +629,7 @@ export function VariantAuthorEditor({
       </section>
 
       {/* 9. 하단 완료 / 삭제 버튼 */}
-      <div
-        className="variant-author-footer row"
-        style={{
-          justifyContent: 'space-between',
-          paddingTop: 12,
-          borderTop: '1px solid var(--hairline)',
-        }}
-      >
+      <div className="variant-author-footer row">
         <Button
           label="문항 삭제"
           variant="destructive"

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, ChevronUp, ExternalLink, RotateCcw } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
 import type {
@@ -61,11 +61,30 @@ export function WorkspaceFlow({
   onToast: (msg: string) => void;
 }) {
   const [chainOpen, setChainOpen] = useState(false);
+  const stepperRef = useRef<HTMLElement | null>(null);
 
   const { unitMap, stdMap, succMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const safeTeachingUrl = sanitizeTeachingLinkUrl(teachingLinkUrl) ?? DEFAULT_TEACHING_LINK_URL;
   const safeTeachingLabel = sanitizeTeachingLinkLabel(teachingLinkLabel);
+
+  // Auto-scroll active stage tab smoothly into the horizontal phone tab strip
+  useEffect(() => {
+    const nav = stepperRef.current;
+    if (!nav) return;
+    const activeBtn = nav.querySelector<HTMLElement>('[aria-current="step"]');
+    if (!activeBtn) return;
+    if (nav.scrollWidth <= nav.clientWidth + 1) return;
+    const targetLeft = Math.max(
+      0,
+      Math.min(
+        nav.scrollWidth - nav.clientWidth,
+        activeBtn.offsetLeft - (nav.clientWidth - activeBtn.offsetWidth) / 2,
+      ),
+    );
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    nav.scrollTo({ left: targetLeft, behavior: reduced ? 'auto' : 'smooth' });
+  }, [studentCase.currentStage]);
 
   const setStage = (stage: HStepsStage) => {
     onUpdateCase((prev) => ({ ...prev, currentStage: stage }));
@@ -76,16 +95,16 @@ export function WorkspaceFlow({
   const postIds = curUnit ? getSuccLevels(succMap, unitMap, curUnit.id, 1)[0] || [] : [];
 
   return (
-    <div>
+    <div className="hsteps-workspace">
       {/* 현재 단원 & 계열 바 */}
       <div className="unit-bar">
-        <span className="hint" style={{ fontWeight: 700 }}>지금 단원</span>
+        <span className="hint unit-bar-label">지금 단원</span>
         <div className="unit-bar-cur">
           {curUnit ? (
             <>
               <span className="meta-tag">{curUnit.gradeLabel}</span>
               <span>{curUnit.name}</span>
-              <span className="hint" style={{ fontSize: 12.5 }}>
+              <span className="hint unit-bar-school-level">
                 ({curUnit.schoolLevel === 'elementary' ? '초등' : curUnit.schoolLevel === 'middle' ? '중학' : '고등'})
               </span>
             </>
@@ -93,7 +112,7 @@ export function WorkspaceFlow({
             <span className="hint">단원을 선택해 주세요 (초·중·고 {core.counts.standards} 성취기준 지원)</span>
           )}
         </div>
-        <div className="row" style={{ gap: 8 }}>
+        <div className="row unit-bar-actions">
           <Button
             label="단원 고르기"
             variant="primary"
@@ -120,8 +139,8 @@ export function WorkspaceFlow({
         </div>
 
         {chainOpen && curUnit && (
-          <div style={{ flexBasis: '100%', paddingTop: 12, borderTop: '1px solid var(--hairline)', fontSize: 13 }}>
-            <div className="row" style={{ gap: 6, marginBottom: 8 }}>
+          <div className="unit-bar-chain">
+            <div className="row unit-bar-chain-tags">
               {preIds.map((pid) => {
                 const pu = unitMap.get(pid);
                 return pu ? (
@@ -129,7 +148,7 @@ export function WorkspaceFlow({
                 ) : null;
               })}
               {preIds.length > 0 && <ChevronRight size={14} color="var(--muted)" aria-hidden="true" />}
-              <span className="meta-tag" style={{ background: 'var(--ink)', color: '#ffffff' }}>{curUnit.name}</span>
+              <span className="meta-tag unit-bar-chain-current">{curUnit.name}</span>
               {postIds.length > 0 && <ChevronRight size={14} color="var(--muted)" aria-hidden="true" />}
               {postIds.map((sid) => {
                 const su = unitMap.get(sid);
@@ -167,7 +186,7 @@ export function WorkspaceFlow({
       </div>
 
       {/* H-STEPS 5단계 스텝퍼 */}
-      <nav className="stage-stepper" aria-label="H-STEPS 5단계 학습 흐름">
+      <nav ref={stepperRef} className="stage-stepper" aria-label="H-STEPS 5단계 학습 흐름">
         <button
           type="button"
           aria-current={studentCase.currentStage === 'scan' ? 'step' : undefined}

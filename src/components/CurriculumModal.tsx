@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { VStack } from '@astryxdesign/core/VStack';
 import type { CurriculumCoreData, CurriculumUnit, SchoolLevel } from '../types/domain.ts';
 
 const LEVEL_TABS: Array<{ key: 'all' | SchoolLevel; label: string }> = [
@@ -25,6 +26,7 @@ export function CurriculumModal({
 }) {
   const [level, setLevel] = useState<'all' | SchoolLevel>('all');
   const [query, setQuery] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -34,6 +36,14 @@ export function CurriculumModal({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+
+  // Auto-focus search only on fine-pointer (desktop) devices so phones don't cover the list with a keyboard
+  useEffect(() => {
+    if (!open) return;
+    if (window.matchMedia?.('(pointer: fine)').matches) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+  }, [open]);
 
   const grouped = useMemo(() => {
     if (!core) return [];
@@ -64,28 +74,33 @@ export function CurriculumModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="modal-box" role="dialog" aria-modal="true" aria-labelledby="curriculum-modal-title">
+      <div
+        className="modal-box curriculum-modal-box"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="curriculum-modal-title"
+      >
         <div className="modal-head">
-          <div>
+          <VStack gap={0.5} className="curriculum-modal-title-wrap">
             <h3 id="curriculum-modal-title">2022 개정 초·중·고 단원 고르기</h3>
             <span className="hint">
               {core.counts.courses}개 과목 · {core.counts.standards}개 성취기준 · {core.counts.units}개 단원
             </span>
-          </div>
+          </VStack>
           <Button label="닫기" variant="ghost" size="lg" onClick={onClose} />
         </div>
 
-        <div style={{ padding: '14px 20px 0', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <label htmlFor="curriculum-search-input" className="field-label" style={{ marginBottom: 0 }}>
+        <VStack gap={2} className="curriculum-modal-controls">
+          <label htmlFor="curriculum-search-input" className="field-label curriculum-search-label">
             단원·과목·성취기준 검색
           </label>
           <input
+            ref={searchInputRef}
             id="curriculum-search-input"
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="예: 통분, 일차함수, 미분, 10공수1, 9수02-04"
-            autoFocus
           />
           <SegmentedControl
             label="학교급 필터"
@@ -98,20 +113,18 @@ export function CurriculumModal({
               <SegmentedControlItem key={t.key} value={t.key} label={t.label} />
             ))}
           </SegmentedControl>
-        </div>
+        </VStack>
 
-        <div className="modal-body">
+        <div className="modal-body curriculum-modal-body">
           {grouped.length === 0 ? (
-            <p className="hint" style={{ textAlign: 'center', padding: 28 }}>
+            <p className="hint curriculum-empty-msg">
               찾는 단원이 없습니다. 다른 단원명이나 성취기준 코드로 검색해 보세요.
             </p>
           ) : (
             grouped.map(([gradeLabel, units]) => (
-              <div key={gradeLabel} style={{ marginBottom: 18 }}>
-                <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--muted)', marginBottom: 8 }}>
-                  {gradeLabel}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 8 }}>
+              <section key={gradeLabel} className="curriculum-grade-group">
+                <div className="curriculum-grade-label">{gradeLabel}</div>
+                <div className="curriculum-unit-grid">
                   {units.map((u) => (
                     <button
                       key={u.id}
@@ -129,7 +142,7 @@ export function CurriculumModal({
                     </button>
                   ))}
                 </div>
-              </div>
+              </section>
             ))
           )}
         </div>

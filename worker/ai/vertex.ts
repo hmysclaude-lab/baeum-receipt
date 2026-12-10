@@ -358,34 +358,55 @@ export async function callPersonalGeminiApi(params: {
   image?: AiImageInput | null;
   timeoutMs?: number;
   deadlineMs?: number;
+  /** Feature thinking level; sent only to models that take `thinkingLevel` (Gemini 3 and later). */
+  thinkingLevel?: VertexThinkingLevel;
+  maxOutputTokens?: number;
 }): Promise<ProviderCallResult> {
   const model = params.model || 'gemini-2.5-pro';
   const parts: Array<Record<string, unknown>> = [{ text: params.userPrompt }];
   if (params.image?.base64) {
     parts.push({ inlineData: { mimeType: params.image.mimeType, data: params.image.base64 } });
   }
+  const generationConfig: Record<string, unknown> = {
+    responseMimeType: 'application/json',
+    temperature: 0.35,
+    maxOutputTokens: params.maxOutputTokens ?? 8192,
+  };
+  if (params.thinkingLevel && /^gemini-(?:[3-9]|\d{2,})/.test(model)) {
+    generationConfig.thinkingConfig = { thinkingLevel: params.thinkingLevel, includeThoughts: false };
+  }
   const effectiveTimeout = computeTimeout(params.timeoutMs ?? 45_000, params.deadlineMs);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const res = await fetch(url, {
-    method: 'POST',
-    signal: AbortSignal.timeout(effectiveTimeout),
-    headers: {
-      'Content-Type': 'application/json',
-      'x-goog-api-key': params.apiKey,
-    },
-    body: JSON.stringify({
-      systemInstruction: { role: 'system', parts: [{ text: params.system }] },
-      contents: [{ role: 'user', parts }],
-      generationConfig: { responseMimeType: 'application/json', temperature: 0.35, maxOutputTokens: 8192 },
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(effectiveTimeout),
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { role: 'system', parts: [{ text: params.system }] },
+        contents: [{ role: 'user', parts }],
+        generationConfig,
+      }),
+    });
+  } catch (err) {
+    if (isAbortError(err)) throw new AiTimeoutError('byok_gemini', effectiveTimeout);
+    throw err;
+  }
   const data = (await res.json().catch(() => ({}))) as {
     candidates?: Array<{
       finishReason?: string;
-      content?: { parts?: Array<{ text?: string }> };
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
+    error?: { message?: string };
   };
   if (!res.ok) {
+    if (res.status === 400 && generationConfig.thinkingConfig && /thinking/i.test(data.error?.message || '')) {
+      return callPersonalGeminiApi({ ...params, thinkingLevel: undefined });
+    }
     if (res.status === 400 || res.status === 413) {
       throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);
     }
@@ -395,7 +416,10 @@ export async function callPersonalGeminiApi(params: {
   if (first?.finishReason && BAD_FINISH_REASONS.has(first.finishReason)) {
     throw new IncompleteAiResponseError('byok_gemini', first.finishReason);
   }
-  const text = (first?.content?.parts || []).map((p) => p.text || '').join('');
+  const text = (first?.content?.parts || [])
+    .filter((p) => p.thought !== true)
+    .map((p) => p.text || '')
+    .join('');
   if (!text.trim()) {
     throw new IncompleteAiResponseError('byok_gemini', 'empty');
   }

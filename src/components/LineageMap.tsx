@@ -173,29 +173,33 @@ export function LineageMap({
   return (
     <div className="lineage-shell">
       <div className="lineage-bar">
-        <div className="row" style={{ gap: 10 }}>
-          <SegmentedControl
-            label="배움 지도 보기 모드"
-            size="lg"
-            value={mode}
-            onChange={(val) => setMode(val === 'type' ? 'type' : 'unit')}
-          >
-            <SegmentedControlItem value="unit" label="단원 배움 지도" />
-            <SegmentedControlItem value="type" label={`세부유형 (${core.counts.typesTotal.toLocaleString()})`} />
-          </SegmentedControl>
+        <div className="row lineage-bar-controls" style={{ gap: 10 }}>
+          <div className="lineage-controls-scroll">
+            <SegmentedControl
+              label="배움 지도 보기 모드"
+              size="lg"
+              value={mode}
+              onChange={(val) => setMode(val === 'type' ? 'type' : 'unit')}
+            >
+              <SegmentedControlItem value="unit" label="단원 배움 지도" />
+              <SegmentedControlItem value="type" label={`세부유형 (${core.counts.typesTotal.toLocaleString()})`} />
+            </SegmentedControl>
+          </div>
 
-          <SegmentedControl
-            label="연결 깊이"
-            size="lg"
-            value={linkFilter}
-            onChange={(val) => setLinkFilter(val === 'all' ? 'all' : 'direct')}
-          >
-            <SegmentedControlItem value="direct" label="직접 연결" />
-            <SegmentedControlItem value="all" label="전체 연결" />
-          </SegmentedControl>
+          <div className="lineage-controls-scroll">
+            <SegmentedControl
+              label="연결 깊이"
+              size="lg"
+              value={linkFilter}
+              onChange={(val) => setLinkFilter(val === 'all' ? 'all' : 'direct')}
+            >
+              <SegmentedControlItem value="direct" label="직접 연결" />
+              <SegmentedControlItem value="all" label="전체 연결" />
+            </SegmentedControl>
+          </div>
         </div>
 
-        <div className="row" style={{ gap: 10 }}>
+        <div className="row lineage-bar-actions" style={{ gap: 10 }}>
           <Button
             label="배움잇다 계통도 맵으로 보기"
             variant="primary"
@@ -323,16 +327,18 @@ export function LineageMap({
         <div>
           <div className="lineage-type-bar">
             <div className="row" style={{ gap: 10 }}>
-              <SegmentedControl
-                label="학교급 선택"
-                size="lg"
-                value={typeLevel}
-                onChange={(val) => setTypeLevel(val as SchoolLevel)}
-              >
-                <SegmentedControlItem value="elementary" label="초등" />
-                <SegmentedControlItem value="middle" label="중학" />
-                <SegmentedControlItem value="high" label="고등" />
-              </SegmentedControl>
+              <div className="lineage-controls-scroll">
+                <SegmentedControl
+                  label="학교급 선택"
+                  size="lg"
+                  value={typeLevel}
+                  onChange={(val) => setTypeLevel(val as SchoolLevel)}
+                >
+                  <SegmentedControlItem value="elementary" label="초등" />
+                  <SegmentedControlItem value="middle" label="중학" />
+                  <SegmentedControlItem value="high" label="고등" />
+                </SegmentedControl>
+              </div>
               <input
                 type="search"
                 aria-label="세부유형 검색"
