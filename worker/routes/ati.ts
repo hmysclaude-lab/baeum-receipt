@@ -146,7 +146,8 @@ export async function handleAtiIntegrationRoute(request: Request, env: AtiWorker
       const res = await callRoom(env, row, '/ext/ink', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ note: noteKey, mode: payload.mode, seq: payload.seq, strokes, keepIds: payload.keepIds }),
+        // `link`: the room keeps what ATIMATH holds per link, so a new run for the same note starts over.
+        body: JSON.stringify({ note: noteKey, link: linkId, mode: payload.mode, seq: payload.seq, strokes, keepIds: payload.keepIds }),
       });
       return new Response(res.body, { status: res.status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE } });
     }

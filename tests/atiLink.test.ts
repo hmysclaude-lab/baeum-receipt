@@ -341,6 +341,36 @@ describe('room: ink exchanged with ATIMATH', () => {
     expect(ws.state.items.problem.strokes.map((s) => s.id)).toEqual(['a']);
   });
 
+  it('keeps one exchange state per ATIMATH link: a new link starts over, the same link keeps its rules', async () => {
+    okFetch();
+    const { room } = makeRoom();
+    await callRoom(room, '/register', buildRoomMeta(S), { method: 'POST' });
+    const L1 = '0b6f5f0e-6d1c-4c59-9d0a-3d7d6f0e9a11';
+    const L2 = '7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5';
+    const a = ex('a', [[10, 10], [50, 50]]);
+    const b = ex('b', [[60, 60], [90, 90]]);
+    const c = ex('c', [[100, 100], [150, 150]]);
+    const ids = async () => {
+      const ws = (await (await callRoom(room, '/workspace', buildRoomMeta(S))).json()) as { state: { items: Record<string, { strokes: LiveStroke[] }> } };
+      return ws.state.items.problem.strokes.map((s) => s.id).sort();
+    };
+    await ink(room, buildRoomMeta(S), { link: L1, mode: 'save', seq: 12, strokes: [a, b] });
+
+    // Another link (the first run was closed, the unit was linked again): its run is empty and counts from 1.
+    const opened = await ink(room, buildRoomMeta(S), { link: L2, mode: 'open', seq: 1, strokes: [] });
+    expect(opened.body.strokes?.map((s) => s.id).sort()).toEqual(['a', 'b']);
+    expect(opened.body.pending).toBe(2); // both still have to reach the new run
+    expect(await ids()).toEqual(['a', 'b']);
+    expect((await ink(room, buildRoomMeta(S), { link: L2, mode: 'save', seq: 2, strokes: [a, b] })).body).toMatchObject({ pending: 0 });
+    expect((await ink(room, buildRoomMeta(S), { link: L2, mode: 'save', seq: 3, strokes: [a, b, c] })).status).toBe(200);
+    expect(await ids()).toEqual(['a', 'b', 'c']);
+
+    // Inside one link nothing changed: an old counter is refused, an erase made in ATIMATH is followed.
+    expect((await ink(room, buildRoomMeta(S), { link: L2, mode: 'save', seq: 3, strokes: [a] })).status).toBe(409);
+    expect((await ink(room, buildRoomMeta(S), { link: L2, mode: 'save', seq: 4, strokes: [a, c] })).status).toBe(200);
+    expect(await ids()).toEqual(['a', 'c']);
+  });
+
   it('never erases ink ATIMATH did not send: a lost open answer cannot delete what was written here', async () => {
     okFetch();
     const { room, join } = makeRoom();

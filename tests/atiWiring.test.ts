@@ -101,6 +101,39 @@ describe('with the link on', () => {
     expect((await call(be, `/api/public/receipts/${receipt.shareToken}/ati/open`, { method: 'POST' })).status).toBe(404);
   });
 
+  it('a new ATIMATH run for a note that already exchanged ink starts over: nothing is erased, its saves are not stale', async () => {
+    const be = setup();
+    const first = await issue(be, { caseId: CASE, stage: 'scan', snapshot: snapshot('scan', { problemText: '핵심 문제' }), memoEnabled: true, atiEnabled: true });
+    expect(first.status).toBe(200);
+    const L1 = be.tables.ati_links[0].id as string;
+    const pen = (id: string, x: number) => ({ id, tool: 'pen', color: '#111111', width: 3, points: [{ x, y: 100 }, { x: x + 80, y: 160 }], author: 'student' });
+    // The student worked in the first run: two strokes exchanged, counter at 12.
+    expect((await signed(be, `/api/integrations/ati/v1/links/${L1}/notes/problem/ink`, { mode: 'save', seq: 12, strokes: [pen('pen-a', 100), pen('pen-b', 300)] })).status).toBe(200);
+
+    // The teacher closed that run in ATIMATH. The next receipt of the same student needs a new slide, ATIMATH
+    // answers that the link is closed, and 배움잇다 starts a new link (a new, empty run) for the unit.
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert' && (call.body.link as { id: string }).id === L1 ? { status: 409, body: { error: { code: 'BAEUM_LINK_CLOSED', message: 'closed' } } } : undefined;
+    const second = await issue(be, { caseId: CASE, stage: 'reflect', snapshot: snapshot('reflect', { problemText: '핵심 문제', reconstructedItem: { prompt: '변형 1' } }), memoEnabled: true, atiEnabled: true });
+    expect(((await second.json()) as { ati?: { status: string } }).ati).toEqual({ status: 'ready' });
+    expect(be.tables.ati_links.map((l) => l.status)).toEqual(['closed', 'active']);
+    const L2 = be.tables.ati_links[1].id as string;
+    const api = `/api/integrations/ati/v1/links/${L2}/notes/problem/ink`;
+
+    // The new run opens the same note. It has nothing yet and its own counter starts again.
+    const opened = await signed(be, api, { mode: 'open', seq: 1, strokes: [] });
+    expect(opened.status).toBe(200);
+    const answer = (await opened.json()) as { strokes: Array<{ id: string }> };
+    expect(answer.strokes.map((x) => x.id).sort()).toEqual(['pen-a', 'pen-b']); // the earlier work goes to the new run
+    // Its confirming save and the saves after it are taken, although their counter is below the old run's.
+    expect((await signed(be, api, { mode: 'save', seq: 2, strokes: answer.strokes })).status).toBe(200);
+    expect((await signed(be, api, { mode: 'save', seq: 3, strokes: [...answer.strokes, pen('pen-c', 500)] })).status).toBe(200);
+    const reopened = (await (await signed(be, api, { mode: 'open', seq: 4, strokes: [...answer.strokes, pen('pen-c', 500)] })).json()) as { strokes: Array<{ id: string }> };
+    expect(reopened.strokes.map((x) => x.id).sort()).toEqual(['pen-a', 'pen-b', 'pen-c']);
+    // The closed link is answered 410, so ATIMATH stops sending for it.
+    expect((await signed(be, `/api/integrations/ati/v1/links/${L1}/notes/problem/ink`, { mode: 'save', seq: 13, strokes: [] })).status).toBe(410);
+  });
+
   it('issues the receipt even when ATIMATH cannot be reached, and says so', async () => {
     const be = setup();
     be.atimath.respond = () => ({ status: 503, body: { error: { code: 'BUSY', message: 'busy' } } });

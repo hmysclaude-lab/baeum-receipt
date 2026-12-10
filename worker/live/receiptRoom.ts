@@ -53,8 +53,12 @@ interface SocketTag {
 
 type ReceiptRef = LiveRoomMeta;
 
-/** What ATIMATH last had for one note, and the last push we accepted (docs/integration/ATI-BAEUM-LINK-v1.md). */
+/**
+ * What ATIMATH last had for one note, and the last push we accepted (docs/integration/ATI-BAEUM-LINK-v1.md).
+ * It describes one ATIMATH run, so it carries the link it was learned from: see `externalInk`.
+ */
 interface ExtInkState {
+  link?: string;
   seq: number;
   known: Record<string, string>;
 }
@@ -363,9 +367,10 @@ export class ReceiptRoom {
   private async externalInk(request: Request, receiptId: string): Promise<Response> {
     const ref = this.receipts.get(receiptId);
     const body = (await request.json().catch(() => null)) as
-      | { note?: unknown; mode?: unknown; seq?: unknown; strokes?: unknown; keepIds?: unknown }
+      | { note?: unknown; link?: unknown; mode?: unknown; seq?: unknown; strokes?: unknown; keepIds?: unknown }
       | null;
     const note = typeof body?.note === 'string' ? body.note : '';
+    const linkId = typeof body?.link === 'string' ? body.link : '';
     const slot = ref && ref.memoEnabled ? slotOf(ref, note) : null;
     if (!ref || !slot) return Response.json({ error: 'unknown_note' }, { status: 404 });
     const incoming = parseExStrokes(body?.strokes);
@@ -374,7 +379,13 @@ export class ReceiptRoom {
     const open = body?.mode === 'open';
     const keepIds = new Set(Array.isArray(body?.keepIds) ? body.keepIds.filter((id): id is string => typeof id === 'string').slice(0, 4_000) : []);
 
-    const ext = (await this.state.storage.get<ExtInkState>(`x:${note}`)) ?? { seq: -1, known: {} };
+    // A note outlives an ATIMATH run: the teacher may close the run there, or stop and start the link again,
+    // and the next link gets a new, empty run with its own counter. What the old run held says nothing about the
+    // new one, so a push from another link starts over. Without this the new run's first push ("I have nothing")
+    // would erase everything the old run had exchanged, and its saves would be refused as older than the old
+    // run's counter.
+    const stored = await this.state.storage.get<ExtInkState>(`x:${note}`);
+    const ext: ExtInkState = stored && (stored.link ?? '') === linkId ? stored : { seq: -1, known: {} };
     if (!open && seq <= ext.seq) return Response.json({ error: 'stale', rev: this.logCount[note] ?? 0 }, { status: 409 });
 
     const before = this.notes[note] ?? emptyItemState();
@@ -416,7 +427,7 @@ export class ReceiptRoom {
 
     // `known` comes from what ATIMATH sent, even for `open`: our answer may never arrive there (3 s limit), and
     // a stroke ATIMATH never received must not look erased on its next push. ATIMATH confirms with a `save`.
-    await this.persistExternal(note, before, state, entries, { seq: Math.max(ext.seq, seq), known: plan.known });
+    await this.persistExternal(note, before, state, entries, { link: linkId, seq: Math.max(ext.seq, seq), known: plan.known });
     for (const entry of entries) {
       this.forEachSocket((ws, t) => {
         const s = this.slotFor(t, note);
