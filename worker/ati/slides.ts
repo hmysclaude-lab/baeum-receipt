@@ -1,4 +1,4 @@
-import { FIGURE_SCHEMA_VERSION, type FigureSpec } from '../../src/lib/figure/spec.ts';
+import { gateFigure } from '../../src/lib/figure/gate.ts';
 import type { LiveItemKey, ReceiptAnswerKey } from '../../src/lib/live/protocol.ts';
 import { ATI_CHOICE_ID_RE, ATI_LIMITS, ATI_NOTE_KEY_RE } from './config.ts';
 import type { AtiSlide, AtiSlideBlock } from './client.ts';
@@ -57,9 +57,11 @@ function reconstructedSlide(noteKey: string, snapshot: Record<string, unknown>, 
   const prompt = clip(item?.prompt, ATI_LIMITS.text);
   if (!item || !prompt) return null;
   const blocks: AtiSlideBlock[] = [{ kind: 'text', content: prompt }];
-  const figure = item.figure as FigureSpec | null | undefined;
-  if (figure && typeof figure === 'object' && figure.schemaVersion === FIGURE_SCHEMA_VERSION) {
-    blocks.push({ kind: 'figure', spec: figure, alt: '문제 그림' });
+  // ATIMATH parses the figure with the same spec file and refuses the whole request on an unknown key, so only a
+  // figure that passes our own gate goes out, in its canonical form. One bad figure must not block the link.
+  const gated = item.figure && typeof item.figure === 'object' ? gateFigure(item.figure) : null;
+  if (gated?.ok) {
+    blocks.push({ kind: 'figure', spec: gated.spec, alt: '문제 그림' });
   } else {
     const figureText = clip(item.figureText, 1_000);
     if (figureText) blocks.push({ kind: 'text', content: figureText });

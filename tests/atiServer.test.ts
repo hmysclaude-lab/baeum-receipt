@@ -8,6 +8,8 @@ import { signAtiRequest, sha256Hex } from '../worker/ati/signature.ts';
 import { buildAtiSlides, type AtiSourceReceipt } from '../worker/ati/slides.ts';
 import { handleAtiIntegrationRoute, handleAtiSettingsRoute, handlePublicAtiOpen, loadAtiDashboardLookup, publicAtiInfo } from '../worker/routes/ati.ts';
 import { buildRoomMeta } from '../worker/routes/live.ts';
+import { PROMPT_FIGURE_EXEMPLAR } from '../worker/ai/prompts.ts';
+import { gateFigure } from '../src/lib/figure/gate.ts';
 import { LINK_SECRET, addGoogleTeacher, addMagicLinkTeacher, makeBackend, type FakeBackend } from './helpers/fakeBackend.ts';
 
 /** 배움잇다 ↔ ATIMATH 탐구 연동: server side (docs/integration/ATI-BAEUM-LINK-v1.md). */
@@ -18,7 +20,8 @@ const TEACHER = 'aaaaaaaa-1111-4222-8333-444444444444';
 const CASE = 'cccccccc-1111-4222-8333-444444444444';
 const later = new Date(Date.now() + 7 * 86_400_000).toISOString();
 const KEY = `atk1_${'A'.repeat(43)}`;
-const figure = { schemaVersion: 'ati-figure/1', kind: 'geometry', caption: '', axes: null, points: [], functions: [], items: [], checks: [] };
+/** A real figure (the prompt exemplar passes the gate), as a receipt snapshot stores it. */
+const figure = PROMPT_FIGURE_EXEMPLAR as unknown as Record<string, unknown>;
 
 let serial = 0;
 function receipt(stage: string, snapshot: Record<string, unknown>, extra: Partial<AtiReceiptRow> = {}): AtiReceiptRow {
@@ -164,6 +167,20 @@ describe('receipt problems → slides', () => {
     const second = buildAtiSlides([s, ...many].map(source), ['problem', keys[21]]);
     expect(second.slides.map((x) => x.noteKey)).toContain(keys[21]);
     expect(second.omitted).toEqual([keys[18], keys[19], keys[20]]);
+  });
+
+  it('sends a figure only in the form both apps parse, and drops one that would make ATIMATH refuse the request', () => {
+    const good = receipt('reflect', variant('그림 있음'));
+    const sent = buildAtiSlides([source(good)]).slides[0].blocks.find((b) => b.kind === 'figure');
+    const gated = gateFigure(figure);
+    expect(gated.ok).toBe(true);
+    expect(sent).toEqual({ kind: 'figure', spec: gated.ok ? gated.spec : null, alt: '문제 그림' });
+    expect(gateFigure((sent as { spec: unknown }).spec).ok).toBe(true); // what goes out parses again unchanged
+    // ATIMATH refuses the whole request on a key the spec does not know: such a figure stays here.
+    const odd = receipt('reflect', variant('그림에 모르는 키', { figure: { ...figure, schema: 'ati-figure/1' }, figureText: '그림 설명' }));
+    expect(buildAtiSlides([source(odd)]).slides[0].blocks.map((b) => b.kind)).toEqual(['text', 'text', 'choices']);
+    const junk = receipt('reflect', variant('그림이 아님', { figure: { hello: 'world' } }));
+    expect(buildAtiSlides([source(junk)]).slides[0].blocks.map((b) => b.kind)).toEqual(['text', 'choices']);
   });
 
   it('skips receipts with nothing to solve', () => {
