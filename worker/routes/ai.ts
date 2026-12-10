@@ -31,6 +31,7 @@ import {
 import type { VariantDifficulty } from '../../src/types/domain.ts';
 import type { FigureSpec } from '../../src/lib/figure/spec.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
+import { completeFigureDraft } from '../../src/lib/figure/draft.ts';
 import { figureRevealsAnswer } from '../../src/lib/figure/variantFigureGuard.ts';
 import { verifyCalculationExpr } from '../../src/lib/rationalVerify.ts';
 
@@ -49,7 +50,8 @@ function clip(v: unknown, max = 6_000): string {
 function gateOrReasons(raw: unknown): { figure: FigureSpec | null; errors: string[] } {
   if (!raw || typeof raw !== 'object') return { figure: null, errors: [] };
   try {
-    const gated = gateFigure(raw);
+    // What the model left out because it does not apply (axes of a plane figure, empty lists) is filled in first.
+    const gated = gateFigure(completeFigureDraft(raw));
     return gated.ok ? { figure: gated.spec, errors: [] } : { figure: null, errors: gated.errors.slice(0, 6).map((e) => String(e).slice(0, 300)) };
   } catch {
     return { figure: null, errors: ['그림을 읽지 못했습니다.'] };
@@ -356,7 +358,7 @@ export async function handleAiRoute(
             };
 
             if (item.figure && typeof item.figure === 'object') {
-              const gated = gateFigure(item.figure);
+              const gated = gateFigure(completeFigureDraft(item.figure));
               if (gated.ok) {
                 const leak = figureRevealsAnswer(gated.spec, {
                   prompt: promptStr,

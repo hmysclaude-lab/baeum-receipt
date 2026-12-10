@@ -5,6 +5,7 @@ import {
   FIGURE_KINDS,
   FIGURE_MARKS,
   FIGURE_POINT_RULES,
+  FIGURE_RULES,
   FIGURE_SCHEMA_VERSION,
   FIGURE_STYLES,
 } from '../../src/lib/figure/spec.ts';
@@ -52,8 +53,13 @@ export const PROMPT_FIGURE_EXEMPLAR = {
   ],
 };
 
-/** The ati-figure/1 rules every prompt that draws a figure states the same way. */
+/**
+ * The ati-figure/1 rules every prompt that draws a figure states the same way: the enums, ATIMATH's own writing
+ * rules for figures (`FIGURE_RULES`, from the spec file both apps share; the first two are about ATIMATH's
+ * worksheet screens and are restated here for one figure), and one exemplar of each kind.
+ */
 function figureRules(): string {
+  const authoring = FIGURE_RULES.slice(2).map((rule) => `   - ${rule}`).join('\n');
   return `   - 허용 열거값:
      * kind: ${FIGURE_KINDS.join(', ')}
      * points[].rule: ${FIGURE_POINT_RULES.join(', ')}
@@ -61,10 +67,13 @@ function figureRules(): string {
      * items[].type: ${FIGURE_ITEM_TYPES.join(', ')}
      * items[].style: ${FIGURE_STYLES.join(', ')}
      * checks[].type: ${FIGURE_CHECK_TYPES.join(', ')}
-   - items·checks의 refs에 적힌 모든 점/함수 이름은 반드시 points 또는 functions에 먼저 정의되어야 한다.
-   - 길이·각도·좌표 글자는 실제 모양과 맞아야 한다(검사기가 비율·각도·좌표를 잰다). 길이 글자가 둘 이상이면 그 비율대로 그린다.
-   - 유효한 JSON 예시:
-     ${JSON.stringify(PROMPT_FIGURE_EXEMPLAR)}`;
+   - figure의 키는 schemaVersion, kind, caption, axes, points, functions, items, checks 여덟 개를 **모두** 쓴다(해당 없으면 [] 또는 아래 기본값). 점·요소·검사의 키도 예시처럼 모두 쓴다.
+   - kind=geometry는 좌표축 없는 평면도형(삼각형·사각형·원·각·작도·합동·닮음·피타고라스·삼각비)이고, kind=graph는 좌표평면·함수 그래프·좌표 위의 점·도형이다.
+${authoring}
+   - 유효한 JSON 예시(graph):
+     ${JSON.stringify(PROMPT_FIGURE_EXEMPLAR)}
+   - 유효한 JSON 예시(geometry):
+     ${JSON.stringify(PROMPT_GEOMETRY_EXEMPLAR)}`;
 }
 
 /** What the scan and express prompts ask about the attached photo: the printed problem, kept in the case. */
@@ -79,6 +88,36 @@ function sourceProblemRule(photo: 'problem' | 'solution'): string {
 ${figureRules()}
    - 입체도형·표·통계 그래프처럼 평면 그림으로 옮길 수 없으면 figure는 null, figureText에 글로 설명한다. 그림이 없으면 figure null, figureText "".`;
 }
+
+/**
+ * A plane figure with no axes, as ATIMATH's rules want it written (axes all 0 and "", functions []). The first
+ * exemplar is a graph; with only that one, models left `axes` and `functions` out of triangles and the gate
+ * refused figures that were otherwise right (found on a real run, 2026-12-11).
+ */
+export const PROMPT_GEOMETRY_EXEMPLAR = {
+  schemaVersion: FIGURE_SCHEMA_VERSION,
+  kind: 'geometry' as const,
+  caption: '각 C가 직각인 직각삼각형 ABC. 변 AC는 3, 변 BC는 4, 변 AB는 x',
+  axes: { xMin: 0, xMax: 0, yMin: 0, yMax: 0, xStep: 0, yStep: 0, xName: '', yName: '', equal: false, grid: false },
+  points: [
+    { name: 'C', rule: 'xy' as const, refs: [], values: [0, 0], mark: 'none' as const, label: 'C' },
+    { name: 'B', rule: 'xy' as const, refs: [], values: [4, 0], mark: 'none' as const, label: 'B' },
+    { name: 'A', rule: 'xy' as const, refs: [], values: [0, 3], mark: 'none' as const, label: 'A' },
+  ],
+  functions: [],
+  items: [
+    { type: 'polygon' as const, refs: ['A', 'B', 'C'], values: [], text: '', style: 'solid' as const },
+    { type: 'right-angle' as const, refs: ['A', 'C', 'B'], values: [], text: '', style: 'solid' as const },
+    { type: 'length' as const, refs: ['A', 'C'], values: [], text: '3', style: 'solid' as const },
+    { type: 'length' as const, refs: ['C', 'B'], values: [], text: '4', style: 'solid' as const },
+    { type: 'length' as const, refs: ['A', 'B'], values: [], text: 'x', style: 'solid' as const },
+  ],
+  checks: [
+    { type: 'len' as const, refs: ['A', 'C'], values: [3] },
+    { type: 'len' as const, refs: ['C', 'B'], values: [4] },
+    { type: 'angle' as const, refs: ['A', 'C', 'B'], values: [90] },
+  ],
+};
 
 export const SHARED_SYSTEM_PROMPT = `당신은 초·중·고 수학 학습 진단과 교사 질문 설계를 돕는 보조 교사다. 최종 판단은 교사가 한다(Human-in-the-loop).
 원칙:

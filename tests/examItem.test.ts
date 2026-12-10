@@ -3,7 +3,9 @@ import { handleAiRoute } from '../worker/routes/ai.ts';
 import { handlePhotosRoute } from '../worker/routes/photos.ts';
 import { pickStudentSafeSnapshot } from '../worker/routes/receipts.ts';
 import { buildAtiSlides, type AtiSourceReceipt } from '../worker/ati/slides.ts';
-import { PROMPT_FIGURE_EXEMPLAR } from '../worker/ai/prompts.ts';
+import { PROMPT_FIGURE_EXEMPLAR, PROMPT_GEOMETRY_EXEMPLAR } from '../worker/ai/prompts.ts';
+import { completeFigureDraft } from '../src/lib/figure/draft.ts';
+import { splitStemChoices } from '../src/components/exam/ExamItem.tsx';
 import { choiceLayout, choiceMark } from '../src/components/exam/ExamItem.tsx';
 import { gateFigure } from '../src/lib/figure/gate.ts';
 import type { WorkerEnv } from '../worker/env.ts';
@@ -206,6 +208,89 @@ describe('receipts and ATIMATH slides carry the exam item', () => {
     ]);
     expect(slides[0].blocks.map((b) => b.kind)).toEqual(['text', 'figure', 'answer']);
     expect(slides[1].blocks[1]).toEqual({ kind: 'text', content: '<보기>\nㄱ. a>0\nㄴ. b<0' });
+  });
+});
+
+describe('figures a model writes (found on a real run with Claude, 2026-12-11)', () => {
+  // Exactly what the model returned for a numbers-only variant: a correct right triangle, with the keys that do
+  // not apply to a plane figure (axes, functions) left out. The gate refused it for the missing axes.
+  const MODEL_TRIANGLE = {
+    schemaVersion: 'ati-figure/1',
+    kind: 'geometry',
+    caption: '∠C = 90°인 직각삼각형 ABC',
+    points: [
+      { name: 'C', rule: 'xy', refs: [], values: [0, 0], mark: 'dot', label: 'C' },
+      { name: 'B', rule: 'xy', refs: [], values: [8, 0], mark: 'dot', label: 'B' },
+      { name: 'A', rule: 'xy', refs: [], values: [0, 6], mark: 'dot', label: 'A' },
+    ],
+    items: [
+      { type: 'polygon', refs: ['A', 'B', 'C'], values: [], text: '', style: 'solid' },
+      { type: 'right-angle', refs: ['A', 'C', 'B'], values: [], text: '', style: 'solid' },
+      { type: 'length', refs: ['A', 'C'], values: [], text: '6', style: 'solid' },
+      { type: 'length', refs: ['C', 'B'], values: [], text: '8', style: 'solid' },
+    ],
+    checks: [
+      { type: 'len', refs: ['A', 'C'], values: [6] },
+      { type: 'len', refs: ['C', 'B'], values: [8] },
+      { type: 'angle', refs: ['A', 'C', 'B'], values: [90] },
+    ],
+  };
+
+  it('is completed with what the spec prescribes for "nothing here", then checked as before', () => {
+    expect(gateFigure(MODEL_TRIANGLE).ok).toBe(false); // as it came
+    const completed = completeFigureDraft(MODEL_TRIANGLE) as Record<string, unknown>;
+    expect(gateFigure(completed).ok).toBe(true);
+    expect(completed.functions).toEqual([]);
+    expect(completed.points).toEqual(MODEL_TRIANGLE.points); // nothing the model wrote is changed
+    // Terse entries too: a point with only its name, rule and numbers, an item with only its type and points.
+    const terse = { kind: 'geometry', caption: '삼각형', points: [{ name: 'A', rule: 'xy', values: [0, 0] }, { name: 'B', rule: 'xy', values: [4, 0] }, { name: 'C', rule: 'xy', values: [0, 3] }], items: [{ type: 'polygon', refs: ['A', 'B', 'C'] }] };
+    expect(gateFigure(completeFigureDraft(terse)).ok).toBe(true);
+    // The mathematics is still checked: a length label that contradicts the drawing is refused.
+    const wrong = { ...MODEL_TRIANGLE, items: MODEL_TRIANGLE.items.map((i) => (i.text === '8' ? { ...i, text: '9' } : i)), checks: [] };
+    expect(gateFigure(completeFigureDraft(wrong)).ok).toBe(false);
+    // A graph without its ranges has no honest default and stays refused.
+    const { axes: _axes, ...graphNoAxes } = PROMPT_FIGURE_EXEMPLAR;
+    expect(gateFigure(completeFigureDraft(graphNoAxes)).ok).toBe(false);
+    expect(completeFigureDraft(null)).toBeNull();
+  });
+
+  it('keeps that figure on a variant instead of asking for it again', async () => {
+    mockAi([{ original: 'o', items: [{ title: 't', conceptTag: 'c', difficulty: 'numbers', responseKind: 'multiple-choice', prompt: '그림과 같이 직각삼각형 ABC에서 선분 AB의 길이는?', choices: [8, 9, 10, 11, 12].map((n, i) => ({ id: String(i + 1), text: String(n) })), answer: { choiceId: '3', canonical: '10', acceptable: [] }, figure: MODEL_TRIANGLE, figureText: '' }] }]);
+    const res = (await (await ai('/reconstruct', { originalProblem: '원본', difficulty: 'numbers', count: 1 })).json()) as { result: { items: Array<Record<string, any>> } };
+    expect(res.result.items[0].figure?.kind).toBe('geometry');
+    expect(res.result.items[0].figureRepair).toBeUndefined();
+  });
+
+  it('tells the model how to write a plane figure: ATIMATH’s rules and an example that passes the gate', async () => {
+    expect(gateFigure(PROMPT_GEOMETRY_EXEMPLAR).ok).toBe(true);
+    const prompts = mockAi([{ original: 'o', items: [] }]);
+    await ai('/reconstruct', { originalProblem: '원본', difficulty: 'same', count: 1 });
+    expect(prompts[0]).toContain('kind=geometry이면 axes는 모두 0');
+    expect(prompts[0]).toContain('유효한 JSON 예시(geometry)');
+    expect(prompts[0]).toContain('여덟 개를 **모두** 쓴다');
+  });
+});
+
+describe('choices written inside a problem read from a photo', () => {
+  it('are split off so they can be printed under the figure', () => {
+    // What the model read from the test photo on the real run.
+    const read = '7. 그림과 같이 $\\angle C = 90^\\circ$ 인 직각삼각형 ABC에서\n$\\overline{AC} = 3$, $\\overline{BC} = 4$일 때, 선분 AB의 길이는?\n① 4\n② 5\n③ 6\n④ 7\n⑤ 8';
+    const split = splitStemChoices(read);
+    expect(split.stem.endsWith('선분 AB의 길이는?')).toBe(true);
+    expect(split.choices.map((c) => c.text)).toEqual(['4', '5', '6', '7', '8']);
+    expect(split.choices.map((c) => c.id)).toEqual(['1', '2', '3', '4', '5']);
+    // On one line, and with mathematics in the choices.
+    expect(splitStemChoices('값은? ① $\\frac{1}{2}$ ② $1$ ③ $\\sqrt{2}$ ④ $2$').choices.map((c) => c.text)).toEqual(['$\\frac{1}{2}$', '$1$', '$\\sqrt{2}$', '$2$']);
+  });
+
+  it('leaves the text whole when it is not plainly a list of choices', () => {
+    const same = (t: string) => expect(splitStemChoices(t)).toEqual({ stem: t, choices: [] });
+    same('일차방정식 $2x+3=7$을 푸시오.');
+    same('① 과 ② 를 비교하여 설명하시오.'); // starts with a mark: no stem
+    same('그림에서 ①, ② 두 직선의 교점을 구하시오.'); // only two marks
+    same('다음 중 옳은 것은? ① 가 ③ 나 ② 다 ④ 라'); // out of order
+    same('다음을 구하시오. ① 첫째 줄\n둘째 줄 ② 나 ③ 다 ④ 라'); // a choice of two lines
+    same('값 $a ① b$ 는? ② 1 ③ 2 ④ 3'); // the mark is inside mathematics
   });
 });
 

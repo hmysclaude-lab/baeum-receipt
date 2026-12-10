@@ -64,6 +64,32 @@ export function choiceLayout(choices: ReadonlyArray<{ text: string }>): 'row' | 
   return 'list';
 }
 
+/**
+ * A problem read from a photo keeps its ①~⑤ inside the text. This splits them off so they are laid out under
+ * the figure like printed choices instead of as lines above it. Strict, so a sentence that merely mentions ① is
+ * left alone: at least four marks in order starting at ①, nothing but choices after ①, each choice one short
+ * line, and ① not inside $…$. Anything else comes back whole.
+ */
+export function splitStemChoices(text: string): { stem: string; choices: Array<{ id: string; text: string }> } {
+  const whole = { stem: text, choices: [] as Array<{ id: string; text: string }> };
+  const first = text.indexOf(CHOICE_MARKS[0]);
+  if (first <= 0) return whole;
+  const stem = text.slice(0, first).trimEnd();
+  if (!stem.trim()) return whole;
+  if ((stem.match(/(?<!\\)\$/g) ?? []).length % 2 === 1) return whole;
+  const choices: Array<{ id: string; text: string }> = [];
+  let rest = text.slice(first);
+  for (let i = 0; i < CHOICE_MARKS.length; i += 1) {
+    const next = i + 1 < CHOICE_MARKS.length ? rest.indexOf(CHOICE_MARKS[i + 1]) : -1;
+    const body = (next === -1 ? rest.slice(1) : rest.slice(1, next)).trim();
+    if (!body || body.length > 80 || body.includes('\n') || CHOICE_MARKS.some((m) => body.includes(m))) return whole;
+    choices.push({ id: String(i + 1), text: body });
+    if (next === -1) break;
+    rest = rest.slice(next);
+  }
+  return choices.length >= 4 ? { stem, choices } : whole;
+}
+
 export function ExamBoxView({ box }: { box: ExamBox }) {
   const items = box.items.map((t) => t.trim()).filter(Boolean);
   if (!items.length) return null;
@@ -158,12 +184,17 @@ export function ExamItem({
   label,
 }: ExamItemProps) {
   const words = (figureText || '').trim();
+  // Choices written inside the text (a problem read from a photo) are printed under the figure, whatever the
+  // mode: they are part of the problem, not this screen's answer area.
+  const inText = choices && choices.length > 0 ? null : splitStemChoices(stem);
+  const stemText = inText && inText.choices.length > 0 ? inText.stem : stem;
+  const printed = choices && choices.length > 0 ? (choiceMode === 'print' ? choices : []) : (inText?.choices ?? []);
   return (
     <section className={`exam-item${compact ? ' is-compact' : ''}${className ? ` ${className}` : ''}`} aria-label={label}>
       <div className="exam-stem">
         {number !== undefined && number !== '' && <span className="exam-number">{number}.</span>}
         <span className="exam-stem-body">
-          <MathText text={stem} />
+          <MathText text={stemText} />
           {points ? <span className="exam-points"> [{points}점]</span> : null}
         </span>
       </div>
@@ -175,7 +206,7 @@ export function ExamItem({
       ) : words ? (
         <pre className="exam-figure-text">{words}</pre>
       ) : null}
-      {choiceMode === 'print' && choices && choices.length > 0 && <ExamChoicesPrint choices={choices} />}
+      {printed.length > 0 && <ExamChoicesPrint choices={printed} />}
       {children}
     </section>
   );
