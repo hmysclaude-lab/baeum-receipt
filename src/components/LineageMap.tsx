@@ -10,7 +10,7 @@ import type {
   SchoolLevel,
 } from '../types/domain.ts';
 import {
-  buildSuccessorMap,
+  getCurriculumIndex,
   getPrereqLevels,
   getSuccLevels,
   loadTypeShard,
@@ -24,14 +24,12 @@ export function LineageMap({
   onSelectUnit,
   focusedTypeId,
   onSelectType,
-  compact = false,
 }: {
   core: CurriculumCoreData;
   unitId: string | null;
   onSelectUnit?: (unit: CurriculumUnit) => void;
   focusedTypeId?: string | null;
   onSelectType?: (typeId: string | null) => void;
-  compact?: boolean;
 }) {
   const [mode, setMode] = useState<'unit' | 'type'>('unit');
   const [linkFilter, setLinkFilter] = useState<'direct' | 'all'>('direct');
@@ -39,13 +37,17 @@ export function LineageMap({
   const [typeQuery, setTypeQuery] = useState('');
   const [typeItems, setTypeItems] = useState<LearningTypeNode[]>([]);
   const [typeLoading, setTypeLoading] = useState(false);
+  const [typeLoadError, setTypeLoadError] = useState<string | null>(null);
   const [activeType, setActiveType] = useState<LearningTypeNode | null>(null);
   const [detailUnitId, setDetailUnitId] = useState<string | null>(unitId);
   const [graphModalOpen, setGraphModalOpen] = useState(false);
 
-  const unitMap = useMemo(() => new Map(core.units.map((u) => [u.id, u])), [core]);
-  const stdMap = useMemo(() => new Map(core.standards.map((s) => [s.id, s])), [core]);
-  const succMap = useMemo(() => buildSuccessorMap(core.units), [core]);
+  const { unitMap, stdMap, succMap } = getCurriculumIndex(core);
+
+  const pickType = (item: LearningTypeNode) => {
+    setActiveType(item);
+    onSelectType?.(item.id);
+  };
 
   useEffect(() => {
     setDetailUnitId(unitId);
@@ -53,23 +55,20 @@ export function LineageMap({
     if (u) setTypeLevel(u.schoolLevel);
   }, [unitId, unitMap]);
 
+  // Effect 1: Load type shard ONLY when mode or school level changes (never reloads on focusedTypeId change)
   useEffect(() => {
     if (mode !== 'type') return;
     let cancelled = false;
     setTypeLoading(true);
+    setTypeLoadError(null);
     loadTypeShard(typeLevel)
       .then((shard) => {
         if (cancelled) return;
         setTypeItems(shard.items);
-        if (focusedTypeId) {
-          const found = shard.items.find((x) => x.id === focusedTypeId);
-          if (found) setActiveType(found);
-        } else if (!activeType && shard.items.length) {
-          const u = unitId ? unitMap.get(unitId) : null;
-          const match = u
-            ? shard.items.find((x) => x.standardIds.some((sid) => u.standardIds.includes(sid)))
-            : null;
-          setActiveType(match || shard.items[0]);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setTypeLoadError(err instanceof Error ? err.message : '세부유형 데이터를 불러오지 못했습니다.');
         }
       })
       .finally(() => {
@@ -78,7 +77,27 @@ export function LineageMap({
     return () => {
       cancelled = true;
     };
-  }, [mode, typeLevel, focusedTypeId, unitId, unitMap]);
+  }, [mode, typeLevel]);
+
+  // Effect 2: Sync activeType from focusedTypeId or unit match once typeItems are loaded
+  useEffect(() => {
+    if (mode !== 'type' || !typeItems.length) return;
+    if (focusedTypeId) {
+      const found = typeItems.find((x) => x.id === focusedTypeId);
+      if (found) {
+        setActiveType(found);
+        return;
+      }
+    }
+    setActiveType((prev) => {
+      if (prev && typeItems.some((x) => x.id === prev.id)) return prev;
+      const u = unitId ? unitMap.get(unitId) : null;
+      const match = u
+        ? typeItems.find((x) => x.standardIds.some((sid) => u.standardIds.includes(sid)))
+        : null;
+      return match || typeItems[0];
+    });
+  }, [mode, typeItems, focusedTypeId, unitId, unitMap]);
 
   const typeById = useMemo(() => new Map(typeItems.map((x) => [x.id, x])), [typeItems]);
   const searchedTypes = useMemo(
@@ -297,27 +316,27 @@ export function LineageMap({
                 style={{ flex: '1 1 220px' }}
               />
             </div>
-            {!compact && (
-              <div className="lineage-type-list">
-                {typeLoading ? (
-                  <span className="hint">세부유형 데이터를 불러오는 중입니다.</span>
-                ) : (
-                  searchedTypes.slice(0, 12).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`chip-toggle ${activeType?.id === item.id ? 'active' : ''}`}
-                      onClick={() => {
-                        setActiveType(item);
-                        onSelectType?.(item.id);
-                      }}
-                    >
-                      {item.gradeLabel} · {item.label}
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
+            <div className="lineage-type-list">
+              {typeLoading ? (
+                <span className="hint">세부유형 데이터를 불러오는 중입니다.</span>
+              ) : typeLoadError ? (
+                <span className="hint" role="alert" style={{ color: 'var(--danger)' }}>
+                  {typeLoadError}
+                </span>
+              ) : (
+                searchedTypes.slice(0, 12).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={activeType?.id === item.id}
+                    className={`chip-toggle ${activeType?.id === item.id ? 'active' : ''}`}
+                    onClick={() => pickType(item)}
+                  >
+                    {item.gradeLabel} · {item.label}
+                  </button>
+                ))
+              )}
+            </div>
           </div>
 
           {activeType ? (
@@ -335,7 +354,7 @@ export function LineageMap({
                           key={`${link.targetId}_${idx}`}
                           type="button"
                           className="lineage-node-card"
-                          onClick={() => target && setActiveType(target)}
+                          onClick={() => target && pickType(target)}
                         >
                           <span className="lineage-node-grade">
                             {target ? target.gradeLabel : '선행'} · {link.grade === 'direct' ? '직접 선행' : '배경 지식'}
@@ -389,7 +408,7 @@ export function LineageMap({
                           key={`${link.targetId}_${idx}`}
                           type="button"
                           className="lineage-node-card post"
-                          onClick={() => target && setActiveType(target)}
+                          onClick={() => target && pickType(target)}
                         >
                           <span className="lineage-node-grade">
                             {target ? target.gradeLabel : '후속'} · {link.grade === 'direct' ? '직접 활용' : '배경'}

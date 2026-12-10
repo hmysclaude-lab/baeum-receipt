@@ -7,7 +7,7 @@ import {
   sbAdminFetch,
   verifyTeacherAuth,
 } from '../auth.ts';
-import { jsonResponse } from '../securityHeaders.ts';
+import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
 
@@ -238,10 +238,11 @@ export async function handlePublicReceiptRoute(
     if (!checkRateLimit(`pr:patch:${ip}`, 120, 60_000) || !checkRateLimit(`pr:patch:${ip}:${token}`, 30, 60_000)) {
       return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
     }
-    const rawBody = await request.text();
-    if (rawBody.length > 4_096) {
+    const bodyRes = await readBodyCapped(request, 4_096);
+    if (!bodyRes.ok) {
       return jsonResponse({ error: '요청 본문이 너무 큽니다.' }, 413, PUBLIC_RECEIPT_HEADERS);
     }
+    const rawBody = bodyRes.text;
     let body: { checks?: Record<string, unknown> } | null = null;
     try {
       body = JSON.parse(rawBody) as { checks?: Record<string, unknown> };
@@ -340,10 +341,11 @@ export async function handleTeacherReceiptsRoute(
 
   // POST /api/receipts — Create receipt snapshot + share token (allowlist-sanitized, server serial)
   if (subpath === '' && request.method === 'POST') {
-    const rawBody = await request.text();
-    if (rawBody.length > MAX_RECEIPT_BODY_BYTES) {
+    const bodyRes = await readBodyCapped(request, MAX_RECEIPT_BODY_BYTES);
+    if (!bodyRes.ok) {
       return jsonResponse({ error: '영수증 데이터가 너무 큽니다(최대 64KB).' }, 413);
     }
+    const rawBody = bodyRes.text;
     let body: {
       caseId?: unknown;
       stage?: unknown;
@@ -446,20 +448,39 @@ export async function handleTeacherReceiptsRoute(
     if (typeof body?.shareEnabled !== 'boolean') {
       return jsonResponse({ error: 'shareEnabled(boolean) 값이 필요합니다.' }, 400);
     }
+    // When re-enabling a previously revoked share link, rotate share_token so any leaked URL stays dead.
+    const patchPayload: Record<string, unknown> = { share_enabled: body.shareEnabled };
+    if (body.shareEnabled) {
+      patchPayload.share_token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+        b.toString(16).padStart(2, '0'),
+      ).join('');
+    }
     const res = await sbAdminFetch(
       env,
-      `/rest/v1/receipts?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,share_enabled`,
+      `/rest/v1/receipts?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,share_enabled,share_token`,
       {
         method: 'PATCH',
         headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ share_enabled: body.shareEnabled }),
+        body: JSON.stringify(patchPayload),
       },
     );
-    const rows = (await res.json().catch(() => [])) as Array<{ id: string; share_enabled: boolean }>;
+    const rows = (await res.json().catch(() => [])) as Array<{
+      id: string;
+      share_enabled: boolean;
+      share_token: string;
+    }>;
     if (!res.ok || !rows.length) {
       return jsonResponse({ error: '영수증을 찾을 수 없습니다.' }, 404);
     }
-    return jsonResponse({ ok: true, id: rows[0].id, shareEnabled: rows[0].share_enabled });
+    const origin = new URL(request.url).origin;
+    return jsonResponse({
+      ok: true,
+      id: rows[0].id,
+      shareEnabled: rows[0].share_enabled,
+      ...(rows[0].share_enabled
+        ? { shareToken: rows[0].share_token, shareUrl: `${origin}/r/${rows[0].share_token}` }
+        : {}),
+    });
   }
 
   // GET /api/receipts — List teacher's recent receipts

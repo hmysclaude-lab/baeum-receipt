@@ -10,6 +10,31 @@ import type {
 let corePromise: Promise<CurriculumCoreData> | null = null;
 const shardCache = new Map<SchoolLevel, Promise<LearningTypeShard>>();
 
+export interface CurriculumIndex {
+  unitMap: Map<string, CurriculumUnit>;
+  stdMap: Map<string, OfficialStandard>;
+  succMap: Record<string, string[]>;
+}
+
+const curriculumIndexCache = new WeakMap<CurriculumCoreData, CurriculumIndex>();
+
+/**
+ * Returns a cached index (`unitMap`, `stdMap`, `succMap`) per `CurriculumCoreData` instance,
+ * avoiding per-render Map rebuilds across Home, WorkspaceFlow, Panels, and LineageMap.
+ */
+export function getCurriculumIndex(core: CurriculumCoreData): CurriculumIndex {
+  let ix = curriculumIndexCache.get(core);
+  if (!ix) {
+    ix = {
+      unitMap: new Map(core.units.map((u) => [u.id, u])),
+      stdMap: new Map<string, OfficialStandard>(core.standards.map((s) => [s.id, s])),
+      succMap: buildSuccessorMap(core.units),
+    };
+    curriculumIndexCache.set(core, ix);
+  }
+  return ix;
+}
+
 export async function loadCurriculumCore(): Promise<CurriculumCoreData> {
   if (!corePromise) {
     corePromise = fetch('/data/curriculum-core.json').then(async (res) => {
@@ -134,8 +159,7 @@ export function formatUnitCatalogForPrompt(
   core: CurriculumCoreData,
   unitId: string,
 ): { standardsText: string; prereqCatalog: string; bankReference: string } {
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
-  const stdMap = new Map<string, OfficialStandard>(core.standards.map((s) => [s.id, s]));
+  const { unitMap, stdMap } = getCurriculumIndex(core);
   const u = unitMap.get(unitId);
   if (!u) return { standardsText: '', prereqCatalog: '', bankReference: '' };
 

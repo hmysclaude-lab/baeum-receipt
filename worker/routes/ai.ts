@@ -16,9 +16,10 @@ import {
   PersonalKeyFailedError,
   PersonalKeyRequiredError,
   runWaterfallJson,
+  ServiceDependencyError,
 } from '../ai/waterfall.ts';
 import type { WorkerEnv } from '../env.ts';
-import { jsonResponse } from '../securityHeaders.ts';
+import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import {
   AuthServiceUnavailableError,
   checkRateLimit,
@@ -101,15 +102,11 @@ export async function handleAiRoute(
     return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
   }
 
-  const contentLength = Number(request.headers.get('content-length') || '0');
-  if (contentLength > MAX_AI_BODY_BYTES) {
+  const bodyRes = await readBodyCapped(request, MAX_AI_BODY_BYTES);
+  if (!bodyRes.ok) {
     return jsonResponse({ error: '요청 본문이 너무 큽니다(최대 7MB).' }, 413);
   }
-
-  const rawBody = await request.text();
-  if (rawBody.length > MAX_AI_BODY_BYTES) {
-    return jsonResponse({ error: '요청 본문이 너무 큽니다(최대 7MB).' }, 413);
-  }
+  const rawBody = bodyRes.text;
 
   let body: Record<string, unknown> | null = null;
   try {
@@ -331,6 +328,9 @@ export async function handleAiRoute(
         },
         502,
       );
+    }
+    if (err instanceof ServiceDependencyError) {
+      return jsonResponse({ error: err.message }, 503);
     }
     if (err instanceof IncompleteAiResponseError) {
       return jsonResponse(

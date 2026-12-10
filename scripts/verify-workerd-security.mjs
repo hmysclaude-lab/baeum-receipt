@@ -34,12 +34,12 @@ async function runChecks() {
     console.log(`  ✓ ${name}`);
   };
 
-  await check('GET /api/health -> 200 with boolean bindings (C11)', async () => {
+  await check('GET /api/health -> 200 minimal public payload (no bindings/env leak)', async () => {
     const r = await fetch(`${BASE}/api/health`);
     assert(r.status === 200, `expected 200, got ${r.status}`);
     const body = await r.json();
     assert(body.ok === true && body.service === 'baeum-receipt', 'bad health body');
-    assert(typeof body.bindings?.supabase === 'boolean', 'missing bindings booleans');
+    assert(body.bindings === undefined && body.env === undefined, 'public /api/health must not disclose bindings/env');
     assert(r.headers.get('cache-control') === 'no-store', 'health missing no-store');
   });
 
@@ -119,20 +119,37 @@ async function runChecks() {
     assert(r.headers.get('referrer-policy') === 'no-referrer', 'missing no-referrer');
   });
 
-  await check('POST /api/csp-report -> 204 No Content (C3)', async () => {
+  await check('POST /api/csp-report -> 204 valid, 415 bad content-type, 413 oversized (C3)', async () => {
     const r = await fetch(`${BASE}/api/csp-report`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/csp-report' },
       body: JSON.stringify({ 'csp-report': { 'violated-directive': 'script-src', 'blocked-uri': 'eval' } }),
     });
     assert(r.status === 204, `expected 204, got ${r.status}`);
+    const badCt = await fetch(`${BASE}/api/csp-report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: 'hello',
+    });
+    assert(badCt.status === 415, `expected 415 for text/plain csp-report, got ${badCt.status}`);
+    const big = await fetch(`${BASE}/api/csp-report`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/csp-report' },
+      body: 'a'.repeat(9000),
+    });
+    assert(big.status === 413, `expected 413 for oversized csp-report, got ${big.status}`);
   });
 
-  await check('Existing static asset /data/curriculum-core.json -> 200 with Cache-Control & nosniff (C1/C5)', async () => {
+  await check('Static asset /data/curriculum-core.json & /icons/hsteps/h-human.png -> 200 with Cache-Control & nosniff', async () => {
     const r = await fetch(`${BASE}/data/curriculum-core.json`);
     assert(r.status === 200, `expected 200, got ${r.status}`);
     assert((r.headers.get('cache-control') || '').includes('max-age=3600'), `bad cache-control: ${r.headers.get('cache-control')}`);
     assert(r.headers.get('x-content-type-options') === 'nosniff', 'missing nosniff');
+
+    const icon = await fetch(`${BASE}/icons/hsteps/h-human.png`);
+    assert(icon.status === 200, `expected 200 for hsteps icon, got ${icon.status}`);
+    assert((icon.headers.get('cache-control') || '').includes('max-age=86400'), `bad icon cache-control: ${icon.headers.get('cache-control')}`);
+    assert(icon.headers.get('x-content-type-options') === 'nosniff', 'icon missing nosniff');
   });
 
   console.log(`\nALL ${results.length} WORKERD SECURITY CHECKS PASSED!`);

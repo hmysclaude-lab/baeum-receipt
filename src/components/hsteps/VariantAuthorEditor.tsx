@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, Plus, Trash2 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
@@ -11,6 +11,7 @@ import type {
   VariantResponseKind,
 } from '../../types/domain.ts';
 import { verifyCalculationDetailed, verifyCalculationExpr } from '../../lib/math.ts';
+import { DIFF_OPTIONS, RESPONSE_KIND_OPTIONS } from '../../lib/variant.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
 import { MathText } from '../MathText.tsx';
@@ -21,19 +22,6 @@ export interface VariantAuthorEditorProps {
   onDone: () => void;
   onDelete: () => void;
 }
-
-const DIFF_OPTIONS: ReadonlyArray<{ value: VariantDifficulty; label: string }> = [
-  { value: 'same', label: '같은 난이도' },
-  { value: 'similar', label: '유사 변형' },
-  { value: 'harder', label: '조금 어렵게' },
-];
-
-const RESPONSE_KIND_OPTIONS: ReadonlyArray<{ value: VariantResponseKind; label: string }> = [
-  { value: 'multiple-choice', label: '객관식' },
-  { value: 'math-input', label: '수식 입력' },
-  { value: 'text-input', label: '단답형' },
-  { value: 'essay', label: '서술형' },
-];
 
 const MIN_CHOICES = 2;
 const MAX_CHOICES = 5;
@@ -71,10 +59,6 @@ export function VariantAuthorEditor({
   onDelete,
 }: VariantAuthorEditorProps) {
   const [acceptableDraft, setAcceptableDraft] = useState<string>((item.answer.acceptable || []).join(', '));
-
-  useEffect(() => {
-    setAcceptableDraft((item.answer.acceptable || []).join(', '));
-  }, [item.id]);
 
   const choices = item.choices || [];
   const steps = item.solutionSteps || [];

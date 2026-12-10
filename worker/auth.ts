@@ -56,7 +56,7 @@ export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promi
     throw new AuthServiceUnavailableError();
   }
 
-  if (res.status >= 500) {
+  if (res.status >= 500 || res.status === 429) {
     throw new AuthServiceUnavailableError();
   }
   if (!res.ok) return null;
@@ -65,10 +65,14 @@ export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promi
     id?: string;
     email?: string;
     email_confirmed_at?: string | null;
-    app_metadata?: { role?: unknown; is_master?: unknown };
+    is_anonymous?: boolean;
+    app_metadata?: { role?: unknown; is_master?: unknown; provider?: unknown; providers?: unknown };
   } | null;
 
-  if (!data?.id || !data.email_confirmed_at) return null;
+  if (!data?.id || !data.email_confirmed_at || data.is_anonymous === true) return null;
+  if (typeof data.app_metadata?.provider === 'string' && data.app_metadata.provider.toLowerCase() === 'anonymous') {
+    return null;
+  }
   const email = (data.email || '').trim().toLowerCase();
   const rawRole = typeof data.app_metadata?.role === 'string' ? data.app_metadata.role.trim().toLowerCase() : '';
   const isMaster = rawRole === 'master' || data.app_metadata?.is_master === true;

@@ -22,7 +22,6 @@ import type {
   AiProviderStatus,
   CurriculumCoreData,
   CurriculumUnit,
-  HStepsStage,
   PreferredAiProvider,
   ReceiptSnapshot,
   ReconstructedItem,
@@ -37,18 +36,17 @@ import {
   sanitizeTeachingLinkLabel,
   sanitizeTeachingLinkUrl,
 } from './lib/modelCatalog.ts';
-import { loadCurriculumCore } from './lib/curriculum.ts';
+import { getCurriculumIndex, loadCurriculumCore } from './lib/curriculum.ts';
+import { DIFF_META } from './lib/variant.ts';
 import {
   clearLocalStudentCache,
-  deleteCaseRecord,
   deleteShortTermPhoto,
   fetchAiStatus,
-  loadCases,
   nextReceiptSerial,
-  saveCaseRecord,
   saveTeacherPreferences,
   uploadShortTermPhoto,
 } from './lib/api.ts';
+import { useCaseStore } from './hooks/useCaseStore.ts';
 import { computeReviewReasons } from './lib/reviewQueue.ts';
 import { createBlankCase, haeyo, RESULT_STYLES, SAMPLE_CASE_DATA } from './lib/offlineHsteps.ts';
 import { assertStudentSafeSnapshot } from './lib/figure/variantFigureGuard.ts';
@@ -137,23 +135,30 @@ export function App() {
   }
 
   // Public student receipt route `/r/:token` (strict 32-hex)
-  const publicToken = useMemo(() => {
-    const m = /^\/r\/([a-f0-9]{32})$/i.exec(pathname);
-    return m ? m[1] : null;
-  }, [pathname]);
-
-  if (publicToken) {
-    return <PublicReceiptPage token={publicToken} />;
+  const publicMatch = /^\/r\/([a-f0-9]{32})$/i.exec(pathname);
+  if (publicMatch) {
+    return <PublicReceiptPage token={publicMatch[1]} />;
   }
 
   return <TeacherWorkspaceApp />;
 }
 
+const NAV_ITEMS: ReadonlyArray<{
+  id: NavTab;
+  full: string;
+  short: string;
+  icon: typeof Home;
+}> = [
+  { id: 'home', full: '홈', short: '홈', icon: Home },
+  { id: 'workspace', full: 'H-STEPS 진단', short: '진단', icon: ClipboardList },
+  { id: 'cases', full: '기록 · 검토큐', short: '기록', icon: FolderClock },
+  { id: 'curriculum', full: '교육과정 계통도', short: '계통도', icon: Compass },
+  { id: 'settings', full: '설정 · AI 키', short: '설정', icon: Settings },
+];
+
 function TeacherWorkspaceApp() {
   const [nav, setNav] = useState<NavTab>('home');
   const [core, setCore] = useState<CurriculumCoreData | null>(null);
-  const [cases, setCases] = useState<StudentCase[]>([]);
-  const [activeCase, setActiveCase] = useState<StudentCase>(() => createBlankCase());
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>(DEFAULT_AI_STATUS);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userDisplayName, setUserDisplayName] = useState<string | null>(null);
@@ -163,12 +168,10 @@ function TeacherWorkspaceApp() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [quickPrefBusy, setQuickPrefBusy] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const accountPopoverRef = useRef<HTMLDivElement | null>(null);
+  const authTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [photoRetentionDays, setPhotoRetentionDays] = useState(14);
-
-  // Photos (in-memory cropped preview + optional Supabase short-term photo ID)
-  const [scanPhoto, setScanPhoto] = useState<CroppedImageResult | null>(null);
-  const [expressPhoto, setExpressPhoto] = useState<CroppedImageResult | null>(null);
-  const [expressPhotoExpiresAt, setExpressPhotoExpiresAt] = useState<string | null>(null);
   const [cropState, setCropState] = useState<{ slot: 'scan' | 'express'; src: string } | null>(null);
 
   // Modals & UI feedback
@@ -177,26 +180,56 @@ function TeacherWorkspaceApp() {
   const [personalKeyPrompt, setPersonalKeyPrompt] = useState<{ msg: string; tiers: string[] } | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
-  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; msg: string } | null>(null);
 
   const showToast = useCallback((msg: string) => {
-    setToastMsg(msg);
+    setToast({ id: Date.now() + Math.random(), msg });
   }, []);
+
+  const {
+    cases,
+    activeCase,
+    activeRef,
+    scanPhoto,
+    expressPhoto,
+    expressPhotoExpiresAt,
+    setScanPhoto,
+    setExpressPhoto,
+    setExpressPhotoExpiresAt,
+    reloadCases,
+    updateActiveCase,
+    updateCaseById,
+    openCase,
+    startNewCase,
+    deleteCase,
+    resetOnSignOut,
+    persistImmediate,
+  } = useCaseStore(showToast);
 
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [nav]);
 
   useEffect(() => {
-    if (!toastMsg) return;
-    const t = setTimeout(() => setToastMsg(null), 2800);
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2800);
     return () => clearTimeout(t);
-  }, [toastMsg]);
+  }, [toast]);
+
+  useEffect(() => {
+    return () => {
+      if (authTimerRef.current) clearTimeout(authTimerRef.current);
+    };
+  }, []);
 
   const refreshStatus = useCallback(async () => {
-    const st = await fetchAiStatus();
-    setAiStatus(st);
-    setPhotoRetentionDays(st.photoRetentionDays || 14);
+    try {
+      const st = await fetchAiStatus();
+      setAiStatus(st);
+      setPhotoRetentionDays(st.photoRetentionDays || 14);
+    } catch {
+      // Keep previous status snapshot on transient network errors
+    }
   }, []);
 
   useEffect(() => {
@@ -211,8 +244,6 @@ function TeacherWorkspaceApp() {
     loadCurriculumCore()
       .then((data) => setCore(data))
       .catch(() => showToast('교육과정 데이터를 불러오지 못했습니다.'));
-    loadCases().then((list) => setCases(list));
-    refreshStatus();
 
     const sb = getSupabase();
     if (sb) {
@@ -225,51 +256,82 @@ function TeacherWorkspaceApp() {
           null;
         setUserDisplayName(name);
       };
-      sb.auth.getSession().then(({ data }) => {
-        applyUserMeta(data.session?.user);
-      });
+      let initialHandled = false;
+      sb.auth
+        .getSession()
+        .then(({ data }) => {
+          applyUserMeta(data.session?.user);
+          if (!initialHandled) {
+            initialHandled = true;
+            void reloadCases();
+            void refreshStatus();
+          }
+        })
+        .catch(() => {
+          void reloadCases();
+          void refreshStatus();
+        });
       const { data: sub } = sb.auth.onAuthStateChange((event, session) => {
         if (event === 'SIGNED_OUT') {
           clearLocalStudentCache();
-          setCases([]);
-          setActiveCase(createBlankCase());
-          setScanPhoto(null);
-          setExpressPhoto(null);
-          setExpressPhotoExpiresAt(null);
+          resetOnSignOut();
           setAccountMenuOpen(false);
           setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
-        } else if (event === 'SIGNED_IN') {
-          setOauthError(null);
+          applyUserMeta(null);
+          return;
         }
         applyUserMeta(session?.user);
-        loadCases().then((list) => setCases(list));
-        refreshStatus();
+        if (event === 'TOKEN_REFRESHED') {
+          // Do not reload cases on token refresh to avoid racing in-flight edits
+          return;
+        }
+        if (event === 'SIGNED_IN') {
+          setOauthError(null);
+        }
+        if (event === 'INITIAL_SESSION' && initialHandled) return;
+        initialHandled = true;
+        void reloadCases();
+        void refreshStatus();
       });
       return () => {
         window.removeEventListener('pageshow', onPageShow);
         sub.subscription.unsubscribe();
       };
     }
+
+    void reloadCases();
+    void refreshStatus();
     return () => window.removeEventListener('pageshow', onPageShow);
-  }, [refreshStatus, showToast]);
+  }, [refreshStatus, reloadCases, resetOnSignOut, showToast]);
+
+  const closeAccountMenu = useCallback((returnFocus = false) => {
+    setAccountMenuOpen(false);
+    if (returnFocus) {
+      requestAnimationFrame(() => accountTriggerRef.current?.focus());
+    }
+  }, []);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
+    requestAnimationFrame(() => accountPopoverRef.current?.focus());
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAccountMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAccountMenu(true);
+      }
     };
-    const onPointerDown = (e: MouseEvent) => {
+    const onPointerDown = (e: PointerEvent) => {
       if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
-        setAccountMenuOpen(false);
+        closeAccountMenu(false);
       }
     };
     document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [accountMenuOpen]);
+  }, [accountMenuOpen, closeAccountMenu]);
 
   const handleQuickGoogleLogin = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -278,30 +340,36 @@ function TeacherWorkspaceApp() {
       return;
     }
     setAuthBusy(true);
-    const res = await startGoogleSignIn();
-    if (!res.ok) {
-      setAuthBusy(false);
-      if (res.reason === 'in_app_browser') {
-        setOauthError(res.message);
-      } else {
-        showToast(res.message);
+    try {
+      const res = await startGoogleSignIn();
+      if (!res.ok) {
+        setAuthBusy(false);
+        if (res.reason === 'in_app_browser') {
+          setOauthError(res.message);
+        } else {
+          showToast(res.message);
+        }
+        return;
       }
-      return;
+      if (authTimerRef.current) clearTimeout(authTimerRef.current);
+      authTimerRef.current = setTimeout(() => setAuthBusy(false), 6000);
+    } catch (err) {
+      setAuthBusy(false);
+      showToast(err instanceof Error ? err.message : 'Google 로그인을 시작하지 못했습니다.');
     }
-    // Reset busy state if navigation is blocked or user returns without full reload
-    window.setTimeout(() => setAuthBusy(false), 6000);
   }, [showToast]);
 
   const handleSignOut = useCallback(async () => {
     const sb = getSupabase();
-    if (sb) await sb.auth.signOut();
+    if (sb) await sb.auth.signOut().catch(() => {});
     clearLocalStudentCache();
+    resetOnSignOut();
     setUserEmail(null);
     setUserDisplayName(null);
     setAccountMenuOpen(false);
     setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
     showToast('로그아웃하고 이 기기의 임시 학생 캐시를 비웠습니다.');
-  }, [showToast]);
+  }, [resetOnSignOut, showToast]);
 
   const effectivePreferences: TeacherPreferences = useMemo(() => {
     if (userEmail && aiStatus.authState === 'authorized' && aiStatus.preferences) {
@@ -352,50 +420,6 @@ function TeacherWorkspaceApp() {
     [userEmail, aiStatus.authState, localTeachingLink, refreshStatus, showToast],
   );
 
-  const persistCase = useCallback((next: StudentCase) => {
-    saveCaseRecord(next)
-      .then((saved) => {
-        setCases((prev) => {
-          const idx = prev.findIndex((x) => x.id === saved.id);
-          if (idx >= 0) {
-            const copy = [...prev];
-            copy[idx] = saved;
-            return copy;
-          }
-          return [saved, ...prev];
-        });
-      })
-      .catch((err) => {
-        showToast(err instanceof Error ? err.message : '사례 저장 중 오류가 발생했습니다.');
-      });
-  }, [showToast]);
-
-  const updateActiveCase = useCallback(
-    (updater: (prev: StudentCase) => StudentCase) => {
-      setActiveCase((prev) => {
-        const next = updater(prev);
-        persistCase(next);
-        return next;
-      });
-    },
-    [persistCase],
-  );
-
-  const updateCaseById = useCallback(
-    (id: string, updater: (prev: StudentCase) => StudentCase) => {
-      setCases((prev) =>
-        prev.map((c) => {
-          if (c.id !== id) return c;
-          const next = updater(c);
-          saveCaseRecord(next);
-          if (activeCase.id === id) setActiveCase(next);
-          return next;
-        }),
-      );
-    },
-    [activeCase.id],
-  );
-
   const reviewQueueCount = useMemo(
     () => cases.filter((c) => computeReviewReasons(c).length > 0).length,
     [cases],
@@ -424,6 +448,7 @@ function TeacherWorkspaceApp() {
   const handleCropConfirm = async (res: CroppedImageResult) => {
     if (!cropState) return;
     const slot = cropState.slot;
+    const targetCaseId = activeRef.current.id;
     setCropState(null);
     if (slot === 'scan') setScanPhoto(res);
     else setExpressPhoto(res);
@@ -432,17 +457,20 @@ function TeacherWorkspaceApp() {
     if (userEmail) {
       try {
         const uploaded = await uploadShortTermPhoto({
-          caseId: activeCase.id,
+          caseId: targetCaseId,
           slot,
           base64: res.base64,
           mimeType: res.mimeType,
         });
-        if (uploaded) {
+        if (uploaded && activeRef.current.id === targetCaseId) {
           if (slot === 'express') setExpressPhotoExpiresAt(uploaded.expiresAt);
-          updateActiveCase((prev) => ({
-            ...prev,
-            [slot]: { ...prev[slot], photoId: uploaded.id },
-          }));
+          updateActiveCase(
+            (prev) => ({
+              ...prev,
+              [slot]: { ...prev[slot], photoId: uploaded.id },
+            }),
+            targetCaseId,
+          );
         }
       } catch {
         // Non-blocking: local RAM preview remains active
@@ -451,6 +479,7 @@ function TeacherWorkspaceApp() {
   };
 
   const handleRemovePhoto = async (slot: 'scan' | 'express') => {
+    const targetCaseId = activeRef.current.id;
     const pid = slot === 'scan' ? activeCase.scan.photoId : activeCase.express.photoId;
     if (slot === 'scan') setScanPhoto(null);
     else {
@@ -459,7 +488,7 @@ function TeacherWorkspaceApp() {
     }
     if (pid) {
       deleteShortTermPhoto(pid).catch(() => {});
-      updateActiveCase((prev) => ({ ...prev, [slot]: { ...prev[slot], photoId: null } }));
+      updateActiveCase((prev) => ({ ...prev, [slot]: { ...prev[slot], photoId: null } }), targetCaseId);
     }
     showToast('사진을 삭제했습니다.');
   };
@@ -467,14 +496,20 @@ function TeacherWorkspaceApp() {
   const handleStartFromHomeFile = async (file: File) => {
     const blank = createBlankCase(activeCase.unitId);
     blank.currentStage = 'express';
-    setActiveCase(blank);
-    setScanPhoto(null);
-    setExpressPhoto(null);
+    startNewCase(blank);
     setNav('workspace');
     await handlePickPhoto('express', file);
   };
 
   const handleStartFullSample = () => {
+    // Reuse an existing sample case instead of creating duplicate DB records on repeated clicks
+    const existingSample = cases.find((c) => c.title === '중1 정수와 유리수 진단 예시' && c.studentLabel === '7번');
+    if (existingSample) {
+      openCase(existingSample, 'scan');
+      setNav('workspace');
+      showToast('중1 유리수 전체 예시를 열었습니다.');
+      return;
+    }
     const sampleCase = createBlankCase(SAMPLE_CASE_DATA.unitId);
     sampleCase.title = '중1 정수와 유리수 진단 예시';
     sampleCase.studentLabel = '7번';
@@ -511,15 +546,14 @@ function TeacherWorkspaceApp() {
       selectedItemId: SAMPLE_CASE_DATA.reconstructed[0].id,
       focusedTypeId: null,
     };
-    setActiveCase(sampleCase);
-    persistCase(sampleCase);
+    startNewCase(sampleCase, { persistNow: true });
     setNav('workspace');
     showToast('중1 유리수 전체 예시를 열었습니다.');
   };
 
   const handleIssueStageReceipt = (stage: 'scan' | 'express' | 'feedback') => {
     if (!core) return;
-    const unitMap = new Map(core.units.map((u) => [u.id, u]));
+    const { unitMap } = getCurriculumIndex(core);
     const u = activeCase.unitId ? unitMap.get(activeCase.unitId) : null;
     const unitLabel = u ? `${u.gradeLabel} ${u.name}` : '-';
 
@@ -662,11 +696,11 @@ function TeacherWorkspaceApp() {
     }
   };
 
-  const handleIssueVariantReceipt = (item: ReconstructedItem) => {
-    if (!core) return;
-    const u = activeCase.unitId ? core.units.find((x) => x.id === activeCase.unitId) : null;
-    const diffLabel =
-      item.difficulty === 'same' ? '동형 문제' : item.difficulty === 'similar' ? '유사 변형 문제' : '심화 응용 문제';
+  const handleIssueVariantReceipt = (item: ReconstructedItem): boolean => {
+    if (!core) return false;
+    const { unitMap } = getCurriculumIndex(core);
+    const u = activeCase.unitId ? unitMap.get(activeCase.unitId) : null;
+    const diffLabel = DIFF_META[item.difficulty]?.receiptLabel || '동형 문제';
     const snap: ReceiptSnapshot = {
       serialNo: nextReceiptSerial('R'),
       stage: 'reflect',
@@ -693,9 +727,10 @@ function TeacherWorkspaceApp() {
     const variantAnswers = [item.answer.canonical, ...(item.answer.acceptable || [])].filter(Boolean);
     const varLeak = assertStudentSafeSnapshot(snap, variantAnswers, item.prompt);
     if (varLeak && !window.confirm(`정답 노출 주의: ${varLeak}\n그래도 학생용 영수증을 열까요?`)) {
-      return;
+      return false;
     }
     setReceiptSnapshot(snap);
+    return true;
   };
 
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
@@ -723,57 +758,24 @@ function TeacherWorkspaceApp() {
         </button>
 
         <nav className="main-nav" aria-label="주 메뉴">
-          <button
-            type="button"
-            className="nav-item"
-            aria-current={nav === 'home' ? 'page' : undefined}
-            onClick={() => setNav('home')}
-          >
-            <Home size={20} aria-hidden="true" />
-            <span className="nav-label-full">홈</span>
-            <span className="nav-label-short">홈</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            aria-current={nav === 'workspace' ? 'page' : undefined}
-            onClick={() => setNav('workspace')}
-          >
-            <ClipboardList size={20} aria-hidden="true" />
-            <span className="nav-label-full">H-STEPS 진단</span>
-            <span className="nav-label-short">진단</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            aria-current={nav === 'cases' ? 'page' : undefined}
-            onClick={() => setNav('cases')}
-          >
-            <FolderClock size={20} aria-hidden="true" />
-            <span className="nav-label-full">기록 · 검토큐</span>
-            <span className="nav-label-short">기록</span>
-            {reviewQueueCount > 0 && <span className="nav-badge" aria-label={`검토 필요 ${reviewQueueCount}건`}>{reviewQueueCount}</span>}
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            aria-current={nav === 'curriculum' ? 'page' : undefined}
-            onClick={() => setNav('curriculum')}
-          >
-            <Compass size={20} aria-hidden="true" />
-            <span className="nav-label-full">교육과정 계통도</span>
-            <span className="nav-label-short">계통도</span>
-          </button>
-          <button
-            type="button"
-            className="nav-item"
-            aria-current={nav === 'settings' ? 'page' : undefined}
-            onClick={() => setNav('settings')}
-          >
-            <Settings size={20} aria-hidden="true" />
-            <span className="nav-label-full">설정 · AI 키</span>
-            <span className="nav-label-short">설정</span>
-          </button>
+          {NAV_ITEMS.map(({ id, full, short, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="nav-item"
+              aria-current={nav === id ? 'page' : undefined}
+              onClick={() => setNav(id)}
+            >
+              <Icon size={20} aria-hidden="true" />
+              <span className="nav-label-full">{full}</span>
+              <span className="nav-label-short">{short}</span>
+              {id === 'cases' && reviewQueueCount > 0 && (
+                <span className="nav-badge" aria-label={`검토 필요 ${reviewQueueCount}건`}>
+                  {reviewQueueCount}
+                </span>
+              )}
+            </button>
+          ))}
         </nav>
 
         <div className="sidebar-note">
@@ -834,6 +836,7 @@ function TeacherWorkspaceApp() {
             ) : (
               <div className="account-menu-wrap" ref={accountMenuRef}>
                 <button
+                  ref={accountTriggerRef}
                   type="button"
                   className={`auth-quick-btn ${isUnauthorizedAccount ? 'is-warning' : 'is-authed'}`}
                   aria-expanded={accountMenuOpen}
@@ -852,7 +855,13 @@ function TeacherWorkspaceApp() {
                 </button>
 
                 {accountMenuOpen && (
-                  <div className="account-popover" role="dialog" aria-label="계정 및 AI 모델 빠른 전환">
+                  <div
+                    ref={accountPopoverRef}
+                    tabIndex={-1}
+                    className="account-popover"
+                    role="dialog"
+                    aria-label="계정 및 AI 모델 빠른 전환"
+                  >
                     <div className="account-popover-head">
                       <div className="row" style={{ gap: 6, marginBottom: 2 }}>
                         <UserCheck size={15} color="var(--accent)" aria-hidden="true" />
@@ -869,14 +878,19 @@ function TeacherWorkspaceApp() {
                       <div className="hint" style={{ marginTop: 4 }}>현재 활성: {activeModelSummary}</div>
                     </div>
 
-                    {!isUnauthorizedAccount && (
+                    {!isUnauthorizedAccount && (() => {
+                      const activeClaudeModel = effectivePreferences.preferredClaudeModel || aiStatus.tier1Claude.model;
+                      const activeGeminiModel = effectivePreferences.preferredGeminiModel || aiStatus.tier2Vertex.model;
+                      return (
                       <div className="account-popover-section">
                         <div className="field-label" style={{ marginBottom: 6 }}>빠른 AI 제공자 전환</div>
                         <SegmentedControl
                           label="빠른 AI 제공자 선택"
                           size="md"
+                          isDisabled={quickPrefBusy}
                           value={effectivePreferences.preferredProvider}
                           onChange={(val) => {
+                            if (quickPrefBusy) return;
                             const next: PreferredAiProvider =
                               val === 'anthropic' || val === 'gemini' ? val : 'auto';
                             handleSavePreferences({ preferredProvider: next }).catch(() => {});
@@ -893,7 +907,7 @@ function TeacherWorkspaceApp() {
                             <select
                               id="quick-claude-model"
                               disabled={quickPrefBusy}
-                              value={effectivePreferences.preferredClaudeModel || aiStatus.tier1Claude.model}
+                              value={activeClaudeModel}
                               onChange={(e) =>
                                 handleSavePreferences({ preferredClaudeModel: e.target.value }).catch(() => {})
                               }
@@ -901,10 +915,10 @@ function TeacherWorkspaceApp() {
                               {CLAUDE_MODEL_PRESETS.map((m) => (
                                 <option key={m.id} value={m.id}>{m.label}</option>
                               ))}
-                              {effectivePreferences.preferredClaudeModel &&
-                                !CLAUDE_MODEL_PRESETS.some((m) => m.id === effectivePreferences.preferredClaudeModel) && (
-                                  <option value={effectivePreferences.preferredClaudeModel}>
-                                    {effectivePreferences.preferredClaudeModel} (직접 지정)
+                              {activeClaudeModel &&
+                                !CLAUDE_MODEL_PRESETS.some((m) => m.id === activeClaudeModel) && (
+                                  <option value={activeClaudeModel}>
+                                    {activeClaudeModel} (직접 지정)
                                   </option>
                                 )}
                             </select>
@@ -917,7 +931,7 @@ function TeacherWorkspaceApp() {
                             <select
                               id="quick-gemini-model"
                               disabled={quickPrefBusy}
-                              value={effectivePreferences.preferredGeminiModel || aiStatus.tier2Vertex.model}
+                              value={activeGeminiModel}
                               onChange={(e) =>
                                 handleSavePreferences({ preferredGeminiModel: e.target.value }).catch(() => {})
                               }
@@ -925,17 +939,18 @@ function TeacherWorkspaceApp() {
                               {GEMINI_MODEL_PRESETS.map((m) => (
                                 <option key={m.id} value={m.id}>{m.label}</option>
                               ))}
-                              {effectivePreferences.preferredGeminiModel &&
-                                !GEMINI_MODEL_PRESETS.some((m) => m.id === effectivePreferences.preferredGeminiModel) && (
-                                  <option value={effectivePreferences.preferredGeminiModel}>
-                                    {effectivePreferences.preferredGeminiModel} (직접 지정)
+                              {activeGeminiModel &&
+                                !GEMINI_MODEL_PRESETS.some((m) => m.id === activeGeminiModel) && (
+                                  <option value={activeGeminiModel}>
+                                    {activeGeminiModel} (직접 지정)
                                   </option>
                                 )}
                             </select>
                           </div>
                         )}
                       </div>
-                    )}
+                      );
+                    })()}
 
                     <div className="account-popover-section">
                       <a
@@ -1026,12 +1041,12 @@ function TeacherWorkspaceApp() {
                   teachingLinkLabel={effectivePreferences.teachingLinkLabel}
                   onStartFromFile={handleStartFromHomeFile}
                   onStartDirect={() => {
-                    setActiveCase(createBlankCase(activeCase.unitId));
+                    startNewCase(createBlankCase(activeCase.unitId));
                     setNav('workspace');
                   }}
                   onStartSample={handleStartFullSample}
                   onOpenCase={(c, stage) => {
-                    setActiveCase(stage ? { ...c, currentStage: stage } : c);
+                    openCase(c, stage);
                     setNav('workspace');
                   }}
                   onGoCases={() => setNav('cases')}
@@ -1058,14 +1073,11 @@ function TeacherWorkspaceApp() {
                   onOpenUnitPicker={() => setUnitModalOpen(true)}
                   onResetNextStudent={() => {
                     if (!window.confirm('현재 사례를 저장하고, 같은 단원으로 다음 학생 진단을 시작할까요?')) return;
-                    persistCase(activeCase);
+                    persistImmediate(activeCase);
                     const next = createBlankCase(activeCase.unitId);
                     next.schoolLevel = activeCase.schoolLevel;
                     next.standardIds = activeCase.standardIds;
-                    setActiveCase(next);
-                    setScanPhoto(null);
-                    setExpressPhoto(null);
-                    setExpressPhotoExpiresAt(null);
+                    startNewCase(next);
                     showToast('다음 학생 진단을 시작했습니다. 단원은 그대로 유지했습니다.');
                   }}
                   onIssueStageReceipt={handleIssueStageReceipt}
@@ -1080,18 +1092,16 @@ function TeacherWorkspaceApp() {
                   core={core}
                   cases={cases}
                   onOpenCase={(c, stage) => {
-                    setActiveCase(stage ? { ...c, currentStage: stage } : c);
+                    openCase(c, stage);
                     setNav('workspace');
                   }}
                   onCreateNewCase={() => {
-                    setActiveCase(createBlankCase(activeCase.unitId));
+                    startNewCase(createBlankCase(activeCase.unitId));
                     setNav('workspace');
                   }}
                   onUpdateCaseById={updateCaseById}
                   onDeleteCase={(id) => {
-                    deleteCaseRecord(id);
-                    setCases((prev) => prev.filter((x) => x.id !== id));
-                    showToast('사례를 삭제했습니다.');
+                    void deleteCase(id);
                   }}
                 />
               )}
@@ -1133,6 +1143,7 @@ function TeacherWorkspaceApp() {
                   onChangeRetentionLocal={setPhotoRetentionDays}
                   onSavePreferences={handleSavePreferences}
                   onRefreshStatus={refreshStatus}
+                  onSignOut={handleSignOut}
                   onToast={showToast}
                 />
               )}
@@ -1212,11 +1223,9 @@ function TeacherWorkspaceApp() {
         </div>
       </Dialog>
 
-      {toastMsg && (
-        <div className="toast" role="status" aria-live="polite">
-          {toastMsg}
-        </div>
-      )}
+      <div role="status" aria-live="polite" aria-atomic="true">
+        {toast && <div className="toast">{toast.msg}</div>}
+      </div>
     </>
   );
 }

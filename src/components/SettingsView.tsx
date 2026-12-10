@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, KeyRound, Link2, LogIn, LogOut, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import type { AiProviderStatus, PreferredAiProvider, TeacherPreferences } from '../types/domain.ts';
-import { clearLocalStudentCache, deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
+import { deletePersonalApiKey, savePersonalApiKey, savePhotoRetentionDays } from '../lib/api.ts';
 import {
   CLAUDE_MODEL_PRESETS,
   DEFAULT_TEACHING_LINK_LABEL,
@@ -24,6 +24,7 @@ export function SettingsView({
   onChangeRetentionLocal,
   onSavePreferences,
   onRefreshStatus,
+  onSignOut,
   onToast,
 }: {
   aiStatus: AiProviderStatus;
@@ -33,19 +34,24 @@ export function SettingsView({
   onChangeRetentionLocal: (days: number) => void;
   onSavePreferences: (patch: Partial<TeacherPreferences>) => Promise<void>;
   onRefreshStatus: () => void;
+  onSignOut: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
   const [provider, setProvider] = useState<'anthropic' | 'gemini'>('anthropic');
   const [apiKey, setApiKey] = useState('');
   const [modelOverride, setModelOverride] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [magicBusy, setMagicBusy] = useState(false);
   const [prefBusy, setPrefBusy] = useState(false);
   const [linkBusy, setLinkBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [emailInput, setEmailInput] = useState('');
   const [oauthBusy, setOauthBusy] = useState(false);
+  const oauthTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Per-account AI provider & model preference form state
+  // Per-account AI provider & model preference form state + dirty tracking so background status refreshes don't wipe edits
+  const [aiPrefsDirty, setAiPrefsDirty] = useState(false);
+  const [linkDirty, setLinkDirty] = useState(false);
   const [prefProvider, setPrefProvider] = useState<PreferredAiProvider>(preferences.preferredProvider);
   const [prefClaude, setPrefClaude] = useState<string>(
     preferences.preferredClaudeModel || aiStatus.tier1Claude.model || 'claude-opus-5-5',
@@ -61,33 +67,60 @@ export function SettingsView({
   const [teachingUrl, setTeachingUrl] = useState<string>(preferences.teachingLinkUrl);
   const [teachingLabel, setTeachingLabel] = useState<string>(preferences.teachingLinkLabel);
 
+  const inAppBrowser = isEmbeddedInAppBrowser();
+  const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
+  const isApprovedAccount = Boolean(userEmail && aiStatus.authState === 'authorized');
+  const isMaster = aiStatus.userRole === 'master';
+
   useEffect(() => {
+    return () => {
+      if (oauthTimerRef.current) clearTimeout(oauthTimerRef.current);
+    };
+  }, []);
+
+  // Sync AI preferences from server only when user is not mid-edit
+  useEffect(() => {
+    if (aiPrefsDirty) return;
     setPrefProvider(preferences.preferredProvider);
     const cModel = preferences.preferredClaudeModel || aiStatus.tier1Claude.model || 'claude-opus-5-5';
     const gModel = preferences.preferredGeminiModel || aiStatus.tier2Vertex.model || 'gemini-4-neon';
     if (CLAUDE_MODEL_PRESETS.some((m) => m.id === cModel)) {
       setPrefClaude(cModel);
       setCustomClaude('');
-    } else {
+    } else if (isMaster) {
       setPrefClaude('__custom__');
       setCustomClaude(cModel);
+    } else {
+      setPrefClaude(CLAUDE_MODEL_PRESETS[0].id);
+      setCustomClaude('');
     }
     if (GEMINI_MODEL_PRESETS.some((m) => m.id === gModel)) {
       setPrefGemini(gModel);
       setCustomGemini('');
-    } else {
+    } else if (isMaster) {
       setPrefGemini('__custom__');
       setCustomGemini(gModel);
+    } else {
+      setPrefGemini(GEMINI_MODEL_PRESETS[0].id);
+      setCustomGemini('');
     }
     setAllowFallback(preferences.allowFallback);
+  }, [
+    aiPrefsDirty,
+    isMaster,
+    preferences.preferredProvider,
+    preferences.preferredClaudeModel,
+    preferences.preferredGeminiModel,
+    preferences.allowFallback,
+    aiStatus.tier1Claude.model,
+    aiStatus.tier2Vertex.model,
+  ]);
+
+  useEffect(() => {
+    if (linkDirty) return;
     setTeachingUrl(preferences.teachingLinkUrl);
     setTeachingLabel(preferences.teachingLinkLabel);
-  }, [preferences, aiStatus.tier1Claude.model, aiStatus.tier2Vertex.model]);
-
-  const inAppBrowser = isEmbeddedInAppBrowser();
-  const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
-  const isApprovedAccount = Boolean(userEmail && aiStatus.authState === 'authorized');
-  const isMaster = aiStatus.userRole === 'master';
+  }, [linkDirty, preferences.teachingLinkUrl, preferences.teachingLinkLabel]);
 
   const handleSaveAiPrefs = async () => {
     const resolvedClaude = prefClaude === '__custom__' ? customClaude.trim() : prefClaude;
@@ -108,6 +141,7 @@ export function SettingsView({
         preferredGeminiModel: resolvedGemini || null,
         allowFallback,
       });
+      setAiPrefsDirty(false);
     } finally {
       setPrefBusy(false);
     }
@@ -116,7 +150,7 @@ export function SettingsView({
   const handleSaveTeachingLink = async () => {
     const valid = sanitizeTeachingLinkUrl(teachingUrl);
     if (!valid) {
-      onToast('T 단계 링크는 https:// 또는 http://로 시작하는 올바른 주소여야 합니다.');
+      onToast('T 단계 링크는 https://로 시작하는 올바른 주소여야 하며 계정 정보(@)를 포함할 수 없습니다.');
       return;
     }
     const cleanLabel = sanitizeTeachingLinkLabel(teachingLabel);
@@ -128,6 +162,7 @@ export function SettingsView({
       });
       setTeachingUrl(valid);
       setTeachingLabel(cleanLabel);
+      setLinkDirty(false);
     } finally {
       setLinkBusy(false);
     }
@@ -142,6 +177,7 @@ export function SettingsView({
         teachingLinkUrl: DEFAULT_TEACHING_LINK_URL,
         teachingLinkLabel: DEFAULT_TEACHING_LINK_LABEL,
       });
+      setLinkDirty(false);
     } finally {
       setLinkBusy(false);
     }
@@ -149,35 +185,44 @@ export function SettingsView({
 
   const handleGoogleLogin = async () => {
     setOauthBusy(true);
-    const res = await startGoogleSignIn();
-    if (!res.ok) {
+    try {
+      const res = await startGoogleSignIn();
+      if (!res.ok) {
+        setOauthBusy(false);
+        setStatusMsg({ ok: false, text: res.message });
+        onToast(res.message);
+        return;
+      }
+      if (oauthTimerRef.current) clearTimeout(oauthTimerRef.current);
+      oauthTimerRef.current = setTimeout(() => setOauthBusy(false), 6000);
+    } catch (err) {
       setOauthBusy(false);
-      setStatusMsg({ ok: false, text: res.message });
-      onToast(res.message);
-      return;
+      const msg = err instanceof Error ? err.message : 'Google 로그인을 시작하지 못했습니다.';
+      setStatusMsg({ ok: false, text: msg });
+      onToast(msg);
     }
-    window.setTimeout(() => setOauthBusy(false), 6000);
   };
 
   const handleMagicLink = async () => {
     const sb = getSupabase();
     if (!sb || !emailInput.trim()) return;
-    setBusy(true);
-    const { error } = await sb.auth.signInWithOtp({
-      email: emailInput.trim(),
-      options: { emailRedirectTo: window.location.origin },
-    });
-    setBusy(false);
-    if (error) setStatusMsg({ ok: false, text: error.message });
-    else setStatusMsg({ ok: true, text: '로그인 링크를 이메일로 보냈습니다. 메일함을 확인해 주세요.' });
+    setMagicBusy(true);
+    try {
+      const { error } = await sb.auth.signInWithOtp({
+        email: emailInput.trim(),
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (error) setStatusMsg({ ok: false, text: error.message });
+      else setStatusMsg({ ok: true, text: '로그인 링크를 이메일로 보냈습니다. 메일함을 확인해 주세요.' });
+    } catch (err) {
+      setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '이메일 전송 중 오류가 발생했습니다.' });
+    } finally {
+      setMagicBusy(false);
+    }
   };
 
   const handleLogout = async () => {
-    const sb = getSupabase();
-    if (sb) await sb.auth.signOut();
-    clearLocalStudentCache();
-    onToast('로그아웃하고 이 기기의 임시 학생 캐시를 비웠습니다.');
-    onRefreshStatus();
+    await onSignOut();
   };
 
   const handleSaveKey = async () => {
@@ -185,7 +230,7 @@ export function SettingsView({
       onToast('API 키를 입력해 주세요.');
       return;
     }
-    setBusy(true);
+    setKeyBusy(true);
     setStatusMsg(null);
     try {
       const res = await savePersonalApiKey({
@@ -203,13 +248,13 @@ export function SettingsView({
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '저장 실패' });
     } finally {
-      setBusy(false);
+      setKeyBusy(false);
     }
   };
 
   const handleDeleteKey = async (target: 'anthropic' | 'gemini') => {
     if (!window.confirm(`저장된 개인 ${target === 'anthropic' ? 'Claude' : 'Gemini'} 키를 삭제할까요?`)) return;
-    setBusy(true);
+    setKeyBusy(true);
     try {
       await deletePersonalApiKey(target);
       setStatusMsg({ ok: true, text: '개인 키를 서버에서 완전히 삭제했습니다.' });
@@ -217,17 +262,19 @@ export function SettingsView({
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : '삭제 실패' });
     } finally {
-      setBusy(false);
+      setKeyBusy(false);
     }
   };
 
   const handleRetentionChange = async (days: number) => {
+    const prevDays = photoRetentionDays;
     onChangeRetentionLocal(days);
     if (userEmail && isSupabaseConfigured) {
       try {
         await savePhotoRetentionDays(days);
         onToast(`풀이 사진 단기 보관 기간을 ${days}일로 저장했습니다.`);
       } catch (err) {
+        onChangeRetentionLocal(prevDays);
         onToast(err instanceof Error ? err.message : '보관 기간 저장 실패');
       }
     } else {
@@ -347,7 +394,10 @@ export function SettingsView({
                   label="우선 AI 제공자 선택"
                   size="lg"
                   value={prefProvider}
-                  onChange={(val) => setPrefProvider(val === 'anthropic' || val === 'gemini' ? val : 'auto')}
+                  onChange={(val) => {
+                    setAiPrefsDirty(true);
+                    setPrefProvider(val === 'anthropic' || val === 'gemini' ? val : 'auto');
+                  }}
                 >
                   <SegmentedControlItem value="auto" label="자동 폴백" />
                   <SegmentedControlItem value="anthropic" label="Claude" />
@@ -361,7 +411,10 @@ export function SettingsView({
                   <select
                     id="pref-claude-model"
                     value={prefClaude}
-                    onChange={(e) => setPrefClaude(e.target.value)}
+                    onChange={(e) => {
+                      setAiPrefsDirty(true);
+                      setPrefClaude(e.target.value);
+                    }}
                   >
                     {CLAUDE_MODEL_PRESETS.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -375,7 +428,10 @@ export function SettingsView({
                       type="text"
                       aria-label="마스터 커스텀 Claude 모델 ID"
                       value={customClaude}
-                      onChange={(e) => setCustomClaude(e.target.value)}
+                      onChange={(e) => {
+                        setAiPrefsDirty(true);
+                        setCustomClaude(e.target.value);
+                      }}
                       placeholder="예: claude-opus-5-5"
                       style={{ marginTop: 8 }}
                     />
@@ -387,7 +443,10 @@ export function SettingsView({
                   <select
                     id="pref-gemini-model"
                     value={prefGemini}
-                    onChange={(e) => setPrefGemini(e.target.value)}
+                    onChange={(e) => {
+                      setAiPrefsDirty(true);
+                      setPrefGemini(e.target.value);
+                    }}
                   >
                     {GEMINI_MODEL_PRESETS.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -401,7 +460,10 @@ export function SettingsView({
                       type="text"
                       aria-label="마스터 커스텀 Gemini 모델 ID"
                       value={customGemini}
-                      onChange={(e) => setCustomGemini(e.target.value)}
+                      onChange={(e) => {
+                        setAiPrefsDirty(true);
+                        setCustomGemini(e.target.value);
+                      }}
                       placeholder="예: gemini-4-neon"
                       style={{ marginTop: 8 }}
                     />
@@ -413,7 +475,10 @@ export function SettingsView({
                 <input
                   type="checkbox"
                   checked={allowFallback}
-                  onChange={(e) => setAllowFallback(e.target.checked)}
+                  onChange={(e) => {
+                    setAiPrefsDirty(true);
+                    setAllowFallback(e.target.checked);
+                  }}
                 />
                 <span>선택한 제공자가 한도 도달 또는 일시 장애일 때 다른 공용 제공자로 자동 전환</span>
               </label>
@@ -447,7 +512,10 @@ export function SettingsView({
                 id="pref-teaching-label"
                 type="text"
                 value={teachingLabel}
-                onChange={(e) => setTeachingLabel(e.target.value)}
+                onChange={(e) => {
+                  setLinkDirty(true);
+                  setTeachingLabel(e.target.value);
+                }}
                 placeholder="예: ATIMATH, 알지오매스, 클래스룸"
                 maxLength={32}
               />
@@ -458,7 +526,10 @@ export function SettingsView({
                 id="pref-teaching-url"
                 type="url"
                 value={teachingUrl}
-                onChange={(e) => setTeachingUrl(e.target.value)}
+                onChange={(e) => {
+                  setLinkDirty(true);
+                  setTeachingUrl(e.target.value);
+                }}
                 placeholder="https://atimath.app"
               />
             </div>
@@ -593,7 +664,8 @@ export function SettingsView({
                     label="링크 전송"
                     variant="secondary"
                     size="lg"
-                    isDisabled={busy || !isSupabaseConfigured}
+                    isLoading={magicBusy}
+                    isDisabled={!isSupabaseConfigured}
                     onClick={handleMagicLink}
                   />
                 </div>
@@ -645,7 +717,7 @@ export function SettingsView({
               variant="primary"
               size="lg"
               icon={<KeyRound size={15} />}
-              isLoading={busy}
+              isLoading={keyBusy}
               isDisabled={!userEmail || isUnauthorizedAccount}
               onClick={handleSaveKey}
             />
@@ -655,6 +727,7 @@ export function SettingsView({
                 variant="destructive"
                 size="lg"
                 icon={<Trash2 size={15} />}
+                isDisabled={keyBusy}
                 onClick={() => handleDeleteKey('anthropic')}
               />
             )}
@@ -664,6 +737,7 @@ export function SettingsView({
                 variant="destructive"
                 size="lg"
                 icon={<Trash2 size={15} />}
+                isDisabled={keyBusy}
                 onClick={() => handleDeleteKey('gemini')}
               />
             )}

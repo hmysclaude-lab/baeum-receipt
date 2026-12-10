@@ -21,10 +21,11 @@ import type {
   StudentCase,
   SupportLevel,
 } from '../../types/domain.ts';
-import { formatUnitCatalogForPrompt, getPrereqLevels } from '../../lib/curriculum.ts';
+import { formatUnitCatalogForPrompt, getCurriculumIndex, getPrereqLevels } from '../../lib/curriculum.ts';
 import { callExpressAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineExpress, ERROR_TYPES, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import { EditableMathField } from '../EditableMathField.tsx';
+import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
@@ -50,7 +51,7 @@ export function ExpressPanel({
   onPickImageFile: (file: File) => void;
   onRecropImage: () => void;
   onRemoveImage: () => void;
-  onUpdateCase: (updater: (prev: StudentCase) => StudentCase) => void;
+  onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onOpenUnitPicker: () => void;
   onIssueReceipt: () => void;
   onPersonalKeyRequired: (tiers: string[], msg: string) => void;
@@ -65,7 +66,7 @@ export function ExpressPanel({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
+  const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const ex = studentCase.express;
 
@@ -97,6 +98,7 @@ export function ExpressPanel({
       onToast('학생 풀이 사진이나 면담 메모를 먼저 넣어 주세요.');
       return;
     }
+    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
@@ -125,7 +127,7 @@ export function ExpressPanel({
           selectedIds: result.questions.slice(0, 3).map((q) => q.id),
           includeBasicItem: false,
         },
-      }));
+      }), targetCaseId);
       onToast(`풀이 진단 완료 (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
@@ -257,9 +259,9 @@ export function ExpressPanel({
       }}
     >
       <div className="stage-banner">
-        <div className="stage-banner-icon" aria-hidden="true">E</div>
+        <HStepsIcon stage="express" size={48} className="stage-banner-hsteps-icon" />
         <div>
-          <h2>사고 드러내기 (Express)</h2>
+          <h2>E · 사고 드러내기 (Express)</h2>
           <p>
             학생 풀이를 올리면 원응답 인용 근거와 함께 왜 틀렸는지, 전에 무엇을 배웠는지, 무엇을 보완할지 정리합니다.
           </p>

@@ -1,15 +1,17 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ExternalLink, PenLine, Upload } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, HStepsStage, StudentCase } from '../types/domain.ts';
+import { getCurriculumIndex } from '../lib/curriculum.ts';
 import { computeReviewReasons } from '../lib/reviewQueue.ts';
 import {
   DEFAULT_TEACHING_LINK_URL,
   sanitizeTeachingLinkLabel,
   sanitizeTeachingLinkUrl,
 } from '../lib/modelCatalog.ts';
+import { HStepsIcon } from './HStepsIcon.tsx';
 
 export function HomeView({
   core,
@@ -34,22 +36,31 @@ export function HomeView({
 }) {
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
+  const { unitMap } = getCurriculumIndex(core);
   const safeTeachingUrl = sanitizeTeachingLinkUrl(teachingLinkUrl) ?? DEFAULT_TEACHING_LINK_URL;
   const safeTeachingLabel = sanitizeTeachingLinkLabel(teachingLinkLabel);
 
+  // Document-level paste so Ctrl+V / Cmd+V works even when focus is on sidebar or body
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      const item = Array.from(e.clipboardData?.items || []).find(
+        (i) => i.kind === 'file' && i.type.startsWith('image/'),
+      );
+      if (!item) return;
+      e.preventDefault();
+      const file = item.getAsFile();
+      if (file) onStartFromFile(file);
+    };
+    document.addEventListener('paste', onPaste);
+    return () => document.removeEventListener('paste', onPaste);
+  }, [onStartFromFile]);
+
   return (
-    <div
-      onPaste={(e) => {
-        const item = Array.from(e.clipboardData?.items || []).find(
-          (i) => i.kind === 'file' && i.type.startsWith('image/'),
-        );
-        if (!item) return;
-        e.preventDefault();
-        const file = item.getAsFile();
-        if (file) onStartFromFile(file);
-      }}
-    >
+    <div>
       <div className="workspace-heading">
         <h1>학생의 생각에서,<br />다음 배움과 질문 영수증으로.</h1>
         <p>
@@ -67,7 +78,11 @@ export function HomeView({
             e.preventDefault();
             setDragging(true);
           }}
-          onDragLeave={() => setDragging(false)}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDragging(false);
+            }
+          }}
           onDrop={(e) => {
             e.preventDefault();
             setDragging(false);
@@ -127,52 +142,26 @@ export function HomeView({
         <aside className="journey-card" aria-labelledby="journey-card-title">
           <h2 id="journey-card-title">H-STEPS 5단계 학습 흐름</h2>
 
-          <div
-            className="hsteps-human-callout"
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 10,
-              padding: '12px 14px',
-              marginBottom: 16,
-              borderRadius: 'var(--radius-md)',
-              background: 'var(--surface)',
-              border: '1px solid var(--line)',
-            }}
-          >
-            <span
-              className="hsteps-h-badge"
-              aria-hidden="true"
-              style={{
-                width: 28,
-                height: 28,
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--accent)',
-                color: 'var(--surface)',
-                fontWeight: 800,
-                fontSize: 13,
-                display: 'grid',
-                placeItems: 'center',
-                flex: 'none',
-              }}
-            >
-              H
-            </span>
+          <div className="hsteps-human-callout">
+            <HStepsIcon stage="human" size={40} className="hsteps-callout-icon" />
             <div style={{ minWidth: 0 }}>
-              <strong style={{ display: 'block', fontSize: 14, color: 'var(--ink)' }}>
-                H (Human · 교사 주도)
-              </strong>
-              <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'var(--muted)', lineHeight: 1.55 }}>
+              <div className="row" style={{ gap: 6, marginBottom: 2 }}>
+                <span className="hsteps-letter-pill is-human" aria-hidden="true">H</span>
+                <strong style={{ fontSize: 14, color: 'var(--ink)' }}>Human · 교사 주도</strong>
+              </div>
+              <p className="hsteps-callout-desc">
                 H는 Human(교사 주도)을 뜻합니다. AI가 진단 질문과 문항을 제안하되, 핵심 문제 선정·수업 실행·피드백 최종 결정은 언제나 선생님이 주도합니다.
               </p>
             </div>
           </div>
 
           <ol className="journey-steps">
-            <li>
-              <span className="badge-l" aria-hidden="true">S</span>
-              <div>
-                <strong>출발점 진단 (Scan)</strong>
+            <li className="journey-step-row">
+              <HStepsIcon stage="scan" size={38} />
+              <div className="journey-step-body">
+                <strong>
+                  <span className="hsteps-letter-pill" aria-hidden="true">S</span> 출발점 진단 (Scan)
+                </strong>
                 <p>핵심 문제의 선수 개념과 확인 질문, 학생 반응(○·△·✕)을 점검합니다.</p>
               </div>
             </li>
@@ -183,37 +172,13 @@ export function HomeView({
                 rel="noopener noreferrer"
                 className="journey-step-t-link"
                 aria-label={`T 수업 실행: ${safeTeachingLabel} 새 탭으로 열기`}
-                style={{
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: 12,
-                  width: '100%',
-                  minHeight: 44,
-                  padding: '10px 12px',
-                  borderRadius: 'var(--radius-md)',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--accent)',
-                  textDecoration: 'none',
-                  color: 'inherit',
-                }}
               >
-                <span
-                  className="badge-l badge-t"
-                  aria-hidden="true"
-                  style={{
-                    background: 'var(--soft)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  T
-                </span>
-                <div style={{ flex: '1 1 auto', minWidth: 0 }}>
-                  <div
-                    className="row"
-                    style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6 }}
-                  >
-                    <strong>수업 실행 (Teaching)</strong>
+                <HStepsIcon stage="teaching" size={38} />
+                <div className="journey-step-body">
+                  <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <strong>
+                      <span className="hsteps-letter-pill is-teaching" aria-hidden="true">T</span> 수업 실행 (Teaching)
+                    </strong>
                     <span className="meta-tag journey-step-t-pill">
                       <span>{safeTeachingLabel} 열기</span>
                       <ExternalLink size={12} aria-hidden="true" />
@@ -225,24 +190,30 @@ export function HomeView({
                 </div>
               </a>
             </li>
-            <li>
-              <span className="badge-l" aria-hidden="true">E</span>
-              <div>
-                <strong>사고 드러내기 (Express)</strong>
+            <li className="journey-step-row">
+              <HStepsIcon stage="express" size={38} />
+              <div className="journey-step-body">
+                <strong>
+                  <span className="hsteps-letter-pill is-express" aria-hidden="true">E</span> 사고 드러내기 (Express)
+                </strong>
                 <p>학생 풀이 원응답 인용 근거와 3대 질문, 한 단계 쉬운 사다리 질문을 만듭니다.</p>
               </div>
             </li>
-            <li>
-              <span className="badge-l" aria-hidden="true">P</span>
-              <div>
-                <strong>맞춤 피드백 (Personalized)</strong>
+            <li className="journey-step-row">
+              <HStepsIcon stage="feedback" size={38} />
+              <div className="journey-step-body">
+                <strong>
+                  <span className="hsteps-letter-pill is-feedback" aria-hidden="true">P</span> 맞춤 피드백 (Personalized)
+                </strong>
                 <p>출발점 반응과 풀이 진단을 묶어 구체적인 문제해결 전략을 처방합니다.</p>
               </div>
             </li>
-            <li>
-              <span className="badge-l" aria-hidden="true">S</span>
-              <div>
-                <strong>메타인지 성찰·문항 재구성 (Self-reflection)</strong>
+            <li className="journey-step-row">
+              <HStepsIcon stage="reflect" size={38} />
+              <div className="journey-step-body">
+                <strong>
+                  <span className="hsteps-letter-pill is-reflect" aria-hidden="true">S</span> 메타인지 성찰·문항 재구성 (Self-reflection)
+                </strong>
                 <p>계통도 배움 지도와 동형·유사·심화 문항(수식·SVG 도형)을 영수증과 QR로 배부합니다.</p>
               </div>
             </li>

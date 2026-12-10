@@ -174,7 +174,7 @@ function buildVertexEndpoint(project: string, location: string, model: string): 
   return `https://${host}/v1/projects/${project}/locations/${location}/publishers/google/models/${model}:generateContent`;
 }
 
-const VERTEX_EXHAUSTION = /RESOURCE_EXHAUSTED|quota|billing|credit|429|limit exceeded/i;
+const VERTEX_BILLING_OR_QUOTA = /RESOURCE_EXHAUSTED|BILLING_DISABLED|QUOTA_EXCEEDED|limit exceeded/i;
 const BAD_FINISH_REASONS = new Set(['MAX_TOKENS', 'SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 
 async function callSingleVertexModel(params: {
@@ -252,7 +252,12 @@ async function callSingleVertexModel(params: {
       if (res.status === 400 || res.status === 413) {
         throw new BadAiRequestError('요청 형식 또는 이미지 크기를 확인해 주세요.', res.status);
       }
-      if (res.status === 429 || res.status === 403 || VERTEX_EXHAUSTION.test(`${st} ${msg}`)) {
+      // Classify exhaustion strictly on structured status/fields so per-model 403/404 never trips isolate-wide cooldown
+      if (
+        res.status === 429 ||
+        st === 'RESOURCE_EXHAUSTED' ||
+        (res.status === 403 && VERTEX_BILLING_OR_QUOTA.test(`${st} ${msg}`))
+      ) {
         throw new ProviderExhaustedError('vertex', `Vertex AI 크레딧/한도 소진 (${res.status})`, res.status);
       }
       throw Object.assign(new Error(`Vertex AI 오류 (${res.status})`), { status: res.status });
@@ -305,11 +310,11 @@ export async function callVertexGemini(params: {
   } catch (err) {
     if (err instanceof BadAiRequestError || err instanceof IncompleteAiResponseError) throw err;
     const status = (err as { status?: number }).status;
-    // Try sibling fallback model on per-model 429, timeout (undefined), 404 (model unavailable), or 5xx
+    // Try sibling fallback model on per-model 429, timeout (undefined), 403/404 (model entitlement/unavailable), or 5xx
     const retryable =
       err instanceof ProviderExhaustedError
         ? status === 429
-        : status === undefined || status === 404 || status >= 500;
+        : status === undefined || status === 403 || status === 404 || status >= 500;
     const fb = params.config.fallbackModel;
     if (!retryable || !fb || fb === params.config.primaryModel) throw err;
     return callSingleVertexModel({

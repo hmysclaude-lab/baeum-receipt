@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, Pencil } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
 import { MathText } from './MathText.tsx';
+import { isCommitEnter } from '../lib/variant.ts';
 
 export interface EditableMathFieldProps {
   value: string;
@@ -149,6 +150,7 @@ export function EditableMathField({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
                 closeEdit();
               }
             }}
@@ -164,7 +166,11 @@ export function EditableMathField({
             style={editControlStyle}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape' || e.key === 'Enter') {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                closeEdit();
+              } else if (isCommitEnter(e)) {
                 e.preventDefault();
                 closeEdit();
               }

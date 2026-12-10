@@ -6,9 +6,11 @@ import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, StudentCase } from '../../types/domain.ts';
 import { callFeedbackAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { getCurriculumIndex } from '../../lib/curriculum.ts';
 import { splitMathSegments } from '../../lib/math.ts';
 import { buildOfflineFeedback, SAMPLE_CASE_DATA, STRATEGIES_CATALOG } from '../../lib/offlineHsteps.ts';
 import { EditableMathField } from '../EditableMathField.tsx';
+import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 
 function truncateMathSafe(text: string, maxChars = 34): string {
@@ -61,7 +63,7 @@ export function FeedbackPanel({
 }: {
   core: CurriculumCoreData;
   studentCase: StudentCase;
-  onUpdateCase: (updater: (prev: StudentCase) => StudentCase) => void;
+  onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onOpenUnitPicker: () => void;
   onIssueReceipt: () => void;
   onPersonalKeyRequired: (tiers: string[], msg: string) => void;
@@ -71,7 +73,7 @@ export function FeedbackPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
+  const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const ex = studentCase.express.result;
   const fb = studentCase.feedback;
@@ -102,6 +104,7 @@ export function FeedbackPanel({
       onToast('먼저 E(사고 드러내기) 단계에서 풀이를 진단해 주세요.');
       return;
     }
+    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
@@ -122,7 +125,7 @@ export function FeedbackPanel({
         ...prev,
         staleStages: prev.staleStages.filter((s) => s !== 'feedback'),
         feedback: { ...prev.feedback, result },
-      }));
+      }), targetCaseId);
       onToast(`맞춤 해결 전략 생성 완료 (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
@@ -162,9 +165,9 @@ export function FeedbackPanel({
   return (
     <div>
       <div className="stage-banner">
-        <div className="stage-banner-icon" aria-hidden="true">P</div>
+        <HStepsIcon stage="feedback" size={48} className="stage-banner-hsteps-icon" />
         <div>
-          <h2>맞춤 피드백 (Personalized)</h2>
+          <h2>P · 맞춤 피드백 (Personalized)</h2>
           <p>
             Scan의 출발점 반응(○·△·✕)과 Express 진단을 결합해 학생이 스스로 해결할 수 있는 수학 문제해결 전략을 제안합니다.
           </p>

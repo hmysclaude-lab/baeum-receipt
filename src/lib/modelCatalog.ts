@@ -23,9 +23,15 @@ export const GEMINI_PRESET_IDS = new Set<string>(GEMINI_MODEL_PRESETS.map((m) =>
 export const DEFAULT_TEACHING_LINK_URL = 'https://atimath.app';
 export const DEFAULT_TEACHING_LINK_LABEL = 'ATIMATH';
 
+export const SAFE_MODEL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+export function isSafeModelName(raw: unknown): raw is string {
+  return typeof raw === 'string' && SAFE_MODEL_NAME_RE.test(raw) && !raw.includes('..');
+}
+
 /**
- * Validates that a custom T-stage teaching URL is strictly http(s) and non-empty.
- * Rejects javascript:, data:, file:, vbscript:, or malformed strings.
+ * Validates that a custom T-stage teaching URL is strictly https:// (or http:// on localhost only),
+ * has no embedded userinfo credentials, and stays <= 500 chars AFTER URL normalization.
  */
 export function sanitizeTeachingLinkUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -33,16 +39,29 @@ export function sanitizeTeachingLinkUrl(raw: unknown): string | null {
   if (!trimmed || trimmed.length > 500) return null;
   try {
     const u = new URL(trimmed);
-    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    const isLocalhost = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocalhost)) return null;
     if (!u.hostname) return null;
-    return u.toString();
+    if (u.username || u.password) return null;
+    const normalized = u.toString();
+    if (normalized.length > 500) return null;
+    return normalized;
   } catch {
     return null;
   }
 }
 
+/**
+ * Strips control, format/bidi spoofing, private-use, and lone-surrogate characters,
+ * collapses whitespace, and slices by Unicode code points (max 32) so Postgres TEXT/JSON never fails.
+ */
 export function sanitizeTeachingLinkLabel(raw: unknown): string {
   if (typeof raw !== 'string') return DEFAULT_TEACHING_LINK_LABEL;
-  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 32);
+  const stripped = raw
+    .normalize('NFKC')
+    .replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cs}]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cleaned = Array.from(stripped).slice(0, 32).join('').trim();
   return cleaned || DEFAULT_TEACHING_LINK_LABEL;
 }

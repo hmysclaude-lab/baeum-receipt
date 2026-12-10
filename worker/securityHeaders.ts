@@ -28,8 +28,8 @@ export function buildSecurityHeaders(
   const csp = [
     "default-src 'self'",
     "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-    "font-src 'self' data: https://cdn.jsdelivr.net",
+    "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/",
+    "font-src 'self' data: https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/",
     `img-src ${imgSrc.join(' ')}`,
     `connect-src ${connectSrc.join(' ')}`,
     "frame-ancestors 'none'",
@@ -70,4 +70,57 @@ export function jsonResponse(
       ...(extraHeaders || {}),
     },
   });
+}
+
+/**
+ * Redacts 32-hex public receipt share tokens from paths and URIs before logging.
+ */
+export function redactPublicTokens(input: string): string {
+  return String(input ?? '').replace(/\/(r|api\/public\/receipts)\/[a-f0-9]{32}/gi, '/$1/[redacted]');
+}
+
+/**
+ * Streams a request body up to `maxBytes` UTF-8 bytes, rejecting early on both
+ * declared Content-Length and chunked transfer streams so oversized bodies are never fully buffered.
+ * Returns `{ ok: true, text }` or `{ ok: false, reason: 'too_large' }`.
+ */
+export async function readBodyCapped(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false; reason: 'too_large' }> {
+  const clHeader = request.headers.get('content-length');
+  if (clHeader !== null) {
+    const cl = Number(clHeader);
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      return { ok: false, reason: 'too_large' };
+    }
+  }
+  if (!request.body) {
+    return { ok: true, text: '' };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: new TextDecoder().decode(merged) };
 }

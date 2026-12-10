@@ -10,7 +10,7 @@ import type {
   StudentCase,
   SupportLevel,
 } from '../../types/domain.ts';
-import { formatUnitCatalogForPrompt } from '../../lib/curriculum.ts';
+import { formatUnitCatalogForPrompt, getCurriculumIndex } from '../../lib/curriculum.ts';
 import { callScanAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineScan, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import {
@@ -19,6 +19,7 @@ import {
   sanitizeTeachingLinkUrl,
 } from '../../lib/modelCatalog.ts';
 import { EditableMathField } from '../EditableMathField.tsx';
+import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
@@ -54,7 +55,7 @@ export function ScanPanel({
   onPickImageFile: (file: File) => void;
   onRecropImage: () => void;
   onRemoveImage: () => void;
-  onUpdateCase: (updater: (prev: StudentCase) => StudentCase) => void;
+  onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onOpenUnitPicker: () => void;
   onIssueReceipt: () => void;
   onPersonalKeyRequired: (tiers: string[], msg: string) => void;
@@ -68,7 +69,7 @@ export function ScanPanel({
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
+  const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const scan = studentCase.scan;
   const safeTeachingUrl = sanitizeTeachingLinkUrl(teachingLinkUrl) ?? DEFAULT_TEACHING_LINK_URL;
@@ -84,6 +85,7 @@ export function ScanPanel({
       onToast('핵심 문제를 적거나 문제 사진을 넣어 주세요.');
       return;
     }
+    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
@@ -106,7 +108,7 @@ export function ScanPanel({
           selectedIds: result.questions.map((q) => q.id),
           marks: {},
         },
-      }));
+      }), targetCaseId);
       onToast(`선수 진단 질문 완성 (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
@@ -272,9 +274,9 @@ export function ScanPanel({
       }}
     >
       <div className="stage-banner">
-        <div className="stage-banner-icon" aria-hidden="true">S</div>
+        <HStepsIcon stage="scan" size={48} className="stage-banner-hsteps-icon" />
         <div>
-          <h2>출발점 진단 (Scan)</h2>
+          <h2>S · 출발점 진단 (Scan)</h2>
           <p>핵심 문제를 입력하면 초·중·고 교육과정 선수 개념을 거슬러 올라가 확인 질문을 구성합니다.</p>
           <div className="row" style={{ gap: 6 }}>
             <span className="meta-tag">질문 선택과 판단은 교사가 결정</span>

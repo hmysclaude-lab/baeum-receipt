@@ -1,6 +1,6 @@
 import type { WorkerEnv } from './env.ts';
-import { hasSupabaseConfig } from './auth.ts';
-import { buildSecurityHeaders, jsonResponse } from './securityHeaders.ts';
+import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, verifyTeacherAuth } from './auth.ts';
+import { buildSecurityHeaders, jsonResponse, readBodyCapped, redactPublicTokens } from './securityHeaders.ts';
 import { handleAiRoute } from './routes/ai.ts';
 import { handleSettingsRoute } from './routes/settings.ts';
 import { handlePublicReceiptRoute, handleTeacherReceiptsRoute } from './routes/receipts.ts';
@@ -24,36 +24,52 @@ export default {
       // 1. API Routes (strict prefix boundaries)
       if (pathname === '/api' || pathname.startsWith('/api/')) {
         if (pathname === '/api/health' && request.method === 'GET') {
+          let masterDetail: Record<string, unknown> | null = null;
+          if (request.headers.has('Authorization')) {
+            const user = await verifyTeacherAuth(request, env).catch(() => null);
+            if (user?.role === 'master') {
+              masterDetail = {
+                env: env.APP_ENV || 'dev',
+                bindings: {
+                  supabase: hasSupabaseConfig(env),
+                  tier1Claude: Boolean(env.ANTHROPIC_API_KEY?.trim()),
+                  tier2Vertex: Boolean(env.GOOGLE_VERTEX_SA_KEY?.trim()),
+                  encryptionSecret: Boolean(env.KEY_ENCRYPTION_SECRET && env.KEY_ENCRYPTION_SECRET.length >= 16),
+                },
+              };
+            }
+          }
           return jsonResponse({
             ok: true,
             service: 'baeum-receipt',
-            env: env.APP_ENV || 'dev',
-            bindings: {
-              supabase: hasSupabaseConfig(env),
-              tier1Claude: Boolean(env.ANTHROPIC_API_KEY?.trim()),
-              tier2Vertex: Boolean(env.GOOGLE_VERTEX_SA_KEY?.trim()),
-              encryptionSecret: Boolean(env.KEY_ENCRYPTION_SECRET && env.KEY_ENCRYPTION_SECRET.length >= 16),
-            },
+            ...(masterDetail || {}),
           });
         }
 
         if (pathname === '/api/csp-report' && request.method === 'POST') {
-          const cl = Number(request.headers.get('content-length') || '0');
-          if (cl > 8_192) {
+          const ip = clientIpFromRequest(request);
+          if (!checkRateLimit(`csp:${ip}`, 20, 60_000)) {
+            return new Response(null, { status: 429, headers: { 'Cache-Control': 'no-store' } });
+          }
+          const ct = (request.headers.get('content-type') || '').toLowerCase();
+          if (
+            !ct.includes('application/csp-report') &&
+            !ct.includes('application/reports+json') &&
+            !ct.includes('application/json')
+          ) {
+            return new Response(null, { status: 415, headers: { 'Cache-Control': 'no-store' } });
+          }
+          const bodyRes = await readBodyCapped(request, 8_192);
+          if (!bodyRes.ok) {
             return new Response(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
           }
-          const rawText = await request.text().catch(() => '');
-          if (rawText.length > 8_192) {
-            return new Response(null, { status: 413, headers: { 'Cache-Control': 'no-store' } });
-          }
-          const text = rawText;
           try {
-            const parsed = JSON.parse(text) as { 'csp-report'?: Record<string, unknown> };
+            const parsed = JSON.parse(bodyRes.text) as { 'csp-report'?: Record<string, unknown> };
             const rep = parsed?.['csp-report'] || {};
             console.warn('csp_violation', {
-              violatedDirective: String(rep['violated-directive'] || ''),
-              blockedUri: String(rep['blocked-uri'] || '').slice(0, 200),
-              documentUri: String(rep['document-uri'] || '').slice(0, 200),
+              violatedDirective: String(rep['violated-directive'] || '').slice(0, 200),
+              blockedUri: redactPublicTokens(String(rep['blocked-uri'] || '')).slice(0, 200),
+              documentUri: redactPublicTokens(String(rep['document-uri'] || '')).slice(0, 200),
             });
           } catch {
             // ignore malformed csp report
@@ -117,6 +133,8 @@ export default {
           headers.set('Cache-Control', 'public, max-age=31536000, immutable');
         } else if (pathname.startsWith('/data/')) {
           headers.set('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+        } else if (pathname.startsWith('/icons/')) {
+          headers.set('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         }
         return new Response(assetRes.body, { status: assetRes.status, headers });
       }
@@ -146,7 +164,7 @@ export default {
       for (const [k, v] of Object.entries(secHeaders)) headers.set(k, v);
       return new Response(indexRes.body, { status: indexRes.status, headers });
     } catch (err) {
-      console.error('worker_unhandled_error', pathname, err);
+      console.error('worker_unhandled_error', redactPublicTokens(pathname), err);
       if (pathname === '/api' || pathname.startsWith('/api/')) {
         return jsonResponse({ error: '서버 내부 오류가 발생했습니다.' }, 500);
       }

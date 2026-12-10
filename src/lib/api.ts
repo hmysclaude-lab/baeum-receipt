@@ -641,7 +641,10 @@ export async function deleteCaseRecord(id: string): Promise<void> {
     const { data: sess } = await sb.auth.getSession();
     if (sess.session?.user) {
       const { error } = await sb.from('cases').delete().eq('id', id);
-      if (error) console.error('delete_case_remote_failed', error.message);
+      if (error) {
+        console.error('delete_case_remote_failed', error.message);
+        throw new Error(`서버 사례 삭제 실패: ${error.message}`);
+      }
     }
   }
 }

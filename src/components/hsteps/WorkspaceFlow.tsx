@@ -8,12 +8,13 @@ import type {
   ReconstructedItem,
   StudentCase,
 } from '../../types/domain.ts';
-import { buildSuccessorMap, getPrereqLevels, getSuccLevels } from '../../lib/curriculum.ts';
+import { getCurriculumIndex, getPrereqLevels, getSuccLevels } from '../../lib/curriculum.ts';
 import {
   DEFAULT_TEACHING_LINK_URL,
   sanitizeTeachingLinkLabel,
   sanitizeTeachingLinkUrl,
 } from '../../lib/modelCatalog.ts';
+import { HStepsIcon } from '../HStepsIcon.tsx';
 import { ScanPanel } from './ScanPanel.tsx';
 import { ExpressPanel } from './ExpressPanel.tsx';
 import { FeedbackPanel } from './FeedbackPanel.tsx';
@@ -50,20 +51,18 @@ export function WorkspaceFlow({
   onPickPhoto: (slot: 'scan' | 'express', file: File) => void;
   onRecropPhoto: (slot: 'scan' | 'express') => void;
   onRemovePhoto: (slot: 'scan' | 'express') => void;
-  onUpdateCase: (updater: (prev: StudentCase) => StudentCase) => void;
+  onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onSelectUnit: (u: CurriculumUnit) => void;
   onOpenUnitPicker: () => void;
   onResetNextStudent: () => void;
   onIssueStageReceipt: (stage: 'scan' | 'express' | 'feedback') => void;
-  onIssueVariantReceipt: (item: ReconstructedItem) => void;
+  onIssueVariantReceipt: (item: ReconstructedItem) => boolean;
   onPersonalKeyRequired: (tiers: string[], msg: string) => void;
   onToast: (msg: string) => void;
 }) {
   const [chainOpen, setChainOpen] = useState(false);
 
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
-  const stdMap = new Map(core.standards.map((s) => [s.id, s]));
-  const succMap = buildSuccessorMap(core.units);
+  const { unitMap, stdMap, succMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const safeTeachingUrl = sanitizeTeachingLinkUrl(teachingLinkUrl) ?? DEFAULT_TEACHING_LINK_URL;
   const safeTeachingLabel = sanitizeTeachingLinkLabel(teachingLinkLabel);
@@ -91,7 +90,7 @@ export function WorkspaceFlow({
               </span>
             </>
           ) : (
-            <span className="hint">단원을 선택해 주세요 (초·중·고 435 성취기준 지원)</span>
+            <span className="hint">단원을 선택해 주세요 (초·중·고 {core.counts.standards} 성취기준 지원)</span>
           )}
         </div>
         <div className="row" style={{ gap: 8 }}>
@@ -149,29 +148,12 @@ export function WorkspaceFlow({
       </div>
 
       {/* H-STEPS 의미 요약 바 */}
-      <div
-        className="hsteps-meaning-bar"
-        aria-label="H-STEPS 5단계 학습 흐름 의미"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 8,
-          marginBottom: 10,
-          fontSize: 12.5,
-          color: 'var(--muted)',
-        }}
-      >
-        <span className="meta-tag">H (Human · 교사 주도)</span>
-        <span
-          className="hsteps-meaning-flow"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 4,
-          }}
-        >
+      <div className="hsteps-meaning-bar" aria-label="H-STEPS 5단계 학습 흐름 의미">
+        <span className="meta-tag hsteps-human-pill">
+          <HStepsIcon stage="human" size={20} />
+          <span>H (Human · 교사 주도)</span>
+        </span>
+        <span className="hsteps-meaning-flow">
           <span>S(진단)</span>
           <ChevronRight size={13} aria-hidden="true" />
           <span>T(수업 · {safeTeachingLabel})</span>
@@ -193,9 +175,9 @@ export function WorkspaceFlow({
           className={`stage-btn ${studentCase.currentStage === 'scan' ? 'active' : ''}`}
           onClick={() => setStage('scan')}
         >
-          <span className="stage-letter">S</span>
-          <span>
-            <span className="st-ko">출발점 진단</span>
+          <HStepsIcon stage="scan" size={34} className="stage-step-icon" />
+          <span className="stage-btn-text">
+            <span className="st-ko">S · 출발점 진단</span>
             <span className="st-en">Scan</span>
           </span>
         </button>
@@ -208,29 +190,12 @@ export function WorkspaceFlow({
           className="stage-btn stage-t-link"
           title={`T · 수업 실행 단계: ${safeTeachingLabel} (${safeTeachingUrl}) 새 탭으로 열기 · 설정에서 변경 가능`}
           aria-label={`T 수업 실행: ${safeTeachingLabel} 새 탭으로 열기 (설정에서 연동 주소 변경 가능)`}
-          style={{ textDecoration: 'none' }}
         >
-          <span
-            className="stage-letter stage-letter-t"
-            aria-hidden="true"
-            style={{ background: 'var(--soft)', color: 'var(--accent)' }}
-          >
-            T
-          </span>
-          <span style={{ minWidth: 0 }}>
-            <span className="st-ko">수업 실행</span>
-            <span
-              className="st-en"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                maxWidth: '100%',
-              }}
-            >
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {safeTeachingLabel}
-              </span>
+          <HStepsIcon stage="teaching" size={34} className="stage-step-icon" />
+          <span className="stage-btn-text">
+            <span className="st-ko">T · 수업 실행</span>
+            <span className="st-en st-en-link">
+              <span className="st-en-truncate">{safeTeachingLabel}</span>
               <ExternalLink size={11} aria-hidden="true" style={{ flexShrink: 0 }} />
             </span>
           </span>
@@ -243,9 +208,9 @@ export function WorkspaceFlow({
           className={`stage-btn ${studentCase.currentStage === 'express' ? 'active' : ''}`}
           onClick={() => setStage('express')}
         >
-          <span className="stage-letter">E</span>
-          <span>
-            <span className="st-ko">사고 드러내기</span>
+          <HStepsIcon stage="express" size={34} className="stage-step-icon" />
+          <span className="stage-btn-text">
+            <span className="st-ko">E · 사고 드러내기</span>
             <span className="st-en">Express</span>
           </span>
         </button>
@@ -257,9 +222,9 @@ export function WorkspaceFlow({
           className={`stage-btn ${studentCase.currentStage === 'feedback' ? 'active' : ''}`}
           onClick={() => setStage('feedback')}
         >
-          <span className="stage-letter">P</span>
-          <span>
-            <span className="st-ko">맞춤 피드백</span>
+          <HStepsIcon stage="feedback" size={34} className="stage-step-icon" />
+          <span className="stage-btn-text">
+            <span className="st-ko">P · 맞춤 피드백</span>
             <span className="st-en">Personalized</span>
           </span>
         </button>
@@ -271,9 +236,9 @@ export function WorkspaceFlow({
           className={`stage-btn ${studentCase.currentStage === 'reflect' ? 'active' : ''}`}
           onClick={() => setStage('reflect')}
         >
-          <span className="stage-letter">S</span>
-          <span>
-            <span className="st-ko">성찰 · 재구성</span>
+          <HStepsIcon stage="reflect" size={34} className="stage-step-icon" />
+          <span className="stage-btn-text">
+            <span className="st-ko">S · 성찰 · 재구성</span>
             <span className="st-en">Self-reflection</span>
           </span>
         </button>

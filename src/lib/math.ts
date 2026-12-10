@@ -100,6 +100,7 @@ export function renderLatexToHtml(tex: string, displayMode: boolean): string {
       throwOnError: false,
       strict: 'ignore',
       trust: false,
+      maxExpand: 100,
     });
   } catch {
     return escapeHtml(tex);

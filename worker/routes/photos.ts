@@ -6,7 +6,7 @@ import {
   sbAdminFetch,
   verifyTeacherAuth,
 } from '../auth.ts';
-import { jsonResponse } from '../securityHeaders.ts';
+import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 
 const PHOTO_BUCKET = 'student-work-photos';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -95,10 +95,11 @@ export async function handlePhotosRoute(
 
   // POST /api/photos — Upload student work photo with server-enforced 7~30 day TTL
   if (subpath === '' && request.method === 'POST') {
-    const rawBody = await request.text();
-    if (rawBody.length > MAX_PHOTO_B64_CHARS + 10_000) {
+    const bodyRes = await readBodyCapped(request, MAX_PHOTO_B64_CHARS + 10_000);
+    if (!bodyRes.ok) {
       return jsonResponse({ error: '사진 크기는 최대 8MB까지 지원합니다.' }, 413);
     }
+    const rawBody = bodyRes.text;
     let body: { caseId?: unknown; slot?: unknown; base64?: unknown } | null = null;
     try {
       body = JSON.parse(rawBody) as { caseId?: unknown; slot?: unknown; base64?: unknown };
@@ -247,65 +248,86 @@ export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: numb
   if (!hasSupabaseConfig(env)) return { purged: 0, receiptsDeleted: 0 };
 
   let purged = 0;
-  const maxBatches = 10;
-  const batchLimit = 100;
+  // Cap rows per cron invocation so subrequest volume stays well inside CF Workers limits
+  const maxBatches = 3;
+  const batchLimit = 25;
+  const MAX_PURGE_ATTEMPTS = 5;
 
-  for (let batch = 0; batch < maxBatches; batch += 1) {
-    const rpcRes = await sbAdminFetch(env, '/rest/v1/rpc/list_expired_case_photos', {
-      method: 'POST',
-      body: JSON.stringify({ batch_limit: batchLimit }),
-    });
-    if (!rpcRes.ok) break;
-    const rows = (await rpcRes.json().catch(() => [])) as Array<{
-      id: string;
-      storage_path: string;
-      purge_attempts?: number;
-    }>;
-    if (!rows.length) break;
-
-    let batchSucceeded = 0;
-    for (const row of rows) {
-      const validatedPath = safeStoragePath(row.storage_path);
-      if (!validatedPath) {
-        console.error('cron_invalid_storage_path_blocked', row.id);
-        await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
-        }).catch(() => {});
-        continue;
-      }
-
-      const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
-        method: 'DELETE',
+  // Stage 1: Expired student work photos (isolated try/catch per stage and per row)
+  try {
+    for (let batch = 0; batch < maxBatches; batch += 1) {
+      const rpcRes = await sbAdminFetch(env, '/rest/v1/rpc/list_expired_case_photos', {
+        method: 'POST',
+        body: JSON.stringify({ batch_limit: batchLimit }),
       });
-      if (del.ok || del.status === 404) {
-        const patchRes = await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({ deleted_at: new Date().toISOString() }),
-        });
-        if (patchRes.ok) {
-          purged += 1;
-          batchSucceeded += 1;
-        }
-      } else {
-        await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-          method: 'PATCH',
-          headers: { Prefer: 'return=minimal' },
-          body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
-        }).catch(() => {});
-      }
-    }
+      if (!rpcRes.ok) break;
+      const rows = (await rpcRes.json().catch(() => [])) as Array<{
+        id: string;
+        storage_path: string;
+        purge_attempts?: number;
+      }>;
+      if (!rows.length) break;
 
-    if (rows.length < batchLimit || batchSucceeded === 0) break;
+      let batchSucceeded = 0;
+      for (const row of rows) {
+        const attempts = row.purge_attempts ?? 0;
+        if (attempts >= MAX_PURGE_ATTEMPTS) {
+          console.error('cron_photo_max_attempts_exceeded', row.id);
+          continue;
+        }
+        try {
+          const validatedPath = safeStoragePath(row.storage_path);
+          if (!validatedPath) {
+            console.error('cron_invalid_storage_path_blocked', row.id);
+            await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ purge_attempts: attempts + 1 }),
+            }).catch(() => {});
+            continue;
+          }
+
+          const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
+            method: 'DELETE',
+          });
+          if (del.ok || del.status === 404) {
+            const patchRes = await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ deleted_at: new Date().toISOString() }),
+            });
+            if (patchRes.ok) {
+              purged += 1;
+              batchSucceeded += 1;
+            }
+          } else {
+            await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ purge_attempts: attempts + 1 }),
+            }).catch(() => {});
+          }
+        } catch (rowErr) {
+          console.error('cron_photo_row_failed', row.id, rowErr);
+          await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
+            method: 'PATCH',
+            headers: { Prefer: 'return=minimal' },
+            body: JSON.stringify({ purge_attempts: attempts + 1 }),
+          }).catch(() => {});
+        }
+      }
+
+      if (rows.length < batchLimit || batchSucceeded === 0) break;
+    }
+  } catch (err) {
+    console.error('cron_expired_photos_stage_failed', err);
   }
 
-  // Drain orphan paths queued by account/case cascade deletions (`photo_purge_queue`)
+  // Stage 2: Drain orphan paths queued by account/case cascade deletions (`photo_purge_queue`)
   try {
     const qRes = await sbAdminFetch(
       env,
-      '/rest/v1/photo_purge_queue?order=purge_attempts.asc,created_at.asc&limit=100&select=id,storage_path,purge_attempts',
+      `/rest/v1/photo_purge_queue?purge_attempts=lt.${MAX_PURGE_ATTEMPTS}&order=purge_attempts.asc,created_at.asc&limit=30&select=id,storage_path,purge_attempts`,
     );
     if (qRes.ok) {
       const qRows = (await qRes.json().catch(() => [])) as Array<{
@@ -314,25 +336,34 @@ export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: numb
         purge_attempts?: number;
       }>;
       for (const row of qRows) {
-        const validatedPath = safeStoragePath(row.storage_path);
-        if (!validatedPath) {
-          console.error('cron_queue_invalid_path', row.id);
-          await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+        try {
+          const validatedPath = safeStoragePath(row.storage_path);
+          if (!validatedPath) {
+            console.error('cron_queue_invalid_path', row.id);
+            await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+              method: 'DELETE',
+              headers: { Prefer: 'return=minimal' },
+            }).catch(() => {});
+            continue;
+          }
+          const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
             method: 'DELETE',
-            headers: { Prefer: 'return=minimal' },
-          }).catch(() => {});
-          continue;
-        }
-        const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
-          method: 'DELETE',
-        });
-        if (del.ok || del.status === 404) {
-          const rmRes = await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
-            method: 'DELETE',
-            headers: { Prefer: 'return=minimal' },
           });
-          if (rmRes.ok) purged += 1;
-        } else {
+          if (del.ok || del.status === 404) {
+            const rmRes = await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+              method: 'DELETE',
+              headers: { Prefer: 'return=minimal' },
+            });
+            if (rmRes.ok) purged += 1;
+          } else {
+            await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
+              method: 'PATCH',
+              headers: { Prefer: 'return=minimal' },
+              body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
+            }).catch(() => {});
+          }
+        } catch (qRowErr) {
+          console.error('cron_queue_row_failed', row.id, qRowErr);
           await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
             method: 'PATCH',
             headers: { Prefer: 'return=minimal' },

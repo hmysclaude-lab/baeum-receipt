@@ -1,5 +1,4 @@
 import type { WorkerEnv } from '../env.ts';
-import { intEnv } from '../env.ts';
 import {
   AuthServiceUnavailableError,
   checkRateLimit,
@@ -16,12 +15,11 @@ import {
   DEFAULT_TEACHING_LINK_LABEL,
   DEFAULT_TEACHING_LINK_URL,
   GEMINI_PRESET_IDS,
+  isSafeModelName,
   sanitizeTeachingLinkLabel,
   sanitizeTeachingLinkUrl,
 } from '../../src/lib/modelCatalog.ts';
 import type { PreferredAiProvider, TeacherPreferences } from '../../src/types/domain.ts';
-
-const MODEL_NAME_RE = /^[\w.\-]{1,80}$/;
 
 export async function handleSettingsRoute(
   request: Request,
@@ -46,11 +44,15 @@ export async function handleSettingsRoute(
 
   // PUT /api/settings/retention — Updates retention policy AND shortens existing live photos' expires_at
   if (subpath === '/retention' && request.method === 'PUT') {
+    if (!checkRateLimit(`ret:${user.id}`, 10, 60_000)) {
+      return jsonResponse({ error: '보관 기간 변경 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
     const body = (await request.json().catch(() => null)) as { photoRetentionDays?: unknown } | null;
-    const rawDays = Number(body?.photoRetentionDays);
-    const days = Number.isFinite(rawDays)
-      ? Math.max(7, Math.min(30, Math.round(rawDays)))
-      : intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30);
+    const rawDays = body?.photoRetentionDays;
+    if (typeof rawDays !== 'number' || !Number.isInteger(rawDays) || rawDays < 7 || rawDays > 30) {
+      return jsonResponse({ error: '사진 보관 기간은 7~30 사이의 정수(일)로 입력해 주세요.' }, 400);
+    }
+    const days = rawDays;
 
     const res = await sbAdminFetch(env, '/rest/v1/rpc/update_teacher_photo_retention', {
       method: 'POST',
@@ -70,16 +72,17 @@ export async function handleSettingsRoute(
       env,
       `/rest/v1/teacher_profiles?id=eq.${encodeURIComponent(user.id)}&select=preferred_provider,preferred_claude_model,preferred_gemini_model,allow_fallback,teaching_link_url,teaching_link_label`,
     );
-    const rows = res.ok
-      ? ((await res.json().catch(() => [])) as Array<{
-          preferred_provider?: string | null;
-          preferred_claude_model?: string | null;
-          preferred_gemini_model?: string | null;
-          allow_fallback?: boolean | null;
-          teaching_link_url?: string | null;
-          teaching_link_label?: string | null;
-        }>)
-      : [];
+    if (!res.ok) {
+      return jsonResponse({ error: '계정 환경설정을 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.' }, 503);
+    }
+    const rows = (await res.json().catch(() => [])) as Array<{
+      preferred_provider?: string | null;
+      preferred_claude_model?: string | null;
+      preferred_gemini_model?: string | null;
+      allow_fallback?: boolean | null;
+      teaching_link_url?: string | null;
+      teaching_link_label?: string | null;
+    }>;
     const r = rows[0];
     const preferredProvider: PreferredAiProvider =
       r?.preferred_provider === 'anthropic' || r?.preferred_provider === 'gemini' ? r.preferred_provider : 'auto';
@@ -121,7 +124,7 @@ export async function handleSettingsRoute(
       const raw = body.preferredClaudeModel === null ? '' : String(body.preferredClaudeModel).trim();
       if (!raw) {
         patch.preferred_claude_model = null;
-      } else if (!MODEL_NAME_RE.test(raw)) {
+      } else if (!isSafeModelName(raw)) {
         return jsonResponse({ error: 'Claude 모델명 형식이 올바르지 않습니다.' }, 400);
       } else if (user.role !== 'master' && !CLAUDE_PRESET_IDS.has(raw)) {
         return jsonResponse({ error: '직접 모델명 입력은 마스터 계정에서만 허용됩니다.' }, 403);
@@ -134,7 +137,7 @@ export async function handleSettingsRoute(
       const raw = body.preferredGeminiModel === null ? '' : String(body.preferredGeminiModel).trim();
       if (!raw) {
         patch.preferred_gemini_model = null;
-      } else if (!MODEL_NAME_RE.test(raw)) {
+      } else if (!isSafeModelName(raw)) {
         return jsonResponse({ error: 'Gemini 모델명 형식이 올바르지 않습니다.' }, 400);
       } else if (user.role !== 'master' && !GEMINI_PRESET_IDS.has(raw)) {
         return jsonResponse({ error: '직접 모델명 입력은 마스터 계정에서만 허용됩니다.' }, 403);
@@ -144,22 +147,35 @@ export async function handleSettingsRoute(
     }
 
     if (body.allowFallback !== undefined) {
-      patch.allow_fallback = Boolean(body.allowFallback);
+      if (typeof body.allowFallback !== 'boolean') {
+        return jsonResponse({ error: 'allowFallback 값은 true 또는 false여야 합니다.' }, 400);
+      }
+      patch.allow_fallback = body.allowFallback;
     }
 
     if (body.teachingLinkUrl !== undefined) {
-      const cleanUrl = sanitizeTeachingLinkUrl(body.teachingLinkUrl);
-      if (!cleanUrl) {
-        return jsonResponse({ error: 'T 단계 링크는 https:// 또는 http://로 시작하는 올바른 주소여야 합니다.' }, 400);
+      if (body.teachingLinkUrl === null || body.teachingLinkUrl === '') {
+        patch.teaching_link_url = DEFAULT_TEACHING_LINK_URL;
+      } else {
+        const cleanUrl = sanitizeTeachingLinkUrl(body.teachingLinkUrl);
+        if (!cleanUrl) {
+          return jsonResponse(
+            { error: 'T 단계 링크는 https://로 시작하는 올바른 주소여야 하며 계정 정보(@)를 포함할 수 없습니다.' },
+            400,
+          );
+        }
+        patch.teaching_link_url = cleanUrl;
       }
-      patch.teaching_link_url = cleanUrl;
     }
 
     if (body.teachingLinkLabel !== undefined) {
-      patch.teaching_link_label = sanitizeTeachingLinkLabel(body.teachingLinkLabel);
+      if (body.teachingLinkLabel !== null && typeof body.teachingLinkLabel !== 'string') {
+        return jsonResponse({ error: 'T 단계 링크 이름은 문자열이어야 합니다.' }, 400);
+      }
+      patch.teaching_link_label = sanitizeTeachingLinkLabel(body.teachingLinkLabel ?? DEFAULT_TEACHING_LINK_LABEL);
     }
 
-    const res = await sbAdminFetch(env, '/rest/v1/teacher_profiles', {
+    const res = await sbAdminFetch(env, '/rest/v1/teacher_profiles?on_conflict=id', {
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
       body: JSON.stringify(patch),
@@ -210,7 +226,7 @@ export async function handleSettingsRoute(
 
     let modelOverride: string | null = null;
     if (body.modelOverride !== undefined && body.modelOverride !== null && body.modelOverride !== '') {
-      if (typeof body.modelOverride !== 'string' || !MODEL_NAME_RE.test(body.modelOverride.trim())) {
+      if (typeof body.modelOverride !== 'string' || !isSafeModelName(body.modelOverride.trim())) {
         return jsonResponse({ error: '모델명 형식이 올바르지 않습니다.' }, 400);
       }
       modelOverride = body.modelOverride.trim();
@@ -260,7 +276,7 @@ export async function handleSettingsRoute(
       provider,
       keyVersion: 1,
     });
-    const res = await sbAdminFetch(env, '/rest/v1/teacher_api_keys', {
+    const res = await sbAdminFetch(env, '/rest/v1/teacher_api_keys?on_conflict=teacher_id,provider', {
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
       body: JSON.stringify({

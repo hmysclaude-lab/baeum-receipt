@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   CalendarClock,
@@ -30,10 +30,20 @@ import type {
   VariantStroke,
 } from '../../types/domain.ts';
 import { callReconstructAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { getCurriculumIndex } from '../../lib/curriculum.ts';
 import { createDelayedFollowup } from '../../lib/reviewQueue.ts';
 import { SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
-import { parseRationalAnswer } from '../../lib/math.ts';
+import {
+  DIFF_META,
+  emptyAttempt,
+  gradeAttempt,
+  isCommitEnter,
+  isCorrectChoice,
+  RESPONSE_KIND_LABELS,
+  verdictPill,
+} from '../../lib/variant.ts';
 import { LineageMap } from '../LineageMap.tsx';
+import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
 import { EditableMathField } from '../EditableMathField.tsx';
@@ -41,21 +51,7 @@ import { VariantScratchpadCanvas } from './VariantScratchpadCanvas.tsx';
 import { VariantAuthorEditor } from './VariantAuthorEditor.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
-const DIFF_META: Record<VariantDifficulty, { label: string; short: string; desc: string }> = {
-  same: { label: '같은 난이도', short: '같은 난이도', desc: '숫자와 조건만 바꾼 기본 동형문제' },
-  similar: { label: '유사 변형', short: '유사 변형', desc: '핵심 개념은 유지하고 조건 표현을 변형' },
-  harder: { label: '조금 어렵게', short: '조금 어렵게', desc: '같은 개념에 한 단계 응용을 더한 문제' },
-};
-
-const RESPONSE_KIND_LABELS: Record<VariantResponseKind | 'auto', string> = {
-  auto: '자동 선택',
-  'multiple-choice': '객관식',
-  'math-input': '수식 입력',
-  'text-input': '단답형',
-  essay: '서술형',
-};
-
-type BatchSlotState = 'waiting' | 'working' | 'done' | 'failed' | 'skipped';
+type BatchSlotState = 'waiting' | 'working' | 'done' | 'failed';
 
 interface BatchSlot {
   id: string;
@@ -71,69 +67,7 @@ const BATCH_STATE_LABELS: Record<BatchSlotState, string> = {
   working: '만드는 중',
   done: '완료',
   failed: '실패',
-  skipped: '건너뜀',
 };
-
-function emptyAttempt(): VariantAttemptState {
-  return {
-    value: '',
-    selectedId: '',
-    checked: false,
-    correct: null,
-    selfVerdict: null,
-    checkedAt: null,
-    strokes: [],
-  };
-}
-
-function normalizeAnswerText(raw: string): string {
-  return raw
-    .replace(/\$/g, '')
-    .replace(/\\text\{[^}]*\}/g, '')
-    .replace(/\s+/g, '')
-    .replace(/−/g, '-')
-    .toLowerCase();
-}
-
-function gradeAttempt(item: ReconstructedItem, attempt: VariantAttemptState): boolean | null {
-  if (item.responseKind === 'essay') return null;
-  if (item.responseKind === 'multiple-choice') {
-    const selected = (attempt.selectedId || '').trim();
-    if (!selected) return null;
-    const expectedChoiceId = (item.answer.choiceId || '').trim();
-    if (expectedChoiceId) return selected === expectedChoiceId;
-    const chosen = (item.choices || []).find((c) => c.id === selected);
-    if (!chosen) return false;
-    return normalizeAnswerText(chosen.text) === normalizeAnswerText(item.answer.canonical);
-  }
-
-  const submitted = (attempt.value || '').trim();
-  if (!submitted) return null;
-
-  const candidates = [item.answer.canonical, ...(item.answer.acceptable || [])].filter((s) => s.trim());
-  const subNorm = normalizeAnswerText(submitted);
-  for (const cand of candidates) {
-    if (normalizeAnswerText(cand) === subNorm) return true;
-  }
-
-  const subRat = parseRationalAnswer(submitted);
-  if (subRat) {
-    for (const cand of candidates) {
-      const candRat = parseRationalAnswer(cand);
-      if (candRat && candRat.value[0] === subRat.value[0] && candRat.value[1] === subRat.value[1]) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-function verdictPill(attempt?: VariantAttemptState): '' | '○' | '×' {
-  if (!attempt) return '';
-  if (attempt.correct === true || attempt.selfVerdict === 'correct') return '○';
-  if (attempt.correct === false || attempt.selfVerdict === 'wrong') return '×';
-  return '';
-}
 
 export function ReflectPanel({
   core,
@@ -150,9 +84,9 @@ export function ReflectPanel({
   studentCase: StudentCase;
   fallbackPhoto: CroppedImageResult | null;
   onSelectUnit: (u: CurriculumUnit) => void;
-  onUpdateCase: (updater: (prev: StudentCase) => StudentCase) => void;
+  onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onOpenUnitPicker: () => void;
-  onIssueReceipt: (item: ReconstructedItem) => void;
+  onIssueReceipt: (item: ReconstructedItem) => boolean;
   onPersonalKeyRequired: (tiers: string[], msg: string) => void;
   onToast: (msg: string) => void;
 }) {
@@ -170,14 +104,34 @@ export function ReflectPanel({
   const [batchStopReason, setBatchStopReason] = useState<string | null>(null);
   const [batchExpanded, setBatchExpanded] = useState(true);
   const batchAbortRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  const unitMap = new Map(core.units.map((u) => [u.id, u]));
+  const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const rf = studentCase.reflect;
   const responseKindPref: VariantResponseKind | 'auto' = rf.responseKind || 'auto';
 
   const activeItem: ReconstructedItem | null =
     rf.items.find((x) => x.id === rf.selectedItemId) || rf.items[0] || null;
+
+  // Abort in-flight batch loop cleanly on unmount or case switch
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      batchAbortRef.current = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    batchAbortRef.current = true;
+  }, [studentCase.id]);
+
+  // Always reset reveal toggles when active item changes (including after deletion)
+  useEffect(() => {
+    setHintOpen(false);
+    setSolutionOpen(false);
+  }, [activeItem?.id]);
 
   const pullOriginal = () => {
     const p = studentCase.express.problem.trim() || studentCase.scan.problem.trim();
@@ -211,12 +165,18 @@ export function ReflectPanel({
     }));
   };
 
-  const updateAttempt = (item: ReconstructedItem, patch: Partial<VariantAttemptState>) => {
-    const next: VariantAttemptState = {
-      ...(item.attempt || emptyAttempt()),
-      ...patch,
-    };
-    updateItem(item.id, { attempt: next });
+  const updateAttempt = (itemId: string, patch: Partial<VariantAttemptState>) => {
+    onUpdateCase((prev) => ({
+      ...prev,
+      reflect: {
+        ...prev.reflect,
+        items: prev.reflect.items.map((it) =>
+          it.id === itemId
+            ? { ...it, attempt: { ...(it.attempt || emptyAttempt()), ...patch } }
+            : it,
+        ),
+      },
+    }));
   };
 
   const deleteItem = (id: string) => {
@@ -289,12 +249,13 @@ export function ReflectPanel({
       onToast('처음 문제를 적거나 E·S 단계에 문제·풀이 사진을 넣어 주세요.');
       return;
     }
+    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
       const existingSummaries = rf.items.map((it) => `${it.title}: ${it.prompt.slice(0, 90)}`);
       const { original, items, meta } = await callReconstructAi({
-        caseId: studentCase.id,
+        caseId: targetCaseId,
         unitId: studentCase.unitId,
         standardIds: studentCase.standardIds,
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
@@ -319,19 +280,21 @@ export function ReflectPanel({
             selectedItemId: initialized[0]?.id || merged[0]?.id || null,
           },
         };
-      });
-      setCardMode('solve');
-      setHintOpen(false);
-      setSolutionOpen(false);
+      }, targetCaseId);
+      if (mountedRef.current) {
+        setCardMode('solve');
+        setHintOpen(false);
+        setSolutionOpen(false);
+      }
       onToast(`동형문항 ${initialized.length}개 생성 완료 (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
-      } else {
+      } else if (mountedRef.current) {
         setError(err instanceof Error ? err.message : '문항 재구성 중 오류가 발생했습니다.');
       }
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   };
 
@@ -348,6 +311,7 @@ export function ReflectPanel({
       return;
     }
 
+    const targetCaseId = studentCase.id;
     batchAbortRef.current = false;
     setBatchRunning(true);
     setBatchInterrupted(false);
@@ -359,18 +323,20 @@ export function ReflectPanel({
 
     for (let i = 0; i < slots.length; i += 1) {
       if (slots[i].state === 'done') continue;
-      if (batchAbortRef.current) {
-        setBatchInterrupted(true);
-        setBatchStopReason('사용자 요청으로 배치 생성을 잠시 멈췄습니다.');
+      if (batchAbortRef.current || !mountedRef.current) {
+        if (mountedRef.current) {
+          setBatchInterrupted(true);
+          setBatchStopReason('사용자 요청으로 배치 생성을 잠시 멈췄습니다.');
+        }
         break;
       }
 
       slots = slots.map((s, idx) => (idx === i ? { ...s, state: 'working', message: undefined } : s));
-      setBatchSlots(slots);
+      if (mountedRef.current) setBatchSlots(slots);
 
       try {
         const { original, items } = await callReconstructAi({
-          caseId: studentCase.id,
+          caseId: targetCaseId,
           unitId: studentCase.unitId,
           standardIds: studentCase.standardIds,
           unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
@@ -383,6 +349,7 @@ export function ReflectPanel({
           existingSummaries: runningSummaries,
           image: !orig && fallbackPhoto ? { base64: fallbackPhoto.base64, mimeType: fallbackPhoto.mimeType } : null,
         });
+        if (!mountedRef.current || batchAbortRef.current) break;
         const created = items[0] ? { ...items[0], attempt: emptyAttempt() } : null;
         if (created) {
           runningSummaries.push(`${created.title}: ${created.prompt.slice(0, 90)}`);
@@ -397,18 +364,19 @@ export function ReflectPanel({
                 selectedItemId: prev.reflect.selectedItemId || created.id,
               },
             };
-          });
+          }, targetCaseId);
           slots = slots.map((s, idx) =>
             idx === i ? { ...s, state: 'done', title: created.title, createdItemId: created.id } : s,
           );
-          setBatchSlots(slots);
+          if (mountedRef.current) setBatchSlots(slots);
         } else {
           slots = slots.map((s, idx) =>
             idx === i ? { ...s, state: 'failed', message: '생성 결과가 비어 있습니다.' } : s,
           );
-          setBatchSlots(slots);
+          if (mountedRef.current) setBatchSlots(slots);
         }
       } catch (err) {
+        if (!mountedRef.current) break;
         if (err instanceof PersonalKeyRequiredClientError) {
           onPersonalKeyRequired(err.tiersAttempted, err.message);
           slots = slots.map((s, idx) =>
@@ -425,7 +393,7 @@ export function ReflectPanel({
       }
     }
 
-    setBatchRunning(false);
+    if (mountedRef.current) setBatchRunning(false);
   };
 
   const startThreeTierBatch = () => {
@@ -447,6 +415,13 @@ export function ReflectPanel({
   };
 
   const loadSample = () => {
+    const hasCustomItems = rf.items.some((it) => !it.__sample);
+    if (
+      hasCustomItems &&
+      !window.confirm('현재 목록에 직접 만들거나 AI로 생성한 문항이 있습니다. 예시 문항으로 교체할까요?')
+    ) {
+      return;
+    }
     const samples: ReconstructedItem[] = (JSON.parse(JSON.stringify(SAMPLE_CASE_DATA.reconstructed)) as ReconstructedItem[]).map(
       (it) => ({ ...it, attempt: emptyAttempt() }),
     );
@@ -499,9 +474,11 @@ export function ReflectPanel({
         `영수증 발급 전 교사 확인이 필요합니다:\n\n${warnings.join('\n')}\n\n내용을 확인했고 학생용 영수증을 발급할까요?`,
       );
       if (!ok) return;
-      if (item.needsRecheck) updateItem(item.id, { needsRecheck: false });
     }
-    onIssueReceipt(item);
+    const issued = onIssueReceipt(item);
+    if (issued && item.needsRecheck) {
+      updateItem(item.id, { needsRecheck: false });
+    }
   };
 
   const handleCheckAnswer = (item: ReconstructedItem) => {
@@ -511,7 +488,7 @@ export function ReflectPanel({
       onToast(item.responseKind === 'multiple-choice' ? '보기를 하나 선택해 주세요.' : '답안을 입력해 주세요.');
       return;
     }
-    updateAttempt(item, {
+    updateAttempt(item.id, {
       checked: true,
       correct: verdict,
       checkedAt: new Date().toISOString(),
@@ -522,16 +499,16 @@ export function ReflectPanel({
   const batchDone = batchSlots.filter((s) => s.state === 'done').length;
   const batchFailed = batchSlots.filter((s) => s.state === 'failed').length;
   const batchRemaining = batchSlots.filter((s) => s.state === 'waiting' || s.state === 'failed').length;
-  const batchProcessed = batchSlots.filter((s) => s.state === 'done' || s.state === 'failed' || s.state === 'skipped').length;
+  const batchProcessed = batchSlots.filter((s) => s.state === 'done' || s.state === 'failed').length;
 
   const activeAttempt = activeItem?.attempt || emptyAttempt();
 
   return (
     <div>
       <div className="stage-banner">
-        <div className="stage-banner-icon" aria-hidden="true">S</div>
+        <HStepsIcon stage="reflect" size={48} className="stage-banner-hsteps-icon" />
         <div>
-          <h2>메타인지 성찰과 Atimath 동형문항 저작</h2>
+          <h2>S · 메타인지 성찰과 Atimath 동형문항 저작</h2>
           <p>
             배움 계통도 지도로 선행·현재·후속을 잇고, Atimath 방식의 동형·유사·심화 문항 생성, 직접 편집,
             자동 채점, 펜·지우개 필기 연습장까지 한 화면에서 운영합니다.
@@ -791,7 +768,7 @@ export function ReflectPanel({
             />
           ) : (
             <>
-              <div className="variant-pill-strip" role="tablist" aria-label="생성된 동형문항 목록">
+              <div className="variant-pill-strip" role="group" aria-label="생성된 동형문항 목록">
                 {rf.items.map((item, idx) => {
                   const selected = activeItem?.id === item.id;
                   const pill = verdictPill(item.attempt);
@@ -799,8 +776,7 @@ export function ReflectPanel({
                     <button
                       key={item.id}
                       type="button"
-                      role="tab"
-                      aria-selected={selected}
+                      aria-pressed={selected}
                       className={`variant-pill-btn ${selected ? 'active' : ''}`}
                       onClick={() => selectItem(item.id)}
                     >
@@ -808,11 +784,9 @@ export function ReflectPanel({
                       <span>{DIFF_META[item.difficulty]?.short || item.difficulty}</span>
                       <span className="variant-pill-title">{item.title}</span>
                       {pill && (
-                        <span
-                          className={`variant-verdict-dot ${pill === '○' ? 'ok' : 'err'}`}
-                          aria-label={pill === '○' ? '정답 확인됨' : '오답 재확인 필요'}
-                        >
-                          {pill}
+                        <span className={`variant-verdict-dot ${pill === '○' ? 'ok' : 'err'}`}>
+                          <span aria-hidden="true">{pill}</span>
+                          <span className="sr-only">{pill === '○' ? '정답 확인됨' : '오답 재확인 필요'}</span>
                         </span>
                       )}
                     </button>
@@ -844,6 +818,7 @@ export function ReflectPanel({
 
                   {cardMode === 'author' ? (
                     <VariantAuthorEditor
+                      key={activeItem.id}
                       item={activeItem}
                       onChange={(patch) => updateItem(activeItem.id, patch)}
                       onDone={() => setCardMode('solve')}
@@ -875,26 +850,21 @@ export function ReflectPanel({
                       {/* Atimath 방식 즉석 풀이 및 자동 채점 / 자가 판정 */}
                       <div className="variant-solve-box">
                         {activeItem.responseKind === 'multiple-choice' && activeItem.choices && activeItem.choices.length > 0 ? (
-                          <div className="variant-choices-grid" role="radiogroup" aria-label="객관식 보기">
+                          <div className="variant-choices-grid" role="group" aria-label="객관식 보기">
                             {activeItem.choices.map((ch) => {
                               const picked = activeAttempt.selectedId === ch.id;
-                              const isCorrectChoice =
-                                activeAttempt.checked &&
-                                (activeItem.answer.choiceId
-                                  ? activeItem.answer.choiceId === ch.id
-                                  : normalizeAnswerText(ch.text) === normalizeAnswerText(activeItem.answer.canonical));
-                              const isWrongPicked = activeAttempt.checked && picked && !isCorrectChoice;
+                              const correctChoice = activeAttempt.checked && isCorrectChoice(activeItem, ch.id);
+                              const isWrongPicked = activeAttempt.checked && picked && !correctChoice;
                               return (
                                 <button
                                   key={ch.id}
                                   type="button"
-                                  role="radio"
-                                  aria-checked={picked}
+                                  aria-pressed={picked}
                                   className={`variant-choice-btn ${picked ? 'picked' : ''} ${
-                                    isCorrectChoice ? 'is-correct' : isWrongPicked ? 'is-wrong' : ''
+                                    correctChoice ? 'is-correct' : isWrongPicked ? 'is-wrong' : ''
                                   }`}
                                   onClick={() =>
-                                    updateAttempt(activeItem, {
+                                    updateAttempt(activeItem.id, {
                                       selectedId: ch.id,
                                       checked: false,
                                       correct: null,
@@ -914,7 +884,7 @@ export function ReflectPanel({
                               id="variant-essay-input"
                               rows={3}
                               value={activeAttempt.value || ''}
-                              onChange={(e) => updateAttempt(activeItem, { value: e.target.value })}
+                              onChange={(e) => updateAttempt(activeItem.id, { value: e.target.value })}
                               placeholder="풀이 과정과 결론을 작성한 뒤 해설과 비교해 자가 판정해 보세요."
                             />
                             <div className="row" style={{ gap: 8, marginTop: 10 }}>
@@ -924,7 +894,7 @@ export function ReflectPanel({
                                 size="lg"
                                 icon={<CheckCircle2 size={15} />}
                                 onClick={() =>
-                                  updateAttempt(activeItem, {
+                                  updateAttempt(activeItem.id, {
                                     checked: true,
                                     selfVerdict: 'correct',
                                     checkedAt: new Date().toISOString(),
@@ -937,7 +907,7 @@ export function ReflectPanel({
                                 size="lg"
                                 icon={<XCircle size={15} />}
                                 onClick={() =>
-                                  updateAttempt(activeItem, {
+                                  updateAttempt(activeItem.id, {
                                     checked: true,
                                     selfVerdict: 'wrong',
                                     checkedAt: new Date().toISOString(),
@@ -957,14 +927,14 @@ export function ReflectPanel({
                                 type="text"
                                 value={activeAttempt.value || ''}
                                 onChange={(e) =>
-                                  updateAttempt(activeItem, {
+                                  updateAttempt(activeItem.id, {
                                     value: e.target.value,
                                     checked: false,
                                     correct: null,
                                   })
                                 }
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleCheckAnswer(activeItem);
+                                  if (isCommitEnter(e)) handleCheckAnswer(activeItem);
                                 }}
                                 placeholder="예: -3/2 또는 12"
                                 style={{ flex: '1 1 200px' }}
@@ -1002,7 +972,7 @@ export function ReflectPanel({
                               size="lg"
                               icon={<RotateCcw size={14} />}
                               onClick={() =>
-                                updateAttempt(activeItem, {
+                                updateAttempt(activeItem.id, {
                                   value: '',
                                   selectedId: '',
                                   checked: false,
@@ -1044,7 +1014,7 @@ export function ReflectPanel({
                           <VariantScratchpadCanvas
                             strokes={activeAttempt.strokes || []}
                             onChange={(nextStrokes: VariantStroke[]) =>
-                              updateAttempt(activeItem, { strokes: nextStrokes })
+                              updateAttempt(activeItem.id, { strokes: nextStrokes })
                             }
                           />
                         </div>

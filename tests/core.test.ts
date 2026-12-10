@@ -8,15 +8,23 @@ import {
   PersonalKeyRequiredError,
   resetTierCooldownsForTest,
   runWaterfallJson,
+  ServiceDependencyError,
+  toClientSafeFallbackCodes,
 } from '../worker/ai/waterfall.ts';
-import { BadAiRequestError } from '../worker/ai/anthropic.ts';
-import { decryptPersonalKey, encryptPersonalKey, verifyTeacherAuth } from '../worker/auth.ts';
+import { BadAiRequestError, IncompleteAiResponseError } from '../worker/ai/anthropic.ts';
+import {
+  AuthServiceUnavailableError,
+  decryptPersonalKey,
+  encryptPersonalKey,
+  verifyTeacherAuth,
+} from '../worker/auth.ts';
 import { detectImageMime, safeStoragePath } from '../worker/routes/photos.ts';
 import { pickStudentSafeSnapshot } from '../worker/routes/receipts.ts';
 import { handleAiRoute } from '../worker/routes/ai.ts';
 import { handleSettingsRoute } from '../worker/routes/settings.ts';
-import { buildSecurityHeaders } from '../worker/securityHeaders.ts';
-import { sanitizeTeachingLinkUrl, sanitizeTeachingLinkLabel } from '../src/lib/modelCatalog.ts';
+import { buildSecurityHeaders, readBodyCapped, redactPublicTokens } from '../worker/securityHeaders.ts';
+import { isSafeModelName, sanitizeTeachingLinkUrl, sanitizeTeachingLinkLabel } from '../src/lib/modelCatalog.ts';
+import { emptyAttempt, gradeAttempt, isCorrectChoice, normalizeAnswerText } from '../src/lib/variant.ts';
 import { PROMPT_FIGURE_EXEMPLAR } from '../worker/ai/prompts.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../src/lib/reviewQueue.ts';
 import { createBlankCase, SAMPLE_CASE_DATA } from '../src/lib/offlineHsteps.ts';
@@ -903,5 +911,232 @@ describe('Phase 2: Teaching Link Sanitizer, Preferences RBAC & Multi-Provider Ro
     });
     expect(sentModel).toBe('claude-sonnet-5-5');
     expect(meta.model).toBe('claude-sonnet-5-5');
+  });
+});
+
+describe('Phase 2 Security Audit Hardening & Variant Grading (claude-meta)', () => {
+  it('blocks userinfo phishing URLs, plain http non-localhost, bidi/null labels, and .. model names', () => {
+    expect(sanitizeTeachingLinkUrl('https://atimath.app@evil.example/')).toBeNull();
+    expect(sanitizeTeachingLinkUrl('http://evil.example/lesson')).toBeNull();
+    expect(sanitizeTeachingLinkUrl('http://localhost:5173/lesson')).toBe('http://localhost:5173/lesson');
+    expect(sanitizeTeachingLinkUrl(`https://atimath.app/${'가'.repeat(200)}`)).toBeNull(); // >500 after percent-encoding
+    expect(sanitizeTeachingLinkLabel('ATI\u0000\u202EMATH\u200B')).toBe('ATIMATH');
+    expect(isSafeModelName('claude-opus-5-5')).toBe(true);
+    expect(isSafeModelName('..')).toBe(false);
+    expect(isSafeModelName('foo..bar')).toBe(false);
+  });
+
+  it('redacts 32-hex public receipt tokens and caps chunked streams in readBodyCapped', async () => {
+    const tok = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+    expect(redactPublicTokens(`https://baeum.dev/r/${tok}`)).toBe('https://baeum.dev/r/[redacted]');
+    expect(redactPublicTokens(`/api/public/receipts/${tok}`)).toBe('/api/public/receipts/[redacted]');
+
+    const encoder = new TextEncoder();
+    const bigStream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('x'.repeat(500)));
+        controller.enqueue(encoder.encode('y'.repeat(500)));
+        controller.close();
+      },
+    });
+    const req = new Request('https://example.com/test', { method: 'POST', body: bigStream, duplex: 'half' } as RequestInit);
+    const res = await readBodyCapped(req, 600);
+    expect(res.ok).toBe(false);
+
+    const h = buildSecurityHeaders('https://test.supabase.co');
+    expect(h['Content-Security-Policy']).toContain('https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/');
+    expect(h['Content-Security-Policy']).not.toMatch(/style-src[^;]*cdn\.jsdelivr\.net;/);
+  });
+
+  it('rejects malformed photoRetentionDays (null/empty/false) with 400 and non-boolean allowFallback with 400', async () => {
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+    } as WorkerEnv;
+    const mockAuth = () =>
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: '44444444-4444-4444-8444-444444444444',
+            email: 'teacher@school.kr',
+            email_confirmed_at: '2026-12-09T00:00:00Z',
+            app_metadata: { role: 'teacher' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+
+    for (const badBody of [{ photoRetentionDays: null }, { photoRetentionDays: '' }, { photoRetentionDays: false }, { photoRetentionDays: 5 }]) {
+      mockAuth();
+      const res = await handleSettingsRoute(
+        new Request('https://example.com/api/settings/retention', {
+          method: 'PUT',
+          headers: { Authorization: 'Bearer teacher-jwt', 'Content-Type': 'application/json' },
+          body: JSON.stringify(badBody),
+        }),
+        env,
+        '/retention',
+      );
+      expect(res.status).toBe(400);
+    }
+
+    mockAuth();
+    const badFb = await handleSettingsRoute(
+      new Request('https://example.com/api/settings/preferences', {
+        method: 'PUT',
+        headers: { Authorization: 'Bearer teacher-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ allowFallback: 'false' }),
+      }),
+      env,
+      '/preferences',
+    );
+    expect(badFb.status).toBe(400);
+  });
+
+  it('throws AuthServiceUnavailableError on Supabase 429 and rejects anonymous users', async () => {
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+    } as WorkerEnv;
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('rate limited', { status: 429 }));
+    await expect(
+      verifyTeacherAuth(new Request('https://example.com', { headers: { Authorization: 'Bearer tok' } }), env),
+    ).rejects.toBeInstanceOf(AuthServiceUnavailableError);
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: '55555555-5555-4555-8555-555555555555',
+          email: 'anon@school.kr',
+          email_confirmed_at: '2026-12-09T00:00:00Z',
+          is_anonymous: true,
+          app_metadata: { role: 'teacher' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    const anonRes = await verifyTeacherAuth(
+      new Request('https://example.com', { headers: { Authorization: 'Bearer tok' } }),
+      env,
+    );
+    expect(anonRes).toBeNull();
+  });
+
+  it('fails closed on profile read outage (503) and does not cascade unparseable billed Tier 1 JSON', async () => {
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test',
+    } as WorkerEnv;
+
+    // 1) Profile DB error -> ServiceDependencyError (never silently fails open to auto/fallback)
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response('db down', { status: 500 }));
+    await expect(
+      runWaterfallJson({
+        env,
+        teacherId: '44444444-4444-4444-8444-444444444444',
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(ServiceDependencyError);
+
+    // 2) Unparseable Tier 1 JSON -> settles tokens and throws IncompleteAiResponseError without cascading
+    let settlePayload = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/teacher_profiles')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(
+          JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: 'not json at all without braces' }],
+            usage: { input_tokens: 120, output_tokens: 45 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        settlePayload = String(init?.body || '');
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await expect(
+      runWaterfallJson({
+        env,
+        teacherId: '44444444-4444-4444-8444-444444444444',
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(IncompleteAiResponseError);
+    expect(settlePayload).toContain('"input_tokens":120');
+    expect(settlePayload).toContain('"error_code":"tier1:unparseable"');
+
+    // 3) Coarse client-safe fallback codes never leak internal pool state
+    expect(toClientSafeFallbackCodes(['tier1:quota_reached', 'tier2:expired', 'tier2:cooldown'])).toEqual([
+      'tier1:unavailable',
+      'tier2:unavailable',
+      'tier2:unavailable',
+    ]);
+  });
+
+  it('grades variants accurately: unwraps \\text{}, rejects empty strings, handles fractions & blank MC choices', () => {
+    expect(normalizeAnswerText('$\\text{예}$')).toBe('예');
+    expect(normalizeAnswerText('$\\text{아니오}$')).toBe('아니오');
+    expect(normalizeAnswerText('12\\text{cm}')).toBe('12cm');
+    expect(normalizeAnswerText('−3/2')).toBe('-3/2');
+
+    const baseItem = SAMPLE_CASE_DATA.reconstructed[0];
+    const yesNoItem = {
+      ...baseItem,
+      responseKind: 'text-input' as const,
+      answer: { choiceId: '', canonical: '$\\text{예}$', acceptable: [] },
+    };
+    expect(gradeAttempt(yesNoItem, { ...emptyAttempt(), value: '아니오' })).toBe(false);
+    expect(gradeAttempt(yesNoItem, { ...emptyAttempt(), value: '예' })).toBe(true);
+
+    const unitItem = {
+      ...baseItem,
+      responseKind: 'math-input' as const,
+      answer: { choiceId: '', canonical: '$12\\text{cm}$', acceptable: [] },
+    };
+    expect(gradeAttempt(unitItem, { ...emptyAttempt(), value: '12cm' })).toBe(true);
+
+    const fracItem = {
+      ...baseItem,
+      responseKind: 'math-input' as const,
+      answer: { choiceId: '', canonical: '-3/2', acceptable: [] },
+    };
+    expect(gradeAttempt(fracItem, { ...emptyAttempt(), value: '−1.5' })).toBe(true);
+    expect(gradeAttempt(fracItem, { ...emptyAttempt(), value: '3/2' })).toBe(false);
+
+    // Blank choice texts with no choiceId must NEVER mark choices correct
+    const blankMcItem = {
+      ...baseItem,
+      responseKind: 'multiple-choice' as const,
+      choices: [
+        { id: '1', text: '' },
+        { id: '2', text: '' },
+      ],
+      answer: { choiceId: '', canonical: '', acceptable: [] },
+    };
+    expect(isCorrectChoice(blankMcItem, '1')).toBe(false);
+    expect(gradeAttempt(blankMcItem, { ...emptyAttempt(), selectedId: '1' })).toBe(false);
   });
 });
