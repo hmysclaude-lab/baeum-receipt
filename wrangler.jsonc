@@ -34,6 +34,10 @@
     "OPERATOR_DAILY_CLAUDE_LIMIT": "1000",
     "OPERATOR_DAILY_VERTEX_LIMIT": "1000",
     "TEACHER_DAILY_FREE_LIMIT": "0",
-    "DEFAULT_PHOTO_RETENTION_DAYS": "14"
+    "DEFAULT_PHOTO_RETENTION_DAYS": "14",
+    // ATIMATH 탐구 link (the receipt's ati button). On since 2026-12-10, after ATIMATH went live with
+    // MINI_BAEUM_LINK=on. Works only together with the ATI_BAEUM_LINK_SECRET Worker secret. To switch the
+    // link off again, remove this line (or set it to "0") and deploy: every link route then answers 404.
+    "ATI_LINK_ENABLED": "1"
   }
 }
