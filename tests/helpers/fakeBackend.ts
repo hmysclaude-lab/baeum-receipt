@@ -34,11 +34,30 @@ export interface FakeBackend {
     calls: AtimathCall[];
     /** Set to answer a call differently; return undefined to fall through to the default answer. */
     respond?: (call: AtimathCall) => { status: number; body: unknown } | undefined;
+    /** Milliseconds ATIMATH takes to answer a call (a slow server). The caller's time limit still applies. */
+    delayMs?: (call: AtimathCall) => number;
     consentVersion: string;
   };
   rooms: Map<string, { room: ReceiptRoom; storage: FakeStorage }>;
   /** Other requests the code made, for assertions. */
   requests: Array<{ method: string; url: string }>;
+}
+
+/** Waits like a slow server, and fails the way fetch does when the caller gives up first. */
+function slowAnswer(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const giveUp = () => reject(signal?.reason ?? new DOMException('The operation was aborted.', 'AbortError'));
+    if (signal?.aborted) return giveUp();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        giveUp();
+      },
+      { once: true },
+    );
+  });
 }
 
 function matches(row: Row, params: URLSearchParams): boolean {
@@ -119,6 +138,8 @@ export function makeBackend(envExtra: Record<string, unknown> = {}): FakeBackend
         }),
       };
       be.atimath.calls.push(call);
+      const wait = be.atimath.delayMs?.(call) ?? 0;
+      if (wait > 0) await slowAnswer(wait, init?.signal);
       if (!call.signed) return reply({ error: { code: 'BAEUM_AUTH', message: 'unauthorized' } }, 401);
       const custom = be.atimath.respond?.(call);
       if (custom) return reply(custom.body, custom.status);

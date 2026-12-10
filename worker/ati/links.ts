@@ -220,12 +220,18 @@ export interface AtiEnsureOptions {
    * in time, the address we hold is given out as before.
    */
   verify?: boolean;
+  /** Time limit of that check, for all its requests together. Three seconds unless said otherwise. */
+  verifyTimeoutMs?: number;
   /** Internal: this call already replaced a link once. */
   retried?: boolean;
 }
 
 /** A check must not keep a student waiting: ATIMATH itself gives its side of an `open` three seconds. */
 const VERIFY_TIMEOUT_MS = 3_000;
+/** Making a run or adding a slide may take ATIMATH longer. */
+const UPSERT_TIMEOUT_MS = 8_000;
+/** Not worth starting a request with less time left than this. */
+const MIN_CALL_MS = 50;
 
 type AtiLinkFacts = Pick<AtiLinkRow, 'am_run_id' | 'am_participant_id' | 'entry_url' | 'dashboard_url' | 'slides'>;
 
@@ -269,7 +275,11 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
   const asIs: AtiEnsureResult | null = upToDate ? { ok: true, link: current, token, receipts, omitted: plan.omitted } : null;
   if (asIs && !opts.verify) return asIs;
 
-  const ident = await teacherIdent(env, settings, teacherId);
+  // While only checking, a failure to look the teacher up is no reason to withhold a working address.
+  const ident = await teacherIdent(env, settings, teacherId).catch((err: unknown) => {
+    if (!asIs) throw err;
+    return null;
+  });
   if (!ident) return asIs ?? fail('no_account');
   const consent =
     settings.consent_version && settings.consent_at
@@ -288,16 +298,22 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
     expiresAt,
     slides: plan.slides,
   };
-  const timeoutMs = asIs ? VERIFY_TIMEOUT_MS : undefined;
+  // One time limit for asking ATIMATH about this link, however many requests that takes: the second request
+  // below gets what the first left over, not a full limit of its own (found by Codex on a real Worker, where
+  // a two-second first answer and a slow second one kept the student waiting five seconds instead of three).
+  const limit = asIs ? (opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS) : UPSERT_TIMEOUT_MS;
+  const deadline = Date.now() + limit;
   try {
     let made;
     try {
-      made = await atiLinkUpsert(env, ident, consent, input, timeoutMs);
+      made = await atiLinkUpsert(env, ident, consent, input, limit);
     } catch (err) {
       // A link key carries its own, current confirmation in ATIMATH. An older confirmation stored here (from
       // the time before the key) must not stand in its way: ask again without ours.
       if (!(err instanceof AtiError && err.code === 'BAEUM_CONSENT_STALE' && ident.mode === 'key' && consent)) throw err;
-      made = await atiLinkUpsert(env, ident, null, input, timeoutMs);
+      const left = deadline - Date.now();
+      if (left < MIN_CALL_MS) throw new AtiError('ATI_TIMEOUT', 504, 'ATIMATH에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+      made = await atiLinkUpsert(env, ident, null, input, left);
     }
     // ATIMATH makes the run again under the same link when the old one was deleted there: then every screen is
     // new, and nothing we held about the old run's slides may stay.

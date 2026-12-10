@@ -495,6 +495,41 @@ describe('student: the ati button', () => {
     expect(JSON.stringify(be.tables.ati_links[0])).toBe(before); // still the working link, nothing written on it
   });
 
+  it('gives the whole check one time limit, however many times ATIMATH has to be asked', async () => {
+    // Found by Codex on a real Worker: with a link key and an older confirmation stored here, ATIMATH first
+    // answers BAEUM_CONSENT_STALE and is asked again without ours. Each request had the full limit to itself,
+    // so the student waited for both (2 s + 3 s instead of 3 s).
+    const be = setup({ google: false, settings: { link_key_sealed: await sealAtiSecret(KEY, 'unit-test-key-encryption-secret', 'link-key', TEACHER), consent_version: '2026-01-01', consent_at: '2026-01-02T00:00:00.000Z' } });
+    be.tables.receipts.push(receipt('scan', { problemText: 'P' }));
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert' && call.body.consent ? { status: 409, body: { error: { code: 'BAEUM_CONSENT_STALE', message: 'stale' } } } : undefined;
+    expect((await ensureAtiLink(env(be), TEACHER, { caseId: CASE })).ok).toBe(true);
+    const held = JSON.stringify(be.tables.ati_links[0]);
+    const check = async () => {
+      const asked = upserts(be).length;
+      const started = Date.now();
+      const res = await ensureAtiLink(env(be), TEACHER, { caseId: CASE }, { verify: true, verifyTimeoutMs: 600 });
+      return { ok: res.ok, took: Date.now() - started, asked: upserts(be).length - asked };
+    };
+
+    // ATIMATH is slow: 400 ms for the first answer, 2 s for the second. The check has 600 ms in all.
+    be.atimath.delayMs = (call) => (call.body.consent ? 400 : 2_000);
+    const twice = await check();
+    expect(twice).toMatchObject({ ok: true, asked: 2 });
+    expect(twice.took).toBeGreaterThanOrEqual(550);
+    expect(twice.took).toBeLessThan(850); // not 400 + 600
+    // The first answer comes when the time is already up: ATIMATH is not asked a second time.
+    be.atimath.delayMs = (call) => (call.body.consent ? 590 : 2_000);
+    const once = await check();
+    expect(once).toMatchObject({ ok: true, asked: 1 });
+    expect(once.took).toBeLessThan(850);
+    // Either way the student gets the address that was stored, and nothing was written on the link.
+    expect(JSON.stringify(be.tables.ati_links[0])).toBe(held);
+    // In time, the check goes through as before.
+    be.atimath.delayMs = () => 20;
+    expect(await check()).toMatchObject({ ok: true, asked: 2 });
+  });
+
   it('leaves a link ATIMATH will never take again (another account, another token) and makes a new one', async () => {
     const be = setup();
     const s = receipt('scan', { problemText: 'P' });
