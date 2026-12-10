@@ -183,7 +183,7 @@ async function createLink(env: AtiWorkerEnv, teacherId: string, unit: AtiUnit): 
 
 /* ------------------------------------------------------------------ ensure */
 
-export type AtiEnsureFailure = 'off' | 'no_receipts' | 'no_account' | 'consent' | 'not_ready' | 'unavailable';
+export type AtiEnsureFailure = 'off' | 'no_receipts' | 'no_account' | 'consent' | 'not_ready' | 'run_closed' | 'unavailable';
 
 export type AtiEnsureResult =
   | { ok: true; link: AtiLinkRow; token: string; receipts: AtiReceiptRow[]; omitted: string[] }
@@ -195,6 +195,7 @@ const FAILURE_TEXT: Record<AtiEnsureFailure, string> = {
   no_account: 'ATIMATH 계정을 찾지 못했습니다. 설정에서 ATIMATH 연동을 다시 확인해 주세요.',
   consent: 'ATIMATH 연동의 보호자 동의 확인이 필요합니다. 설정에서 다시 확인해 주세요.',
   not_ready: 'ATIMATH에서 수업을 열 수 있는 상태가 아닙니다.',
+  run_closed: 'ATIMATH에서 이 학생의 수업이 닫혀 있습니다. ATIMATH에서 수업을 다시 열면 학생이 ati 버튼으로 이어서 풀 수 있습니다.',
   unavailable: 'ATIMATH에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
 };
 
@@ -215,9 +216,10 @@ export interface AtiEnsureOptions {
   /**
    * Ask ATIMATH even when nothing is missing here. Set when the student presses the ati button: a run can end
    * on ATIMATH's side without a word to us (the teacher closes it there, or it is deleted with its school or
-   * school year), and the address we hold would then lead nowhere. ATIMATH answers with the run to use: the
-   * same one, one it made again under this link, or "closed" (then a new link is made). If it cannot be asked
-   * in time, the address we hold is given out as before.
+   * school year), and the address we hold would then lead nowhere. ATIMATH answers with the run to use (the
+   * same one, or one it made again under this link), or that the teacher closed the lesson (`run_closed`: the
+   * link is kept and goes on when the lesson is reopened), or that the link is over (then a new one is made).
+   * If it cannot be asked in time, the address we hold is given out as before.
    */
   verify?: boolean;
   /** Time limit of that check, for all its requests together. Three seconds unless said otherwise. */
@@ -326,8 +328,15 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
     return saved ? { ok: true, link: saved, token, receipts, omitted: plan.omitted } : (asIs ?? fail('unavailable'));
   } catch (err) {
     const code = err instanceof AtiError ? err.code : 'ERROR';
+    // The teacher closed the lesson in ATIMATH (contract §4-4, the user's decision: reopening continues the same
+    // lesson). The link is kept as it is, nothing is replaced, and the stored address is not given out: it
+    // would only show ATIMATH's "enter again" page. Written down once, cleared by the next answer that works.
+    if (code === 'BAEUM_RUN_CLOSED') {
+      if (current.last_error !== code) await patchLink(env, current.id, { last_error: code }).catch(() => null);
+      return fail('run_closed');
+    }
     // Two answers mean this link will never work again, whatever we send:
-    // - ATIMATH closed the run (or we asked it to);
+    // - ATIMATH closed the link (the run no longer exists there, or we asked for it to be closed);
     // - the link belongs to another ATIMATH account (the teacher linked a different one since) or to another
     //   token: ATIMATH answers 409 BAEUM_BAD_REQUEST, every time.
     // Either way the unit gets a fresh link (once per call). The note here keeps the student's work and gives

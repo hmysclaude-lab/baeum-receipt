@@ -228,9 +228,11 @@ export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, t
     // `verify`: the run may have ended on ATIMATH's side since the address was stored (see AtiEnsureOptions).
     const ensured = await ensureAtiLink(env, row.teacher_id, atiUnitOf(row), { verify: true });
     if (!ensured.ok) {
-      // The student cannot fix any of these; the teacher sees the reason in their settings.
+      // The student cannot fix any of these; the teacher sees the reason in their settings. A lesson the teacher
+      // closed in ATIMATH is said as it is: it goes on when the teacher reopens it.
       const status = ensured.reason === 'unavailable' ? 503 : 409;
-      return jsonResponse({ error: 'ATIMATH를 열 수 없습니다. 선생님께 알려 주세요.', reason: ensured.reason }, status, NO_STORE);
+      const error = ensured.reason === 'run_closed' ? '선생님이 ATIMATH 수업을 닫았어요. 선생님이 다시 열면 이어서 할 수 있어요.' : 'ATIMATH를 열 수 없습니다. 선생님께 알려 주세요.';
+      return jsonResponse({ error, reason: ensured.reason }, status, NO_STORE);
     }
     const url = noteKey ? atiEntryUrl(ensured.link, ensured.token, noteKey, row.share_token) : null;
     if (!url) return jsonResponse({ error: '이 문항은 ATIMATH로 열 수 없습니다.', reason: 'no_slide' }, 409, NO_STORE);

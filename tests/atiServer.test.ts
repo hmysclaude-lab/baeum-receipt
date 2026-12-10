@@ -426,7 +426,7 @@ describe('student: the ati button', () => {
     expect(be.requests.filter((q) => q.method === 'PATCH' && q.url.includes('/ati_links')).length).toBe(1);
   });
 
-  it('asks ATIMATH at every press: a run closed there is replaced, a run made again there is followed', async () => {
+  it('asks ATIMATH at every press: a link closed there is replaced, a run made again there is followed', async () => {
     const be = setup();
     const s = receipt('scan', { problemText: 'P' });
     be.tables.receipts.push(s);
@@ -462,14 +462,59 @@ describe('student: the ati button', () => {
     expect(second.url).toMatch(/^https:\/\/atimath\.app\/mini\/baeum\/run-remade#t=[0-9a-f]{64}&s=screen-new&c=/);
     expect(be.tables.ati_links[0]).toMatchObject({ id: L1, status: 'active', am_run_id: 'run-remade', am_participant_id: 'part-9', slides: { problem: { screenId: 'screen-new' } } });
 
-    // The teacher closed the run in ATIMATH: that link is over. A new one is made at once, so the student is
-    // not sent back to a closed lesson.
+    // The run no longer exists in ATIMATH and only its link was left: ATIMATH closes the link and says so. A
+    // new one is made at once, so the student is not sent to a lesson that is gone.
     be.atimath.respond = (call) =>
       call.action === 'baeumLinkUpsert' && (call.body.link as { id: string }).id === L1 ? { status: 409, body: { error: { code: 'BAEUM_LINK_CLOSED', message: 'closed' } } } : undefined;
     const third = await press();
     expect(third.status).toBe(200);
     expect(be.tables.ati_links.map((l) => l.status)).toEqual(['closed', 'active']);
     expect(third.url).toContain(`/mini/baeum/run-${(be.tables.ati_links[1].id as string).slice(0, 8)}#`);
+  });
+
+  it('does not replace a lesson the teacher closed in ATIMATH: the student is told, and goes on when it is reopened', async () => {
+    // The user's decision (2026-12-10): closing a lesson in ATIMATH pauses it; reopening continues the same one.
+    const be = setup();
+    const s = receipt('scan', { problemText: 'P' });
+    be.tables.receipts.push(s);
+    await ensureAtiLink(env(be), TEACHER, { caseId: CASE });
+    const L1 = be.tables.ati_links[0].id as string;
+    const closed = { status: 409, body: { error: { code: 'BAEUM_RUN_CLOSED', message: '선생님이 ATIMATH에서 수업을 닫았어요.' } } };
+    const linkWrites = () => be.requests.filter((q) => q.method === 'PATCH' && q.url.includes('/ati_links')).length;
+
+    // The teacher closes the lesson there. The student presses ati.
+    be.atimath.respond = (call) => (call.action === 'baeumLinkUpsert' ? closed : undefined);
+    const pressed = await open(be, s.share_token);
+    expect(pressed.status).toBe(409);
+    expect(await pressed.json()).toEqual({ error: '선생님이 ATIMATH 수업을 닫았어요. 선생님이 다시 열면 이어서 할 수 있어요.', reason: 'run_closed' });
+    // The link stays as it is: nothing is closed here or there, no new run is made.
+    expect(be.tables.ati_links).toHaveLength(1);
+    expect(be.tables.ati_links[0]).toMatchObject({ id: L1, status: 'active', last_error: 'BAEUM_RUN_CLOSED' });
+    expect(be.atimath.calls.some((c) => c.action === 'baeumLinkClose')).toBe(false);
+    // Pressing again says the same and writes nothing more.
+    const writes = linkWrites();
+    expect((await open(be, s.share_token)).status).toBe(409);
+    expect(linkWrites()).toBe(writes);
+
+    // A receipt issued meanwhile is issued, and the teacher is told why its slide is not in ATIMATH yet.
+    const r = receipt('reflect', variant('변형 1'));
+    be.tables.receipts.push(r);
+    expect(await ensureAtiLink(env(be), TEACHER, { caseId: CASE })).toEqual({
+      ok: false,
+      reason: 'run_closed',
+      message: 'ATIMATH에서 이 학생의 수업이 닫혀 있습니다. ATIMATH에서 수업을 다시 열면 학생이 ati 버튼으로 이어서 풀 수 있습니다.',
+    });
+    expect(Object.keys(be.tables.ati_links[0].slides as object)).toEqual(['problem']);
+
+    // The teacher reopens the lesson: the same run goes on, and the slide that could not be added is added now.
+    be.atimath.respond = undefined;
+    const again = await open(be, r.share_token);
+    expect(again.status).toBe(200);
+    const url = ((await again.json()) as { url: string }).url;
+    expect(url).toContain(`/mini/baeum/run-${L1.slice(0, 8)}#`);
+    expect(new URLSearchParams(url.split('#')[1]).get('s')).toBe('screen-1');
+    expect(be.tables.ati_links).toHaveLength(1);
+    expect(be.tables.ati_links[0]).toMatchObject({ id: L1, status: 'active', last_error: null });
   });
 
   it('hands out the address it has when ATIMATH cannot be asked or says something that is not about this run', async () => {
