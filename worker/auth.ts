@@ -18,22 +18,93 @@ export function hasSupabaseConfig(env: WorkerEnv): boolean {
   return Boolean(env.SUPABASE_URL && env.SUPABASE_ANON_KEY && env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
-function isAllowedTeacherEmail(email: string, allowlistRaw?: string): boolean {
-  if (!allowlistRaw?.trim() || !email) return false;
+function emailInList(email: string, listRaw?: string): boolean {
+  if (!listRaw?.trim() || !email) return false;
   const target = email.trim().toLowerCase();
-  return allowlistRaw
+  return listRaw
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean)
     .includes(target);
 }
 
+export function isMasterEmail(email: string, env: Pick<WorkerEnv, 'MASTER_EMAILS'>): boolean {
+  return emailInList(email, env.MASTER_EMAILS);
+}
+
+/** The subset of a Supabase Auth user record this app reads (from /auth/v1/user or the admin API). */
+export interface SupabaseUserRecord {
+  id?: string;
+  email?: string | null;
+  email_confirmed_at?: string | null;
+  is_anonymous?: boolean;
+  created_at?: string | null;
+  last_sign_in_at?: string | null;
+  app_metadata?: {
+    role?: unknown;
+    is_master?: unknown;
+    provider?: unknown;
+    providers?: unknown;
+    access?: unknown;
+    access_decided_at?: unknown;
+  } | null;
+  user_metadata?: { full_name?: unknown; name?: unknown } | null;
+}
+
 /**
- * Verifies Supabase JWT and enforces teacher/master role authorization:
- * - Must have confirmed email (`email_confirmed_at`)
- * - Must have `app_metadata.role === 'master' | 'teacher'` (service-role managed) OR match `ALLOWED_TEACHER_EMAILS`
+ * `approved`: may use the app. `pending`: signed up, waiting for a master. `rejected`: a master
+ * declined or revoked the account. `ineligible`: anonymous or unconfirmed email (cannot be approved).
  */
-export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promise<AuthUser | null> {
+export type AccessState = 'approved' | 'pending' | 'rejected' | 'ineligible';
+export type AccessSource = 'master-role' | 'master-email' | 'approved' | 'allowlist' | null;
+
+export interface AccessDecision {
+  state: AccessState;
+  role: 'master' | 'teacher' | null;
+  source: AccessSource;
+}
+
+/**
+ * Single source of truth for who may use the app. Order matters:
+ * master (app_metadata or MASTER_EMAILS) > teacher role set by a master > env allowlist > rejected > pending.
+ */
+export function classifyAccess(
+  data: SupabaseUserRecord | null | undefined,
+  env: Pick<WorkerEnv, 'MASTER_EMAILS' | 'ALLOWED_TEACHER_EMAILS'>,
+): AccessDecision {
+  const meta = data?.app_metadata || {};
+  const provider = typeof meta.provider === 'string' ? meta.provider.toLowerCase() : '';
+  if (!data?.id || !data.email_confirmed_at || data.is_anonymous === true || provider === 'anonymous') {
+    return { state: 'ineligible', role: null, source: null };
+  }
+  const email = (data.email || '').trim().toLowerCase();
+  const rawRole = typeof meta.role === 'string' ? meta.role.trim().toLowerCase() : '';
+  if (rawRole === 'master' || meta.is_master === true) {
+    return { state: 'approved', role: 'master', source: 'master-role' };
+  }
+  if (isMasterEmail(email, env)) {
+    return { state: 'approved', role: 'master', source: 'master-email' };
+  }
+  if (rawRole === 'teacher') {
+    return { state: 'approved', role: 'teacher', source: 'approved' };
+  }
+  if (emailInList(email, env.ALLOWED_TEACHER_EMAILS)) {
+    return { state: 'approved', role: 'teacher', source: 'allowlist' };
+  }
+  if (meta.access === 'rejected') {
+    return { state: 'rejected', role: null, source: null };
+  }
+  return { state: 'pending', role: null, source: null };
+}
+
+/**
+ * Resolves the bearer token to its Supabase user without checking approval.
+ * Returns null for a missing/invalid token; throws AuthServiceUnavailableError when Supabase is unreachable.
+ */
+export async function fetchSupabaseUser(
+  request: Request,
+  env: WorkerEnv,
+): Promise<{ token: string; user: SupabaseUserRecord } | null> {
   const auth = request.headers.get('Authorization') || '';
   const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
   if (!match) return null;
@@ -61,26 +132,23 @@ export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promi
   }
   if (!res.ok) return null;
 
-  const data = (await res.json().catch(() => null)) as {
-    id?: string;
-    email?: string;
-    email_confirmed_at?: string | null;
-    is_anonymous?: boolean;
-    app_metadata?: { role?: unknown; is_master?: unknown; provider?: unknown; providers?: unknown };
-  } | null;
+  const user = (await res.json().catch(() => null)) as SupabaseUserRecord | null;
+  if (!user?.id) return null;
+  return { token, user };
+}
 
-  if (!data?.id || !data.email_confirmed_at || data.is_anonymous === true) return null;
-  if (typeof data.app_metadata?.provider === 'string' && data.app_metadata.provider.toLowerCase() === 'anonymous') {
-    return null;
-  }
-  const email = (data.email || '').trim().toLowerCase();
-  const rawRole = typeof data.app_metadata?.role === 'string' ? data.app_metadata.role.trim().toLowerCase() : '';
-  const isMaster = rawRole === 'master' || data.app_metadata?.is_master === true;
-  const isTeacherRole = rawRole === 'teacher' || isMaster;
-  const isAllowlisted = isAllowedTeacherEmail(email, env.ALLOWED_TEACHER_EMAILS);
-  if (!isTeacherRole && !isAllowlisted) return null;
-
-  return { id: data.id, email, role: isMaster ? 'master' : 'teacher', accessToken: token };
+/**
+ * Verifies Supabase JWT and enforces teacher/master role authorization:
+ * - Must have confirmed email (`email_confirmed_at`), not anonymous
+ * - Must be approved by `classifyAccess` (master role/email, teacher role set by a master, or env allowlist)
+ */
+export async function verifyTeacherAuth(request: Request, env: WorkerEnv): Promise<AuthUser | null> {
+  const resolved = await fetchSupabaseUser(request, env);
+  if (!resolved) return null;
+  const decision = classifyAccess(resolved.user, env);
+  if (decision.state !== 'approved' || !decision.role || !resolved.user.id) return null;
+  const email = (resolved.user.email || '').trim().toLowerCase();
+  return { id: resolved.user.id, email, role: decision.role, accessToken: resolved.token };
 }
 
 export async function sbAdminFetch(

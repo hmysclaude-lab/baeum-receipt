@@ -15,6 +15,8 @@ import {
   sanitizeTeachingLinkUrl,
 } from '../lib/modelCatalog.ts';
 import { getSupabase, isEmbeddedInAppBrowser, isSupabaseConfigured, startGoogleSignIn } from '../lib/supabase.ts';
+import { accessStateMessage } from '../lib/access.ts';
+import { MemberApprovalPanel } from './MemberApprovalPanel.tsx';
 
 export function SettingsView({
   aiStatus,
@@ -26,6 +28,7 @@ export function SettingsView({
   onRefreshStatus,
   onSignOut,
   onToast,
+  onPendingCountChange,
 }: {
   aiStatus: AiProviderStatus;
   userEmail: string | null;
@@ -36,6 +39,7 @@ export function SettingsView({
   onRefreshStatus: () => void;
   onSignOut: () => Promise<void>;
   onToast: (msg: string) => void;
+  onPendingCountChange?: (count: number) => void;
 }) {
   const [provider, setProvider] = useState<'anthropic' | 'gemini'>('anthropic');
   const [apiKey, setApiKey] = useState('');
@@ -567,6 +571,11 @@ export function SettingsView({
         </div>
       </div>
 
+      {/* 1-C. 마스터 전용: 회원 가입 승인 */}
+      {userEmail && isApprovedAccount && isMaster && (
+        <MemberApprovalPanel onToast={onToast} onPendingCountChange={onPendingCountChange} />
+      )}
+
       <div className="grid-2">
         {/* 2. 교사 로그인 (Supabase Auth) */}
         <div className="card">
@@ -596,7 +605,16 @@ export function SettingsView({
                   <div className="row" style={{ gap: 8, marginBottom: 4 }}>
                     <strong>{userEmail}</strong>
                     {isUnauthorizedAccount ? (
-                      <Badge label="미승인 계정" variant="warning" />
+                      <Badge
+                        label={
+                          aiStatus.accessState === 'rejected'
+                            ? '가입 거절됨'
+                            : aiStatus.accessState === 'unconfirmed'
+                              ? '이메일 미확인'
+                              : '승인 대기'
+                        }
+                        variant="warning"
+                      />
                     ) : aiStatus.userRole === 'master' ? (
                       <Badge label="마스터 승인 계정" variant="info" />
                     ) : (
@@ -605,11 +623,20 @@ export function SettingsView({
                   </div>
                   <div className="hint">
                     {isUnauthorizedAccount
-                      ? '아직 교사 승인 목록에 등록되지 않았습니다. 승인된 Google 계정으로 전환하거나 관리자에게 승인을 요청해 주세요.'
+                      ? accessStateMessage(aiStatus.accessState)
                       : '사례 기록, 1주 후 재확인, 영수증 QR이 Supabase DB에 동기화됩니다.'}
                   </div>
                 </div>
                 <div className="row" style={{ gap: 8 }}>
+                  {isUnauthorizedAccount && (
+                    <Button
+                      label="승인 상태 확인"
+                      variant="secondary"
+                      size="lg"
+                      icon={<RefreshCw size={15} />}
+                      onClick={onRefreshStatus}
+                    />
+                  )}
                   <Button
                     label="계정 전환"
                     variant={isUnauthorizedAccount ? 'primary' : 'secondary'}

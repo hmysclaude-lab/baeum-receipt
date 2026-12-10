@@ -85,7 +85,7 @@ async function runChecks() {
     assert(r.status === 405, `expected 405, got ${r.status}`);
   });
 
-  await check('Unauthenticated /api/ai/*, /api/photos, /api/receipts, /api/settings -> 401 (A1-1)', async () => {
+  await check('Unauthenticated /api/ai/*, /api/photos, /api/receipts, /api/settings, /api/access, /api/admin/members -> 401 (A1-1)', async () => {
     const cases = [
       ['GET', '/api/ai/status'],
       ['POST', '/api/ai/scan'],
@@ -95,6 +95,9 @@ async function runChecks() {
       ['DELETE', '/api/photos/11111111-1111-4111-8111-111111111111'],
       ['POST', '/api/receipts'],
       ['PUT', '/api/settings/retention'],
+      ['GET', '/api/access/status'],
+      ['GET', '/api/admin/members'],
+      ['POST', '/api/admin/members/11111111-1111-4111-8111-111111111111/approve'],
     ];
     for (const [method, p] of cases) {
       const r = await fetch(`${BASE}${p}`, {

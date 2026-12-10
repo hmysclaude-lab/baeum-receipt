@@ -1,6 +1,8 @@
 import type {
+  AccountAccessState,
   AiProviderStatus,
   AiResponseMeta,
+  MemberSummary,
   DiagnosticQuestion,
   ExpressResult,
   FeedbackResult,
@@ -103,10 +105,41 @@ export async function fetchAiStatus(): Promise<AiProviderStatus> {
     return { ...status, authState: 'authorized' };
   } catch (err) {
     if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
-      return { ...fallback, authState: 'unauthorized' };
+      const accessState = await fetchAccessState().catch(() => undefined);
+      return { ...fallback, authState: 'unauthorized', accessState };
     }
     return { ...fallback, authState: 'network_error' };
   }
+}
+
+/** The signed-in account's own approval state; undefined when it cannot be determined. */
+export async function fetchAccessState(): Promise<AccountAccessState | undefined> {
+  const res = await apiFetch<{ state?: string }>('/api/access/status');
+  const s = res.state;
+  return s === 'approved' || s === 'pending' || s === 'rejected' || s === 'unconfirmed' ? s : undefined;
+}
+
+/** Master only: every confirmed sign-up with its approval state, pending first. */
+export async function fetchMembers(): Promise<{ members: MemberSummary[]; pendingCount: number; unconfirmedCount: number }> {
+  const res = await apiFetch<{ members?: MemberSummary[]; pendingCount?: number; unconfirmedCount?: number }>(
+    '/api/admin/members',
+  );
+  const members = Array.isArray(res.members) ? res.members : [];
+  return {
+    members,
+    pendingCount: typeof res.pendingCount === 'number' ? res.pendingCount : members.filter((m) => m.state === 'pending').length,
+    unconfirmedCount: typeof res.unconfirmedCount === 'number' ? res.unconfirmedCount : 0,
+  };
+}
+
+/** Master only: approve a sign-up, or reject / revoke it. Returns the member's new summary. */
+export async function decideMember(id: string, action: 'approve' | 'reject'): Promise<MemberSummary | null> {
+  if (!UUID_RE.test(id)) throw new Error('잘못된 회원 ID입니다.');
+  const res = await apiFetch<{ member?: MemberSummary | null }>(
+    `/api/admin/members/${encodeURIComponent(id)}/${action}`,
+    { method: 'POST' },
+  );
+  return res.member ?? null;
 }
 
 export async function callScanAi(payload: {

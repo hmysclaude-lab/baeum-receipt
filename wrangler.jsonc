@@ -19,6 +19,7 @@
   },
   "vars": {
     "APP_ENV": "production",
+    "MASTER_EMAILS": "hotdeli88@gmail.com",
     "ANTHROPIC_DEFAULT_MODEL": "claude-opus-5-5",
     "VERTEX_LOCATION": "global",
     "VERTEX_PRIMARY_MODEL": "gemini-4-neon",

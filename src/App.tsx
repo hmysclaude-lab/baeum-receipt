@@ -38,10 +38,12 @@ import {
 } from './lib/modelCatalog.ts';
 import { getCurriculumIndex, loadCurriculumCore } from './lib/curriculum.ts';
 import { DIFF_META } from './lib/variant.ts';
+import { accessStateMessage, accessStateTitle } from './lib/access.ts';
 import {
   clearLocalStudentCache,
   deleteShortTermPhoto,
   fetchAiStatus,
+  fetchMembers,
   nextReceiptSerial,
   saveTeacherPreferences,
   uploadShortTermPhoto,
@@ -158,6 +160,8 @@ const NAV_ITEMS: ReadonlyArray<{
 
 function TeacherWorkspaceApp() {
   const [nav, setNav] = useState<NavTab>('home');
+  // Master only: number of sign-ups waiting for approval (null = unknown / not master)
+  const [pendingMemberCount, setPendingMemberCount] = useState<number | null>(null);
   const [core, setCore] = useState<CurriculumCoreData | null>(null);
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>(DEFAULT_AI_STATUS);
   const [userEmail, setUserEmail] = useState<string | null>(null);
@@ -231,6 +235,26 @@ function TeacherWorkspaceApp() {
       // Keep previous status snapshot on transient network errors
     }
   }, []);
+
+  // Master sessions: load how many sign-ups wait for approval (shown as a banner outside Settings)
+  const masterSignedIn = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
+  useEffect(() => {
+    if (!masterSignedIn) {
+      setPendingMemberCount(null);
+      return;
+    }
+    let cancelled = false;
+    fetchMembers()
+      .then((r) => {
+        if (!cancelled) setPendingMemberCount(r.pendingCount);
+      })
+      .catch(() => {
+        // Non-critical: the Settings panel shows its own load error
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [masterSignedIn, userEmail]);
 
   useEffect(() => {
     const callbackError = consumeOAuthErrorFromUrl();
@@ -734,6 +758,8 @@ function TeacherWorkspaceApp() {
   };
 
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
+  const isMasterSession = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
+  const showPendingMembers = isMasterSession && (pendingMemberCount ?? 0) > 0 && nav !== 'settings';
   const accountLabelFull = userDisplayName || (userEmail ? userEmail.split('@')[0] : '');
   const accountLabelShort = accountLabelFull.length > 10 ? `${accountLabelFull.slice(0, 9)}…` : accountLabelFull;
   const activeModelSummary =
@@ -992,7 +1018,7 @@ function TeacherWorkspaceApp() {
         </header>
 
         <main className="main-content">
-          {(oauthError || isUnauthorizedAccount) && (
+          {(oauthError || isUnauthorizedAccount || showPendingMembers) && (
             <div className="auth-banner-stack">
               {oauthError && (
                 <Banner
@@ -1009,18 +1035,48 @@ function TeacherWorkspaceApp() {
                 <Banner
                   status="warning"
                   role="alert"
-                  title="승인 대기 중인 Google 계정입니다"
-                  description={`현재 로그인된 계정(${userEmail})은 아직 승인된 교사 목록에 없습니다. 관리자에게 승인을 요청하거나 승인된 Google 계정으로 전환해 주세요.`}
+                  title={accessStateTitle(aiStatus.accessState)}
+                  description={`${userEmail} — ${accessStateMessage(aiStatus.accessState)}`}
                   endContent={
                     <div className="auth-banner-actions">
+                      {aiStatus.accessState !== 'rejected' && (
+                        <Button
+                          label="승인 상태 확인"
+                          variant="primary"
+                          size="md"
+                          onClick={() => void refreshStatus()}
+                        />
+                      )}
                       <Button
                         label="다른 계정으로 로그인"
-                        variant="primary"
+                        variant={aiStatus.accessState === 'rejected' ? 'primary' : 'secondary'}
                         size="md"
                         isLoading={authBusy}
                         onClick={handleQuickGoogleLogin}
                       />
                       <Button label="로그아웃" variant="secondary" size="md" onClick={handleSignOut} />
+                    </div>
+                  }
+                />
+              )}
+              {showPendingMembers && (
+                <Banner
+                  status="info"
+                  title={`가입 승인 대기 ${pendingMemberCount}명`}
+                  description="새로 가입한 선생님 계정이 마스터 승인을 기다리고 있습니다."
+                  endContent={
+                    <div className="auth-banner-actions">
+                      <Button
+                        label="승인하러 가기"
+                        variant="primary"
+                        size="md"
+                        onClick={() => {
+                          setNav('settings');
+                          window.setTimeout(() => {
+                            document.getElementById('member-approval')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }, 80);
+                        }}
+                      />
                     </div>
                   }
                 />
@@ -1145,6 +1201,7 @@ function TeacherWorkspaceApp() {
                   onRefreshStatus={refreshStatus}
                   onSignOut={handleSignOut}
                   onToast={showToast}
+                  onPendingCountChange={setPendingMemberCount}
                 />
               )}
             </>

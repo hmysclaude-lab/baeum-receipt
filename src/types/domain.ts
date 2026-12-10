@@ -416,9 +416,28 @@ export interface StoredReceipt {
   createdAt: string;
 }
 
+/** A signed-in account's own access state (GET /api/access/status). */
+export type AccountAccessState = 'approved' | 'pending' | 'rejected' | 'unconfirmed';
+
+/** One sign-up as the master sees it in the member approval list (GET /api/admin/members). */
+export interface MemberSummary {
+  id: string;
+  email: string;
+  name: string | null;
+  providers: string[];
+  createdAt: string | null;
+  lastSignInAt: string | null;
+  state: 'approved' | 'pending' | 'rejected';
+  role: 'master' | 'teacher' | null;
+  source: 'master-role' | 'master-email' | 'approved' | 'allowlist' | null;
+  decidedAt: string | null;
+}
+
 export interface AiProviderStatus {
   mode: 'live' | 'local-offline';
   authState?: 'authorized' | 'unauthorized' | 'signed_out' | 'network_error';
+  /** Set when authState is 'unauthorized': why the signed-in account cannot use the app yet. */
+  accessState?: AccountAccessState;
   userRole?: 'master' | 'teacher';
   userEmail?: string;
   preferences?: TeacherPreferences;

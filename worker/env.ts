@@ -6,6 +6,9 @@ export interface WorkerEnv {
   SUPABASE_SERVICE_ROLE_KEY?: string;
   // Teacher authorization guard (prevents throwaway public signups from draining operator AI pool)
   ALLOWED_TEACHER_EMAILS?: string;
+  // Master accounts by verified email (comma-separated). A confirmed sign-up with one of these
+  // emails is approved as master immediately. Relies on Supabase "Confirm email" staying ON.
+  MASTER_EMAILS?: string;
   // Tier 1: Operator Anthropic Console (free / promotional credits)
   ANTHROPIC_API_KEY?: string;
   ANTHROPIC_DEFAULT_MODEL?: string;

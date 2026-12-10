@@ -3,6 +3,7 @@ import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, verifyTeacherAu
 import { buildSecurityHeaders, jsonResponse, readBodyCapped, redactPublicTokens } from './securityHeaders.ts';
 import { handleAiRoute } from './routes/ai.ts';
 import { handleSettingsRoute } from './routes/settings.ts';
+import { handleAccessRoute, handleAdminMembersRoute } from './routes/members.ts';
 import { handlePublicReceiptRoute, handleTeacherReceiptsRoute } from './routes/receipts.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
 
@@ -85,6 +86,16 @@ export default {
         const settingsSub = matchPrefix(pathname, '/api/settings');
         if (settingsSub !== null) {
           return await handleSettingsRoute(request, env, settingsSub || '/');
+        }
+
+        const accessSub = matchPrefix(pathname, '/api/access');
+        if (accessSub !== null) {
+          return await handleAccessRoute(request, env, accessSub || '/');
+        }
+
+        const adminMembersSub = matchPrefix(pathname, '/api/admin/members');
+        if (adminMembersSub !== null) {
+          return await handleAdminMembersRoute(request, env, adminMembersSub);
         }
 
         if (pathname.startsWith('/api/public/receipts/')) {
