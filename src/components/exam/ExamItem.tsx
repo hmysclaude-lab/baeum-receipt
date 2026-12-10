@@ -138,6 +138,9 @@ export interface ExamChoicesProps {
   disabled?: boolean;
   /** Accessible name of the group. */
   label?: string;
+  // STUB(sheet): leaf 1.2.1 — declared and may be passed; `ExamChoices` does not read it yet.
+  /** Marks only (① ② ③ ④ ⑤) for a pad whose sheet already prints the choice texts. */
+  marksOnly?: boolean;
 }
 
 /** ①~⑤ the student or teacher picks (radio group), laid out like the printed ones. */

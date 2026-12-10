@@ -1,4 +1,5 @@
 import type { VariantResponseKind, VariantStroke } from '../../types/domain.ts';
+import type { SheetLayout, SheetNote, SheetRefusal } from '../sheet/types.ts';
 
 /**
  * Live solution protocol — shared by the Durable Object (worker/live/receiptRoom.ts), the browser client
@@ -66,6 +67,11 @@ export interface LiveItemState {
 export interface LiveRoomState {
   items: Partial<Record<LiveItemKey, LiveItemState>>;
   revealAnswers: boolean;
+  // STUB(sheet): leaf 1.2.5 — declared; the room does not send `sheets` or `sheetOpen` yet.
+  /** The item printed on a slot's paper (src/lib/sheet). A slot without one is blank paper. */
+  sheets?: Partial<Record<LiveItemKey, SheetNote>>;
+  /** Slots whose note may still take a sheet. */
+  sheetOpen?: LiveItemKey[];
 }
 
 /** Edit operations. `author`/`t0`/`t1` on strokes are stamped by the server, never trusted from a client. */
@@ -92,7 +98,11 @@ export interface LiveCursor {
 /* ------------------------------------------------------------------ client → server */
 
 export type ClientMsg =
-  | { t: 'op'; cid: string; op: LiveOp }
+  // STUB(sheet): leaf 1.2.5 — `sv` and the `sheet` proposal are declared; `parseClientMsg` does not read them yet.
+  /** `sv`: the version of the sheet this client draws on; absent when it draws none. */
+  | { t: 'op'; cid: string; op: LiveOp; sv?: number }
+  /** A sheet proposed for a note that never held ink: the numbers only, the room prints its own copy of the item. */
+  | { t: 'sheet'; item: LiveItemKey; v: number; hash: string; layout: SheetLayout }
   | { t: 'cursor'; item: LiveItemKey; x: number; y: number }
   | { t: 'cursor-hide' }
   /** Student only. */
@@ -122,6 +132,9 @@ export type ServerMsg =
   | { t: 'cursor'; from: string; by: LiveRole; item: LiveItemKey; x: number; y: number }
   | { t: 'cursor-hide'; from: string }
   | { t: 'reveal'; value: boolean }
+  // STUB(sheet): leaf 1.2.5 — declared; the room does not send it yet.
+  /** The note's sheet, decided once by the room. `sheet: null` with a `reason`: the note stays blank paper. */
+  | { t: 'sheet'; item: LiveItemKey; sheet: SheetNote | null; reason?: SheetRefusal }
   | { t: 'error'; reason: string }
   | { t: 'pong'; serverNow: number };
 

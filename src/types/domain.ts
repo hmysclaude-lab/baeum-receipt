@@ -1,4 +1,5 @@
 import type { FigureSpec } from '../lib/figure/spec.ts';
+import type { SheetNote } from '../lib/sheet/types.ts';
 
 export type SchoolLevel = 'elementary' | 'middle' | 'high';
 export type HStepsStage = 'scan' | 'express' | 'feedback' | 'reflect';
@@ -52,6 +53,13 @@ export interface VariantAttemptState {
   selfVerdict?: 'correct' | 'wrong' | null;
   checkedAt?: string | null;
   strokes: VariantStroke[];
+  /**
+   * The item printed on the practice pad's paper, frozen with the first stroke (src/lib/sheet). Absent: blank
+   * paper, which is also what every pad written on before the sheet keeps.
+   */
+  sheet?: SheetNote;
+  /** Pages of a practice pad that has a sheet. */
+  pages?: number;
 }
 
 export interface OfficialCourse {

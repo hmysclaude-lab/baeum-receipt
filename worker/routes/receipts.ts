@@ -20,6 +20,8 @@ import {
   sanitizeAnswerKey,
 } from './live.ts';
 import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
+import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
+import type { SheetItem } from '../../src/lib/sheet/types.ts';
 import { atiEnabled } from '../ati/config.ts';
 import { atiUnitOf, closeAtiLinkIfUnused, ensureAtiLink, loadAtiSettings } from '../ati/links.ts';
 import { loadAtiDashboardLookup, publicAtiInfo } from './ati.ts';
@@ -247,6 +249,19 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
   }
 
   return out;
+}
+
+/**
+ * What a receipt prints on the sheet of one pad slot, for the room (worker/live/receiptRoom.ts): the stored
+ * snapshot through `pickStudentSafeSnapshot`, then `sheetItemFromSnapshot`.
+ * null: the receipt has no such item. Throws when the row cannot be read.
+ */
+// STUB(sheet): leaf 1.2.5 — final signature; reads nothing yet and answers "no such item".
+export async function loadSheetItemForReceipt(env: WorkerEnv, receiptId: string, slot: LiveItemKey): Promise<SheetItem | null> {
+  void env;
+  void receiptId;
+  void slot;
+  return null;
 }
 
 const PUBLIC_RECEIPT_HEADERS = {

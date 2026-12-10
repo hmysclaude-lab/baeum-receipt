@@ -1,5 +1,6 @@
 import { getAccessToken } from './supabase.ts';
 import type { ClientMsg, LiveItemKey, LiveLogEntry, LiveRoomState, ServerMsg } from './live/protocol.ts';
+import type { SheetItem } from './sheet/types.ts';
 
 /**
  * REST side of live solutions (teacher inbox, workspace + replay log, tickets; student HTTP fallback).
@@ -45,6 +46,9 @@ export interface LiveWorkspace {
   state: LiveRoomState;
   /** Append-only edit history for replay (`buildReplay`). */
   log: LiveLogEntry[];
+  // STUB(sheet): leaf 1.2.5 — declared; the workspace route does not send it yet.
+  /** What this receipt would print on a sheet, per slot (the room's own copy from the whitelisted snapshot). */
+  sheetItems?: Partial<Record<LiveItemKey, SheetItem>>;
 }
 
 export class LiveApiError extends Error {

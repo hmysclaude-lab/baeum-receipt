@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import type { VariantStroke, VariantStrokePoint } from '../../types/domain.ts';
+import type { SheetNote } from '../../lib/sheet/types.ts';
 import {
   AUTO_SWITCH_TOOLS,
   ERASER_SIZE_DEFAULT,
@@ -138,6 +139,11 @@ export interface VariantScratchpadCanvasProps {
   onPenOnlyChange?: (next: boolean) => void;
   /** Accessible label override for the canvas. */
   ariaLabel?: string;
+  // STUB(sheet): leaf 1.2.1 — the two props are declared and may be passed; the pad does not read them yet.
+  /** The item printed on the paper. With it: 5:3 pages, transparent canvas, `height` ignored. */
+  sheet?: SheetNote | null;
+  /** File name without extension for 「그림으로 저장」. */
+  exportName?: string;
 }
 
 /* Stored strokes live in a fixed 1000 × 600 space per page so every saved stroke renders the same at any canvas size. */

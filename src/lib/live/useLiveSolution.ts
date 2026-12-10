@@ -15,6 +15,7 @@ import {
   type StudentAnswer,
 } from './protocol.ts';
 import { applyLiveOp, canModify, diffStrokes } from './reducer.ts';
+import type { SheetNote, SheetProposal, SheetRefusal } from '../sheet/types.ts';
 
 /**
  * React binding for one live receipt room (student or teacher).
@@ -71,7 +72,21 @@ export interface LiveSolutionApi {
   setVerdict: (item: LiveItemKey, verdict: 'correct' | 'wrong' | null) => void;
   /** Teacher only. */
   setReveal: (value: boolean) => void;
+  /** The sheet printed on this slot's paper, as the room decided it; null when the slot has none. */
+  sheetOf: (item: LiveItemKey) => SheetNote | null;
+  /** 'unknown' until the first hello; 'open' may still take a sheet; 'blank' stays blank paper. */
+  sheetStateOf: (item: LiveItemKey) => 'unknown' | 'open' | 'sheet' | 'blank';
+  proposeSheet: (item: LiveItemKey, proposal: SheetProposal) => void;
+  /** The room's last refusal of my proposal for this slot. */
+  sheetRefusalOf: (item: LiveItemKey) => SheetRefusal | null;
 }
+
+// STUB(sheet): leaf 1.2.5 — the four sheet members of LiveSolutionApi with their final signatures. Until the
+// room speaks the sheet messages every slot is blank paper: no sheet, nothing to propose, nothing refused.
+const stubSheetOf = (_item: LiveItemKey): SheetNote | null => null;
+const stubSheetStateOf = (_item: LiveItemKey): 'unknown' | 'open' | 'sheet' | 'blank' => 'blank';
+const stubProposeSheet = (_item: LiveItemKey, _proposal: SheetProposal): void => {};
+const stubSheetRefusalOf = (_item: LiveItemKey): SheetRefusal | null => null;
 
 interface PendingOp {
   cid: string;
@@ -189,6 +204,9 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
           break;
         case 'reveal':
           if (cur) commitConfirmed({ ...cur, revealAnswers: msg.value });
+          break;
+        case 'sheet':
+          // STUB(sheet): leaf 1.2.5 — the room does not send this yet; ignored so the switch stays complete.
           break;
         case 'error':
           setLastError(REJECT_TEXT[msg.reason] || '실시간 연결이 종료되었어요. 새로고침해 주세요.');
@@ -392,5 +410,9 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     submit,
     setVerdict,
     setReveal,
+    sheetOf: stubSheetOf,
+    sheetStateOf: stubSheetStateOf,
+    proposeSheet: stubProposeSheet,
+    sheetRefusalOf: stubSheetRefusalOf,
   };
 }
