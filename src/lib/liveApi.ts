@@ -29,6 +29,8 @@ export interface SubmissionSummary {
   shareEnabled: boolean;
   memoEnabled: boolean;
   revealAnswers: boolean;
+  /** Pads are case notes shared with the same student's other receipts. */
+  shared: boolean;
   items: SubmissionItemSummary[];
 }
 

@@ -380,4 +380,9 @@
     border: 0;
     max-width: 100%;
   }
+  .sr-stage-tabs-shell,
+  .sr-problem-dock,
+  .sr-answer-bar {
+    display: none !important;
+  }
 }

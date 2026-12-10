@@ -188,6 +188,7 @@ export interface InkMemory {
   highlighterWidth?: number;
   paper?: PaperMode;
   eraserSize?: number;
+  penOnly?: boolean;
 }
 
 function storage(): Storage | null {
@@ -221,6 +222,7 @@ export function readInkMemory(): InkMemory {
     ) {
       out.eraserSize = value.eraserSize;
     }
+    if (typeof value.penOnly === 'boolean') out.penOnly = value.penOnly;
     return out;
   } catch {
     return {};

@@ -131,7 +131,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 6px 14px;
   border: 1px solid color-mix(in srgb, var(--atx-accent) 40%, var(--atx-line));
   border-radius: 10px;
@@ -164,6 +164,8 @@
   cursor: crosshair;
   outline: none;
 }
+.atx-pad-canvas[data-pen-only="true"] { touch-action: pan-y; }
+.atx-pad-canvas[data-pen-only="true"][data-zoomed="true"] { touch-action: none; }
 .atx-pad-canvas:focus-visible { box-shadow: inset 0 0 0 2px var(--atx-accent); }
 .atx-pad-canvas[data-tool="hand"] { cursor: grab; }
 .atx-pad-canvas[data-tool="hand"][data-panning] { cursor: grabbing; }
@@ -211,8 +213,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 38px;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 9px;
@@ -224,6 +228,25 @@
 .atx-pad-toolbar button:hover:not(:disabled) { background: var(--atx-hover); }
 .atx-pad-toolbar button[data-active="true"] { background: var(--atx-soft); color: var(--atx-accent); }
 .atx-pad-toolbar button:disabled { cursor: default; opacity: 0.38; }
+
+.atx-pad-toolbar button.atx-pad-pen-only-btn {
+  width: auto;
+  padding: 0 10px;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 700;
+}
+.atx-pad-toolbar button.atx-pad-pen-only-btn[data-active="true"] {
+  background: var(--atx-accent);
+  color: var(--atx-surface);
+}
+.atx-pad-toolbar button.atx-pad-pen-only-btn[data-active="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--atx-accent) 90%, #000000);
+}
+.atx-pad-pen-only-label {
+  line-height: 1;
+}
 
 /* The pen and highlighter show their current colour (ink-color-keys.css). */
 .atx-pad-tool-ink {
@@ -708,10 +731,11 @@
   .atx-pad-controls-toggle[aria-expanded="true"] { background: var(--atx-accent); color: var(--atx-surface); }
 
   .atx-pad-toolbar { top: 8px; max-width: calc(100% - 16px); padding: 4px; }
-  .atx-pad-toolbar button { width: 40px; height: 40px; }
+  .atx-pad-toolbar button { min-width: 44px; min-height: 44px; width: 44px; height: 44px; }
+  .atx-pad-toolbar button.atx-pad-pen-only-btn { width: auto; padding: 0 10px; }
   .atx-pad-more { right: 8px; }
   .atx-pad-panel,
-  .atx-pad-help { top: 58px; }
+  .atx-pad-help { top: 62px; }
 }
 
 @media (max-width: 480px) {
@@ -721,11 +745,36 @@
     gap: 1px;
   }
   .atx-pad-toolbar button {
-    width: 34px;
-    height: 36px;
+    min-width: 44px;
+    min-height: 44px;
+    width: 44px;
+    height: 44px;
+  }
+  .atx-pad-toolbar button.atx-pad-pen-only-btn {
+    width: auto;
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 11.5px;
   }
   .atx-pad-toolbar .atx-pad-divider {
     margin: 6px 2px;
+  }
+}
+
+@media (max-width: 440px) {
+  .atx-pad-toolbar {
+    gap: 0;
+  }
+  .atx-pad-toolbar .atx-pad-divider {
+    margin: 8px 1px;
+  }
+  .atx-pad-toolbar button.atx-pad-pen-only-btn {
+    width: 44px;
+    padding: 0;
+    gap: 0;
+  }
+  .atx-pad-toolbar .atx-pad-pen-only-label {
+    display: none;
   }
 }
 

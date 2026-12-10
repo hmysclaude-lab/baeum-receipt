@@ -21,7 +21,7 @@ import { gateFigure } from './figure/gate.ts';
 import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
 import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
-import type { LiveItemKey, ReceiptAnswerKey } from './live/protocol.ts';
+import type { LiveItemKey, ReceiptAnswerKey, ReceiptSibling } from './live/protocol.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
 const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
@@ -794,6 +794,8 @@ export interface PublicReceiptLiveInfo {
   /** Direct Worker WebSocket URL (re.atimath.app goes through Vercel, which does not pass WebSockets). */
   wsUrl: string;
   revealAnswers: boolean;
+  /** Notes shared with the same student's other receipts (case notes). */
+  shared?: boolean;
 }
 
 export async function issueShareableReceipt(params: {
@@ -895,6 +897,8 @@ export async function fetchPublicReceipt(token: string): Promise<{
   studentChecks: Record<string, boolean>;
   expiresAt: string;
   live?: PublicReceiptLiveInfo;
+  /** Same student's shared receipts for the stage tabs (S→E→F→R), current one included. */
+  siblings?: ReceiptSibling[];
 } | null> {
   const normToken = normalizeClientReceiptToken(token);
   // Check local preview receipts first (honoring shareEnabled & expiresAt)

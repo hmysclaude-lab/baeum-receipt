@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { CalendarClock, CheckCircle2, Eye, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Eye, Link2, NotebookPen, Plus, Trash2 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
@@ -7,7 +7,14 @@ import type { CurriculumCoreData, HStepsStage, StudentCase, SupportLevel } from 
 import type { SubmissionSummary } from '../lib/liveApi.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../lib/reviewQueue.ts';
 import { MathText } from './MathText.tsx';
-import { formatShortDateTime, isRecentlyWriting, stageLabel } from './live/liveStatus.ts';
+import { formatShortDateTime } from './live/liveStatus.ts';
+import {
+  computeSharedNoteLabel,
+  sortReceiptsByStage,
+  stageTabLabel,
+  submissionNeedsReviewCount,
+  submissionStatusBadge,
+} from './live/CaseSolutionsView.tsx';
 import '../styles/live.css';
 
 export function CasesView({
@@ -15,6 +22,7 @@ export function CasesView({
   cases,
   submissions = [],
   onOpenCase,
+  onOpenCaseSolutions,
   onOpenLiveSolution,
   onCreateNewCase,
   onUpdateCaseById,
@@ -24,6 +32,7 @@ export function CasesView({
   cases: StudentCase[];
   submissions?: SubmissionSummary[];
   onOpenCase: (c: StudentCase, stage?: HStepsStage) => void;
+  onOpenCaseSolutions?: (c: StudentCase, initialReceiptId?: string) => void;
   onOpenLiveSolution?: (receiptId: string, summary: SubmissionSummary) => void;
   onCreateNewCase: () => void;
   onUpdateCaseById: (id: string, updater: (prev: StudentCase) => StudentCase) => void;
@@ -42,6 +51,9 @@ export function CasesView({
       const list = map.get(s.caseId) ?? [];
       list.push(s);
       map.set(s.caseId, list);
+    }
+    for (const [k, list] of map.entries()) {
+      map.set(k, sortReceiptsByStage(list));
     }
     return map;
   }, [submissions]);
@@ -154,6 +166,15 @@ export function CasesView({
                 </div>
 
                 <div className="case-record-actions">
+                  {caseReceipts.length > 0 && onOpenCaseSolutions && (
+                    <Button
+                      label={`학생 풀이 (${caseReceipts.length})`}
+                      variant="secondary"
+                      size="lg"
+                      icon={<NotebookPen size={15} />}
+                      onClick={() => onOpenCaseSolutions(c)}
+                    />
+                  )}
                   <Button
                     label={`1주 후 재확인 (${c.followups.length})`}
                     variant="secondary"
@@ -199,25 +220,49 @@ export function CasesView({
                 </div>
               )}
 
-              {caseReceipts.length > 0 && onOpenLiveSolution && (
+              {caseReceipts.length > 0 && (onOpenCaseSolutions || onOpenLiveSolution) && (
                 <div className="case-receipts-strip">
-                  <span className="case-receipts-title">발급한 학생 풀이 영수증 ({caseReceipts.length})</span>
+                  <div className="case-receipts-head">
+                    <div className="case-receipts-head-meta">
+                      <span className="case-receipts-title">
+                        학생 풀이 영수증 ({caseReceipts.length})
+                      </span>
+                      {(() => {
+                        const reviewCnt = caseReceipts.reduce(
+                          (acc, r) => acc + submissionNeedsReviewCount(r),
+                          0,
+                        );
+                        return reviewCnt > 0 ? (
+                          <Badge label={`확인 필요 ${reviewCnt}`} variant="warning" />
+                        ) : null;
+                      })()}
+                    </div>
+                    {onOpenCaseSolutions && (
+                      <Button
+                        label="단계 탭으로 보기"
+                        variant="secondary"
+                        size="sm"
+                        icon={<NotebookPen size={14} />}
+                        onClick={() => onOpenCaseSolutions(c)}
+                      />
+                    )}
+                  </div>
                   <div className="case-receipts-list">
                     {caseReceipts.map((r) => {
-                      const submitted = r.items.some((it) => it.submitCount > 0 || Boolean(it.submittedAt));
-                      const writing = r.items.some((it) => isRecentlyWriting(it.lastStudentAt));
+                      const status = submissionStatusBadge(r);
+                      const sharedLabel = computeSharedNoteLabel(r, caseReceipts);
                       return (
                         <div key={r.receiptId} className="case-receipt-item">
                           <div className="case-receipt-meta">
+                            <span className="meta-tag">{stageTabLabel(r.stage)}</span>
                             <strong>{r.serialNo}</strong>
-                            <span className="meta-tag muted">{stageLabel(r.stage)}</span>
                             <span className="hint">{formatShortDateTime(r.createdAt)}</span>
-                            {writing ? (
-                              <Badge label="작성 중" variant="info" />
-                            ) : submitted ? (
-                              <Badge label="제출됨" variant="success" />
-                            ) : (
-                              <Badge label="작성 전" variant="neutral" />
+                            <Badge label={status.label} variant={status.variant} />
+                            {sharedLabel && (
+                              <span className="shared-note-pill is-compact">
+                                <Link2 size={11} aria-hidden="true" />
+                                <span>{sharedLabel}</span>
+                              </span>
                             )}
                           </div>
                           <Button
@@ -225,7 +270,10 @@ export function CasesView({
                             variant="secondary"
                             size="md"
                             icon={<Eye size={14} />}
-                            onClick={() => onOpenLiveSolution(r.receiptId, r)}
+                            onClick={() => {
+                              if (onOpenCaseSolutions) onOpenCaseSolutions(c, r.receiptId);
+                              else onOpenLiveSolution?.(r.receiptId, r);
+                            }}
                           />
                         </div>
                       );

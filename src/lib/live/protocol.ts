@@ -145,8 +145,35 @@ export interface LiveRoomMeta {
   expiresAt: string;
   memoEnabled: boolean;
   revealAnswers: boolean;
+  /** The receipt's pad slots, as the browser knows them. */
   items: LiveItemKey[];
   answerKey: ReceiptAnswerKey | null;
+  /**
+   * Slot → note in the room. A case-scoped room (one per student case) shares a note between receipts:
+   * `problem` for the core problem (S·E·F), `variant:<hash>` per reconstructed problem. Omitted = slot name
+   * (receipt-scoped rooms, including receipts issued before case notes).
+   */
+  notes?: Partial<Record<LiveItemKey, string>>;
+  /**
+   * Case-scoped rooms only: the student case. Before a note would be deleted, the room re-reads the case's
+   * active receipts from the DB, so a receipt that was issued but never opened still keeps its notes.
+   */
+  caseId?: string;
+}
+
+/** Per-receipt pad status shown on the student's stage tabs. */
+export type ReceiptPadStatus = 'none' | 'writing' | 'submitted';
+
+/** Another receipt of the same student case, for the student's stage tabs. */
+export interface ReceiptSibling {
+  token: string;
+  url: string;
+  stage: 'scan' | 'express' | 'feedback' | 'reflect';
+  serialNo: string;
+  issuedAt: string;
+  current: boolean;
+  hasPad: boolean;
+  status: ReceiptPadStatus;
 }
 
 /* ------------------------------------------------------------------ validation */

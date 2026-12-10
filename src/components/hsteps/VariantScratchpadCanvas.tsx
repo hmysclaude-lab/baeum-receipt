@@ -27,6 +27,7 @@ import {
   MousePointer2,
   Palette,
   PenLine,
+  PenTool,
   Redo2,
   Rows3,
   Square,
@@ -111,6 +112,10 @@ export interface VariantScratchpadCanvasProps {
   defaultPenColor?: string;
   /** Read-only viewer mode (e.g. replay): hides editing toolbars while keeping paper/zoom/fullscreen. */
   readOnly?: boolean;
+  /** Pen-only mode (Apple Pencil / S-Pen): when true, only pen/mouse draws and touch scrolls/pinches. */
+  penOnly?: boolean;
+  /** Called when pen-only mode changes via toolbar toggle or first stylus auto-detection. */
+  onPenOnlyChange?: (next: boolean) => void;
   /** Accessible label override for the canvas. */
   ariaLabel?: string;
 }
@@ -573,10 +578,17 @@ export function VariantScratchpadCanvas({
   onCursorLeave,
   defaultPenColor,
   readOnly = false,
+  penOnly,
+  onPenOnlyChange,
   ariaLabel,
 }: VariantScratchpadCanvasProps) {
   const memory = useState(readInkMemory)[0];
   const nonEditable = disabled || readOnly;
+  const isControlledPenOnly = typeof penOnly === 'boolean';
+  const [penOnlyState, setPenOnlyState] = useState<boolean>(() =>
+    isControlledPenOnly ? penOnly : memory.penOnly ?? false,
+  );
+  const penOnlyActive = isControlledPenOnly ? penOnly : penOnlyState;
   const [tool, setTool] = useState<PadTool>('pen');
   const [penColor, setPenColor] = useState<string>(() => defaultPenColor ?? memory.penColor ?? PEN_COLORS[0]);
   const [highlighterColor, setHighlighterColor] = useState<string>(memory.highlighterColor ?? HIGHLIGHTER_COLORS[0]);
@@ -615,7 +627,10 @@ export function VariantScratchpadCanvas({
   const gestureRef = useRef<Gesture | null>(null);
   const touchesRef = useRef(new Map<number, { x: number; y: number }>());
   const penDownRef = useRef(false);
-  const penSeenRef = useRef(false);
+  const hasSavedPenOnlyRef = useRef(typeof memory.penOnly === 'boolean');
+  const penOnlyTouchedByUserRef = useRef(false);
+  const penOnlyActiveRef = useRef(penOnlyActive);
+  penOnlyActiveRef.current = penOnlyActive;
   const eraserCursorRef = useRef<Pt | null>(null);
   const textEditorRef = useRef<TextEditorState | null>(null);
   const fontFamilyRef = useRef('"Pretendard", "Noto Sans KR", sans-serif');
@@ -627,6 +642,35 @@ export function VariantScratchpadCanvas({
   );
   const canEditStrokeRef = useRef(canEditStroke);
   canEditStrokeRef.current = canEditStroke;
+
+  const setPenOnlyMode = useCallback(
+    (next: boolean, source: 'user' | 'auto') => {
+      if (source === 'user') penOnlyTouchedByUserRef.current = true;
+      hasSavedPenOnlyRef.current = true;
+      penOnlyActiveRef.current = next;
+      writeInkMemory({ penOnly: next });
+      if (!isControlledPenOnly) setPenOnlyState(next);
+      onPenOnlyChange?.(next);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent<boolean>('baeum:scratchpad-pen-only', { detail: next }));
+      }
+    },
+    [isControlledPenOnly, onPenOnlyChange],
+  );
+
+  useEffect(() => {
+    if (isControlledPenOnly || typeof window === 'undefined') return;
+    const onSync = (event: Event) => {
+      const detail = (event as CustomEvent<boolean>).detail;
+      if (typeof detail === 'boolean') {
+        hasSavedPenOnlyRef.current = true;
+        penOnlyActiveRef.current = detail;
+        setPenOnlyState(detail);
+      }
+    };
+    window.addEventListener('baeum:scratchpad-pen-only', onSync);
+    return () => window.removeEventListener('baeum:scratchpad-pen-only', onSync);
+  }, [isControlledPenOnly]);
 
   const setTextEditor = (next: TextEditorState | null) => {
     textEditorRef.current = next;
@@ -1089,13 +1133,13 @@ export function VariantScratchpadCanvas({
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     lastActivePad = padId;
     const canvas = canvasRef.current;
-    canvas?.focus({ preventScroll: true });
     if (e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (penDownRef.current) return; // palm resting while the stylus writes
       if (touchesRef.current.size === 2) {
         const [a, b] = [...touchesRef.current.entries()];
         abortGesture();
+        e.preventDefault();
         const v = viewRef.current;
         const mid = screenPoint((a[1].x + b[1].x) / 2, (a[1].y + b[1].y) / 2);
         gestureRef.current = {
@@ -1109,7 +1153,30 @@ export function VariantScratchpadCanvas({
         return;
       }
       if (touchesRef.current.size > 2) return;
+      if (penOnlyActiveRef.current) {
+        // Pen-only mode: single finger scrolls the page/paper at 100% zoom and pans while zoomed in; never draws.
+        if (viewRef.current.zoom > 1.01) {
+          e.preventDefault();
+          try {
+            canvas?.setPointerCapture(e.pointerId);
+          } catch {
+            /* capture unsupported */
+          }
+          const v = viewRef.current;
+          gestureRef.current = {
+            kind: 'pan',
+            id: e.pointerId,
+            cx0: e.clientX,
+            cy0: e.clientY,
+            panX0: v.panX,
+            panY0: v.panY,
+          };
+          setPanning(true);
+        }
+        return;
+      }
     }
+    canvas?.focus({ preventScroll: true });
     if (gestureRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
     e.preventDefault();
@@ -1117,7 +1184,15 @@ export function VariantScratchpadCanvas({
     if (panel || moreOpen || helpOpen) closePopovers();
     if (e.pointerType === 'pen') {
       penDownRef.current = true;
-      penSeenRef.current = true;
+      if (
+        !nonEditable &&
+        !penOnlyActiveRef.current &&
+        !hasSavedPenOnlyRef.current &&
+        !penOnlyTouchedByUserRef.current &&
+        !isControlledPenOnly
+      ) {
+        setPenOnlyMode(true, 'auto');
+      }
     }
     try {
       canvas?.setPointerCapture(e.pointerId);
@@ -1127,8 +1202,6 @@ export function VariantScratchpadCanvas({
 
     let active: PadTool = effectiveTool;
     if (e.pointerType === 'mouse' && e.button === 1) active = 'hand';
-    // Once a stylus has written, a lone finger moves the page instead of drawing (palm-safe).
-    if (e.pointerType === 'touch' && penSeenRef.current && active !== 'select') active = 'hand';
     if (nonEditable && active !== 'hand') return;
 
     const p = toNorm(e.clientX, e.clientY);
@@ -1208,7 +1281,12 @@ export function VariantScratchpadCanvas({
     if (e.pointerType === 'touch' && touchesRef.current.has(e.pointerId)) {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
-    if (!nonEditable && onCursorMove && gestureRef.current?.kind !== 'pinch') {
+    if (
+      !nonEditable &&
+      onCursorMove &&
+      gestureRef.current?.kind !== 'pinch' &&
+      !(e.pointerType === 'touch' && penOnlyActiveRef.current)
+    ) {
       const cp = toNorm(e.clientX, e.clientY, true);
       onCursorMove(cp.x, cp.y);
     }
@@ -1422,6 +1500,37 @@ export function VariantScratchpadCanvas({
     const handler = (e: WheelEvent) => wheelRef.current(e);
     canvas.addEventListener('wheel', handler, { passive: false });
     return () => canvas.removeEventListener('wheel', handler);
+  }, []);
+
+  /* iPadOS Safari / mobile touch coordination for pen-only mode:
+     prevent browser scroll/zoom for stylus touches, 2-finger pinch, zoomed pan, or when pen-only is off;
+     leave 1-finger direct touch at 100% zoom uncancelled so native page/paper scroll stays smooth. */
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const handleTouch = (event: TouchEvent) => {
+      if (!penOnlyActiveRef.current || viewRef.current.zoom > 1.01) {
+        if (event.cancelable) event.preventDefault();
+        return;
+      }
+      if (event.touches.length >= 2) {
+        if (event.cancelable) event.preventDefault();
+        return;
+      }
+      for (let i = 0; i < event.touches.length; i++) {
+        const touch = event.touches[i] as Touch & { touchType?: string };
+        if (touch.touchType === 'stylus') {
+          if (event.cancelable) event.preventDefault();
+          return;
+        }
+      }
+    };
+    canvas.addEventListener('touchstart', handleTouch, { passive: false });
+    canvas.addEventListener('touchmove', handleTouch, { passive: false });
+    return () => {
+      canvas.removeEventListener('touchstart', handleTouch);
+      canvas.removeEventListener('touchmove', handleTouch);
+    };
   }, []);
 
   /* ── Text editor ───────────────────────────────────────────────────────────── */
@@ -1708,6 +1817,7 @@ export function VariantScratchpadCanvas({
       data-disabled={nonEditable || undefined}
       data-readonly={readOnly || undefined}
       data-multipage={pageCount > 1 || undefined}
+      data-pen-only={penOnlyActive ? 'true' : 'false'}
       onPointerDownCapture={() => {
         lastActivePad = padId;
       }}
@@ -1724,6 +1834,9 @@ export function VariantScratchpadCanvas({
               aria-roledescription="필기 캔버스"
               data-tool={readOnly ? 'hand' : disabled ? 'disabled' : effectiveTool}
               data-panning={panning || undefined}
+              data-pen-only={penOnlyActive ? 'true' : 'false'}
+              data-zoomed={view.zoom > 1.01 ? 'true' : undefined}
+              data-zoom={zoomPercent}
               style={{ width: cssW, height: cssH }}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
@@ -1768,7 +1881,7 @@ export function VariantScratchpadCanvas({
                   left: textPos.left,
                   top: textPos.top,
                   color: textEditor.color,
-                  fontSize: textEditor.fontSize * sy * view.zoom,
+                  fontSize: Math.max(16, textEditor.fontSize * sy * view.zoom),
                 }}
                 onChange={(event) => {
                   const current = textEditorRef.current;
@@ -1842,6 +1955,29 @@ export function VariantScratchpadCanvas({
           </button>
           <button type="button" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z / Ctrl+Y)" disabled={!canRedo} onClick={redo}>
             <Redo2 size={18} aria-hidden="true" />
+          </button>
+          <span className="atx-pad-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="atx-pad-trigger atx-pad-pen-only-btn"
+            data-pen-only-toggle="true"
+            aria-label={
+              penOnlyActive
+                ? '펜 전용 모드 켜짐 · 손가락은 스크롤, 펜으로만 필기'
+                : '펜 전용 모드 꺼짐 · 손가락과 펜 모두 필기'
+            }
+            aria-pressed={penOnlyActive}
+            data-active={penOnlyActive}
+            disabled={disabled}
+            title={
+              penOnlyActive
+                ? '펜 전용 모드 켜짐 (누르면 끄기) · 펜 필기, 한 손가락 스크롤, 두 손가락 확대'
+                : '펜 전용 모드 꺼짐 (누르면 켜기) · Apple Pencil·S펜 사용 시 손바닥 오인 방지'
+            }
+            onClick={() => setPenOnlyMode(!penOnlyActive, 'user')}
+          >
+            <PenTool size={16} aria-hidden="true" />
+            <span className="atx-pad-pen-only-label">펜 전용</span>
           </button>
           <span className="atx-pad-divider" aria-hidden="true" />
           <button

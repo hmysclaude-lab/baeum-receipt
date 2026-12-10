@@ -249,6 +249,7 @@ export function ReceiptPaperContent({
 export function ReceiptModal({
   snapshot,
   caseId,
+  caseProblemText = null,
   answerKey = null,
   revealAnswersDefault = false,
   onOpenLiveSolution,
@@ -259,6 +260,7 @@ export function ReceiptModal({
 }: {
   snapshot: ReceiptSnapshot | null;
   caseId: string | null;
+  caseProblemText?: string | null;
   answerKey?: ReceiptAnswerKey | null;
   revealAnswersDefault?: boolean;
   onOpenLiveSolution?: (receiptId: string) => void;
@@ -277,9 +279,11 @@ export function ReceiptModal({
   useEffect(() => {
     setStored(null);
     setQrDataUrl(null);
-    setMemoEnabled(true);
+    const isEf = snapshot?.stage === 'express' || snapshot?.stage === 'feedback';
+    const hasCoreProblem = Boolean((snapshot?.problemText || caseProblemText || '').trim());
+    setMemoEnabled(isEf ? hasCoreProblem : true);
     setRevealAnswers(Boolean(revealAnswersDefault));
-  }, [snapshot, revealAnswersDefault]);
+  }, [snapshot, caseProblemText, revealAnswersDefault]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -292,7 +296,17 @@ export function ReceiptModal({
 
   if (!snapshot) return null;
 
-  const liveItems = liveItemsForSnapshot(snapshot);
+  const isExpressOrFeedback = snapshot.stage === 'express' || snapshot.stage === 'feedback';
+  const availableCoreProblem = (snapshot.problemText || caseProblemText || '').trim();
+  const canAttachCoreProblemPad = Boolean(availableCoreProblem);
+  const effectiveMemoEnabled = isExpressOrFeedback
+    ? Boolean(memoEnabled && canAttachCoreProblemPad)
+    : memoEnabled;
+  const effectiveSnapshot: ReceiptSnapshot =
+    isExpressOrFeedback && effectiveMemoEnabled && !snapshot.problemText
+      ? { ...snapshot, problemText: availableCoreProblem }
+      : snapshot;
+  const liveItems = liveItemsForSnapshot(effectiveSnapshot);
 
   const generateQrLink = async () => {
     if (stored || sharingBusy) return;
@@ -300,11 +314,11 @@ export function ReceiptModal({
     try {
       const created = await issueShareableReceipt({
         caseId,
-        snapshot,
+        snapshot: effectiveSnapshot,
         live: {
-          memoEnabled,
-          revealAnswers: memoEnabled ? revealAnswers : false,
-          answerKey: memoEnabled ? answerKey : null,
+          memoEnabled: effectiveMemoEnabled,
+          revealAnswers: effectiveMemoEnabled ? revealAnswers : false,
+          answerKey: effectiveMemoEnabled ? answerKey : null,
         },
       });
       const dataUrl = await QRCode.toDataURL(created.shareUrl, { width: 160, margin: 1 });
@@ -312,8 +326,10 @@ export function ReceiptModal({
       setQrDataUrl(dataUrl);
       onReceiptIssued?.();
       onToast(
-        memoEnabled
-          ? '학생 풀이 메모장이 연결된 링크와 QR 코드를 발급했습니다.'
+        effectiveMemoEnabled
+          ? isExpressOrFeedback
+            ? '핵심 문제 다시 풀기 연습장이 연결된 링크와 QR 코드를 발급했습니다.'
+            : '학생 풀이 메모장이 연결된 링크와 QR 코드를 발급했습니다.'
           : '학생용 읽기전용 링크와 QR 코드를 발급했습니다.',
       );
     } catch (err) {
@@ -325,9 +341,12 @@ export function ReceiptModal({
 
   const handleRevokeShare = async () => {
     if (!stored || sharingBusy) return;
+    const isSharedCasePad = Boolean(caseId && effectiveMemoEnabled && snapshot.stage !== 'reflect');
     if (
       !window.confirm(
-        '이 학생용 QR 링크를 즉시 비공개로 전환할까요? 학생 기기에서 더 이상 열 수 없으며, 학생 풀이 기록도 함께 삭제됩니다.',
+        isSharedCasePad
+          ? '이 영수증의 공유를 끌까요? 이 링크에서는 더 이상 열 수 없습니다. 같은 사례의 다른 영수증이 공유 중이면 풀이 노트는 유지되며, 모든 영수증이 꺼지거나 만료되면 삭제됩니다.'
+          : '이 학생용 QR 링크를 즉시 비공개로 전환할까요? 학생 기기에서 더 이상 열 수 없으며, 학생 풀이 기록도 함께 삭제됩니다.',
       )
     ) {
       return;
@@ -339,7 +358,11 @@ export function ReceiptModal({
       setStored(null);
       setQrDataUrl(null);
       onReceiptRevoked?.(revokedId);
-      onToast('영수증 공유를 끄고 학생 풀이 기록을 삭제했습니다.');
+      onToast(
+        isSharedCasePad
+          ? '이 영수증의 공유를 껐습니다. 다른 공유 영수증이 없으면 풀이 노트가 삭제됩니다.'
+          : '영수증 공유를 끄고 학생 풀이 기록을 삭제했습니다.',
+      );
     } catch (err) {
       onToast(err instanceof Error ? err.message : '공유 비공개 전환에 실패했습니다.');
     } finally {
@@ -427,21 +450,39 @@ export function ReceiptModal({
                 )}
               </div>
               <div className="receipt-live-switches">
-                <Switch
-                  label="학생 풀이 메모장·동시필기"
-                  description={
-                    liveItems.length > 0
-                      ? '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다.'
-                      : '풀이 문항이 포함된 영수증에서 학생 메모장과 동시필기가 열립니다.'
-                  }
-                  value={memoEnabled}
-                  onChange={setMemoEnabled}
-                />
+                {isExpressOrFeedback ? (
+                  <Switch
+                    label="핵심 문제 다시 풀기 연습장"
+                    description={
+                      canAttachCoreProblemPad
+                        ? caseId
+                          ? '켜면 이 영수증에 핵심 문제 본문과 연습장이 함께 들어가며, 같은 사례의 S·E·P 영수증과 핵심 문제 노트를 이어서 씁니다.'
+                          : '켜면 이 영수증에 핵심 문제 본문과 학생 풀이 연습장이 함께 들어갑니다.'
+                        : '사례에 핵심 문제가 입력되어 있지 않아 연습장을 켤 수 없습니다. S 또는 E 단계에 핵심 문제를 입력해 주세요.'
+                    }
+                    value={effectiveMemoEnabled}
+                    isDisabled={!canAttachCoreProblemPad}
+                    onChange={setMemoEnabled}
+                  />
+                ) : (
+                  <Switch
+                    label="학생 풀이 메모장·동시필기"
+                    description={
+                      liveItems.length > 0
+                        ? snapshot.stage === 'scan' && caseId
+                          ? '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다. 같은 사례의 E·P 영수증과 핵심 문제 노트를 함께 씁니다.'
+                          : '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다.'
+                        : '풀이 문항이 포함된 영수증에서 학생 메모장과 동시필기가 열립니다.'
+                    }
+                    value={memoEnabled}
+                    onChange={setMemoEnabled}
+                  />
+                )}
                 <Switch
                   label="학생에게 정답 바로 공개"
                   description="켜면 학생이 답을 제출한 직후 ○/✕ 결과와 정답을 바로 볼 수 있습니다."
-                  value={memoEnabled ? revealAnswers : false}
-                  isDisabled={!memoEnabled}
+                  value={effectiveMemoEnabled ? revealAnswers : false}
+                  isDisabled={!effectiveMemoEnabled}
                   onChange={setRevealAnswers}
                 />
               </div>
@@ -449,15 +490,24 @@ export function ReceiptModal({
           ) : (
             <div className="receipt-live-issued-bar">
               <div className="row" style={{ gap: 6 }}>
-                <Badge label={memoEnabled ? '메모장·동시필기 켜짐' : '읽기전용'} variant={memoEnabled ? 'success' : 'neutral'} />
-                {memoEnabled && (
+                <Badge
+                  label={
+                    effectiveMemoEnabled
+                      ? isExpressOrFeedback
+                        ? '핵심 문제 연습장 켜짐'
+                        : '메모장·동시필기 켜짐'
+                      : '읽기전용'
+                  }
+                  variant={effectiveMemoEnabled ? 'success' : 'neutral'}
+                />
+                {effectiveMemoEnabled && (
                   <Badge
                     label={revealAnswers ? '정답 바로 공개' : '정답 비공개(교사만)'}
                     variant={revealAnswers ? 'info' : 'neutral'}
                   />
                 )}
               </div>
-              {memoEnabled && onOpenLiveSolution && (
+              {effectiveMemoEnabled && onOpenLiveSolution && (
                 <Button
                   label="학생 풀이 보기"
                   variant="secondary"
@@ -470,7 +520,7 @@ export function ReceiptModal({
           )}
           <div ref={printRef} style={{ padding: 6 }}>
             <ReceiptPaperContent
-              snapshot={snapshot}
+              snapshot={effectiveSnapshot}
               qrDataUrl={qrDataUrl}
               shareUrl={stored?.shareUrl}
               shareToken={stored?.shareToken}

@@ -894,8 +894,260 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
+  gap: var(--spacing-1-5);
+  font-size: var(--font-size-sm);
+}
+
+.case-receipts-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
+
+.case-receipts-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+/* ===== 문항별 공유 노트 배지 ===== */
+.shared-note-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding: var(--spacing-1) var(--spacing-2);
+  border-radius: var(--radius-full);
+  background: var(--soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  font-weight: 700;
+  line-height: 1.3;
+  max-width: 100%;
+}
+
+.shared-note-pill.is-compact {
+  padding: var(--spacing-0-5) var(--spacing-2);
+}
+
+/* ===== 제출함 학생·사례별 접이식 묶음 ===== */
+.submissions-groups-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  margin-bottom: var(--spacing-2);
+}
+
+.submissions-groups-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+
+.submission-group-card {
+  background: var(--color-background-surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-container);
+  box-shadow: var(--shadow-subtle);
+  overflow: hidden;
+}
+
+.submission-group-collapsible {
+  width: 100%;
+}
+
+.submission-group-trigger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: var(--spacing-2) var(--spacing-3);
+}
+
+.submission-group-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.submission-group-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1-5);
+}
+
+.submission-group-stages {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+}
+
+.submission-stage-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 var(--spacing-1);
+  border-radius: var(--radius-full);
+  background: var(--soft);
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  font-weight: 800;
+}
+
+.submission-group-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.submission-group-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-1-5);
+  flex-shrink: 0;
+}
+
+.submission-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+  padding: var(--spacing-2) var(--spacing-4) var(--spacing-4);
+  border-top: 1px solid var(--hairline);
+  background: var(--surface-subtle);
+}
+
+.submission-group-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  padding-bottom: var(--spacing-1);
+}
+
+.submission-group-note-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  min-width: 0;
+}
+
+.submissions-list.is-grouped {
+  gap: var(--spacing-2);
+}
+
+.submission-row.is-nested {
+  background: var(--color-background-surface);
+  box-shadow: none;
+}
+
+/* ===== 사례 화면 "학생 풀이" (단계별 탭 + 임베드 실시간 화면) ===== */
+.case-solutions-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4);
+}
+
+.case-solutions-topbar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  background: var(--color-background-surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-container);
+  padding: var(--spacing-4) var(--spacing-4) 0;
+  box-shadow: var(--shadow-subtle);
+}
+
+.case-solutions-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-3);
+}
+
+.case-solutions-meta {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-0-5);
+}
+
+.case-solutions-heading {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  font-size: var(--font-size-xl);
+  line-height: 1.3;
+}
+
+.case-solutions-tabs-wrap {
+  width: 100%;
+  min-width: 0;
+}
+
+.case-stage-tab-end {
+  display: inline-flex;
+  align-items: center;
+}
+
+.case-solutions-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+
+.case-solutions-active-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  border: 1px solid var(--line);
+}
+
+.case-solutions-active-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.teacher-live-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+
+.teacher-live-embedded-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
 }
 
 @media (max-width: 599px) {
@@ -1187,6 +1439,119 @@
 
   .live-choice-grid {
     grid-template-columns: 1fr;
+  }
+
+  /* ── 제출함 학생별 접이식 묶음 (폰) ── */
+  .submission-group-trigger {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-1-5);
+  }
+
+  .submission-group-main {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .submission-group-badges {
+    width: 100%;
+  }
+
+  .submission-group-body {
+    padding: var(--spacing-2) var(--spacing-3) var(--spacing-3);
+  }
+
+  .submission-group-actions-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .submission-group-actions-bar > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .case-receipts-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .case-receipts-head > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  /* ── 사례 화면 "학생 풀이" (폰 전체 화면 시트 + 가로 스크롤 단계 탭) ── */
+  .case-solutions-view {
+    position: fixed;
+    inset: 0;
+    z-index: 85;
+    width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    background: var(--color-background-body);
+    gap: 0;
+    overflow: hidden;
+  }
+
+  .case-solutions-topbar {
+    flex-shrink: 0;
+    border: 0;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 0;
+    box-shadow: none;
+    gap: var(--spacing-2);
+    padding-top: calc(var(--spacing-2) + env(safe-area-inset-top));
+    padding-bottom: 0;
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right));
+  }
+
+  .case-solutions-head-row {
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-2);
+  }
+
+  .case-solutions-head-row > button {
+    flex-shrink: 0;
+    min-height: 44px;
+  }
+
+  .case-solutions-meta {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .case-solutions-heading {
+    font-size: 1rem;
+    gap: var(--spacing-1-5);
+  }
+
+  .case-solutions-tabs-wrap [role="tab"] {
+    min-height: 44px;
+    white-space: nowrap;
+  }
+
+  .case-solutions-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    padding-top: var(--spacing-3);
+    padding-bottom: calc(var(--spacing-6) + env(safe-area-inset-bottom));
+    padding-inline-start: max(var(--spacing-3), env(safe-area-inset-left));
+    padding-inline-end: max(var(--spacing-3), env(safe-area-inset-right));
+    gap: var(--spacing-3);
+  }
+
+  .case-solutions-active-strip {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: var(--spacing-3);
   }
 }
 

@@ -9,6 +9,7 @@ import {
   type LiveItemKey,
   type LiveRoomMeta,
   type ReceiptAnswerKey,
+  type ReceiptSibling,
 } from '../../src/lib/live/protocol.ts';
 
 /**
@@ -31,6 +32,9 @@ const NO_STORE = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'
 export interface LiveReceiptRow {
   id: string;
   teacher_id: string;
+  case_id?: string | null;
+  /** 'case' = notes shared by the student's receipts (0008+); 'receipt'/null = one pad set per receipt. */
+  live_scope?: 'receipt' | 'case' | null;
   expires_at: string;
   share_enabled?: boolean;
   memo_enabled: boolean;
@@ -39,11 +43,43 @@ export interface LiveReceiptRow {
   snapshot: Record<string, unknown>;
 }
 
-const LIVE_ROW_SELECT = 'id,teacher_id,expires_at,share_enabled,memo_enabled,reveal_answers,answer_key,snapshot';
+const LIVE_ROW_SELECT = 'id,teacher_id,case_id,live_scope,expires_at,share_enabled,memo_enabled,reveal_answers,answer_key,snapshot';
+
+/** Short stable hash (two FNV-1a 32-bit lanes) so the same reconstructed problem always maps to the same note. */
+function noteHash(text: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x01000193 ^ 0x2f) >>> 0;
+  }
+  return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
+}
+
+export function isCaseScoped(row: Pick<LiveReceiptRow, 'case_id' | 'live_scope'>): boolean {
+  return row.live_scope === 'case' && typeof row.case_id === 'string' && UUID_RE.test(row.case_id);
+}
+
+/** Durable Object name: one room per student case for case notes, else one per receipt (pre-0008 receipts). */
+export function roomName(row: Pick<LiveReceiptRow, 'id' | 'case_id' | 'live_scope'>): string {
+  return isCaseScoped(row) ? `case:${row.case_id}` : row.id;
+}
 
 export function buildRoomMeta(row: LiveReceiptRow): LiveRoomMeta {
   const snap = row.snapshot || {};
   const items = liveItemsForSnapshot({ problemText: snap.problemText, reconstructedItem: snap.reconstructedItem });
+  let notes: LiveRoomMeta['notes'];
+  if (isCaseScoped(row)) {
+    // 문항당 노트 1개: the core problem is one note for S·E·F; each reconstructed problem is its own note.
+    notes = {};
+    if (items.includes('problem')) notes.problem = 'problem';
+    if (items.includes('reconstructed')) {
+      const r = (snap.reconstructedItem || {}) as { prompt?: unknown; choices?: unknown };
+      const choices = Array.isArray(r.choices) ? r.choices.map((c) => String((c as { text?: unknown })?.text ?? '')) : [];
+      notes.reconstructed = `variant:${noteHash(JSON.stringify([String(r.prompt ?? ''), choices]))}`;
+    }
+  }
   return {
     receiptId: row.id,
     teacherId: row.teacher_id,
@@ -52,7 +88,27 @@ export function buildRoomMeta(row: LiveReceiptRow): LiveRoomMeta {
     revealAnswers: Boolean(row.reveal_answers),
     items,
     answerKey: row.answer_key ?? null,
+    ...(notes ? { notes, caseId: row.case_id as string } : {}),
   };
+}
+
+/**
+ * Every receipt of a case that still shows its notes (case scope, shared, unexpired), as room metas. The room
+ * calls this before deleting a note: receipts register when they are issued or first opened, and this read is
+ * the safety net for one that never reached the room. Throws when the DB cannot be read (the caller keeps notes).
+ */
+export async function loadActiveCaseMetas(env: WorkerEnv, caseId: string): Promise<LiveRoomMeta[]> {
+  if (!UUID_RE.test(caseId)) return [];
+  const nowIso = encodeURIComponent(new Date().toISOString());
+  const res = await sbAdminFetch(
+    env,
+    `/rest/v1/receipts?case_id=eq.${encodeURIComponent(caseId)}&live_scope=eq.case&share_enabled=eq.true&expires_at=gt.${nowIso}` +
+      `&select=${LIVE_ROW_SELECT}&order=created_at.asc&limit=500`,
+  );
+  if (!res.ok) throw new Error(`case receipts lookup ${res.status}`);
+  const rows = (await res.json()) as LiveReceiptRow[];
+  if (!Array.isArray(rows)) throw new Error('case receipts lookup: bad body');
+  return rows.filter(isCaseScoped).map(buildRoomMeta);
 }
 
 /** Validates the teacher-supplied answer key at issuance (shape + size); null when absent or malformed. */
@@ -110,9 +166,9 @@ export function liveSocketUrl(request: Request, path: string): string {
   return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}${path}`;
 }
 
-function roomStub(env: WorkerEnv, receiptId: string): DurableObjectStub | null {
+function roomStub(env: WorkerEnv, row: LiveReceiptRow): DurableObjectStub | null {
   if (!env.RECEIPT_ROOM) return null;
-  return env.RECEIPT_ROOM.get(env.RECEIPT_ROOM.idFromName(receiptId));
+  return env.RECEIPT_ROOM.get(env.RECEIPT_ROOM.idFromName(roomName(row)));
 }
 
 /** Sends one request to the room with the receipt facts attached. */
@@ -122,7 +178,7 @@ export async function callRoom(
   path: string,
   init: RequestInit & { role?: 'student' | 'teacher'; upgrade?: Request } = {},
 ): Promise<Response> {
-  const stub = roomStub(env, row.id);
+  const stub = roomStub(env, row);
   if (!stub) return jsonResponse({ error: '실시간 서버가 설정되지 않았습니다.' }, 503, NO_STORE);
   const headers = new Headers(init.upgrade ? init.upgrade.headers : init.headers);
   headers.set('x-live-meta', JSON.stringify(buildRoomMeta(row)));
@@ -200,8 +256,8 @@ export async function handlePublicLiveRoute(request: Request, env: WorkerEnv, to
 export function publicLiveInfo(
   request: Request,
   token: string,
-  row: Pick<LiveReceiptRow, 'memo_enabled' | 'reveal_answers' | 'snapshot'> & { id?: string },
-): { items: LiveItemKey[]; wsUrl: string; revealAnswers: boolean } | undefined {
+  row: Pick<LiveReceiptRow, 'memo_enabled' | 'reveal_answers' | 'snapshot'> & Partial<Pick<LiveReceiptRow, 'id' | 'case_id' | 'live_scope'>>,
+): { items: LiveItemKey[]; wsUrl: string; revealAnswers: boolean; shared: boolean } | undefined {
   if (!row.memo_enabled) return undefined;
   const meta = buildRoomMeta({ ...row, id: row.id || '', teacher_id: '', expires_at: '', answer_key: null } as LiveReceiptRow);
   if (!meta.items.length) return undefined;
@@ -209,7 +265,79 @@ export function publicLiveInfo(
     items: meta.items,
     wsUrl: liveSocketUrl(request, `/api/public/receipts/${encodeURIComponent(token)}/live`),
     revealAnswers: Boolean(row.reveal_answers),
+    shared: isCaseScoped(row as LiveReceiptRow),
   };
+}
+
+const STAGE_ORDER: Record<string, number> = { scan: 0, express: 1, feedback: 2, reflect: 3 };
+
+/** Product scope: a case lists all its shared, unexpired receipts; this cap is only a safety bound (newest kept). */
+const MAX_SIBLINGS = 200;
+
+/**
+ * The student's stage tabs: every receipt of the same case that is shared and unexpired, in S→E→F→R order.
+ * Only tokens of the same student's own receipts are listed (1 link = 1 student). The list always contains the
+ * receipt being viewed; past MAX_SIBLINGS the newest ones are kept (plus the current one if it is older).
+ */
+export async function loadReceiptSiblings(
+  env: WorkerEnv,
+  request: Request,
+  current: { id: string; case_id?: string | null },
+  publicOrigin: string,
+): Promise<ReceiptSibling[] | undefined> {
+  if (!current.case_id || !UUID_RE.test(current.case_id)) return undefined;
+  const nowIso = encodeURIComponent(new Date().toISOString());
+  type SiblingRow = {
+    id: string;
+    share_token: string;
+    stage: ReceiptSibling['stage'];
+    serial_no: string;
+    created_at: string;
+    memo_enabled: boolean;
+    snapshot: Record<string, unknown>;
+  };
+  const shared = `case_id=eq.${encodeURIComponent(current.case_id)}&share_enabled=eq.true&expires_at=gt.${nowIso}`;
+  const select = 'select=id,share_token,stage,serial_no,created_at,memo_enabled,snapshot';
+  const res = await sbAdminFetch(env, `/rest/v1/receipts?${shared}&${select}&order=created_at.desc&limit=${MAX_SIBLINGS}`);
+  if (!res.ok) return undefined;
+  const rows = (await res.json().catch(() => [])) as SiblingRow[];
+  if (!Array.isArray(rows)) return undefined;
+  if (!rows.some((r) => r.id === current.id)) {
+    // An older receipt of a busy case: still list itself so the student keeps a "current" tab.
+    const own = await sbAdminFetch(env, `/rest/v1/receipts?id=eq.${encodeURIComponent(current.id)}&${shared}&${select}`);
+    const hit = own.ok ? ((await own.json().catch(() => [])) as SiblingRow[]) : [];
+    if (Array.isArray(hit) && hit[0]) rows.push(hit[0]);
+  }
+  if (rows.length < 2) return undefined;
+  const status = new Map<string, ReceiptSibling['status']>();
+  const solRes = await sbAdminFetch(
+    env,
+    `/rest/v1/receipt_solutions?receipt_id=in.(${rows.map((r) => r.id).join(',')})&select=receipt_id,item_key,submitted_at,last_student_at,stroke_count`,
+  );
+  const sols = solRes.ok ? ((await solRes.json().catch(() => [])) as Array<Record<string, unknown>>) : [];
+  for (const r of rows) {
+    const slots = liveItemsForSnapshot({ problemText: r.snapshot?.problemText, reconstructedItem: r.snapshot?.reconstructedItem });
+    const mine = sols.filter((s) => s.receipt_id === r.id);
+    const submitted = slots.length > 0 && slots.every((slot) => mine.some((s) => s.item_key === slot && s.submitted_at));
+    const writing = mine.some((s) => s.last_student_at || Number(s.stroke_count) > 0);
+    status.set(r.id, submitted ? 'submitted' : writing ? 'writing' : 'none');
+  }
+  void request;
+  return rows
+    .map((r) => {
+      const slots = liveItemsForSnapshot({ problemText: r.snapshot?.problemText, reconstructedItem: r.snapshot?.reconstructedItem });
+      return {
+        token: r.share_token,
+        url: `${publicOrigin.replace(/\/$/, '')}/${r.share_token}`,
+        stage: r.stage,
+        serialNo: r.serial_no,
+        issuedAt: r.created_at,
+        current: r.id === current.id,
+        hasPad: Boolean(r.memo_enabled) && slots.length > 0,
+        status: status.get(r.id) ?? 'none',
+      };
+    })
+    .sort((a, b) => (STAGE_ORDER[a.stage] ?? 9) - (STAGE_ORDER[b.stage] ?? 9) || a.issuedAt.localeCompare(b.issuedAt));
 }
 
 /* ------------------------------------------------------------------ teacher */
@@ -300,7 +428,7 @@ async function listSubmissions(env: WorkerEnv, teacherId: string): Promise<Respo
   const recRes = await sbAdminFetch(
     env,
     `/rest/v1/receipts?teacher_id=eq.${encodeURIComponent(teacherId)}&memo_enabled=eq.true&expires_at=gt.${nowIso}` +
-      '&select=id,case_id,serial_no,stage,student_label,unit_label,created_at,expires_at,share_enabled,memo_enabled,reveal_answers,snapshot' +
+      '&select=id,case_id,live_scope,serial_no,stage,student_label,unit_label,created_at,expires_at,share_enabled,memo_enabled,reveal_answers,snapshot' +
       '&order=created_at.desc&limit=200',
   );
   if (!recRes.ok) return jsonResponse({ error: '제출함을 불러오지 못했습니다.' }, 500, NO_STORE);
@@ -336,6 +464,7 @@ async function listSubmissions(env: WorkerEnv, teacherId: string): Promise<Respo
       shareEnabled: r.share_enabled !== false,
       memoEnabled: true,
       revealAnswers: Boolean(r.reveal_answers),
+      shared: isCaseScoped(r as unknown as LiveReceiptRow),
       items: meta.items.map((key) => {
         const s = sols.find((x) => x.item_key === key);
         const result = (s?.result as { correct?: boolean | null } | null) ?? null;

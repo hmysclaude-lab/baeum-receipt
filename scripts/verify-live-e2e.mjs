@@ -133,11 +133,14 @@ async function runLive() {
 }
 
 const mode = process.argv[2];
-if (mode === '--check-harness') {
+if (mode === '--student-notes-plan') {
+  const { studentNotesPlan } = await import('../tests/e2e/student-notes-plan.mjs');
+  console.log(JSON.stringify(studentNotesPlan(), null, 2));
+} else if (mode === '--check-harness') {
   await checkHarness();
 } else if (mode === '--live') {
   await runLive();
 } else {
-  console.error('Usage: node scripts/verify-live-e2e.mjs --check-harness | --live');
+  console.error('Usage: node scripts/verify-live-e2e.mjs --check-harness | --live | --student-notes-plan');
   process.exitCode = 2;
 }

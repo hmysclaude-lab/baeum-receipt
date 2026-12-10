@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   CheckCircle2,
   History,
+  Link2,
   Lock,
   PenTool,
   XCircle,
@@ -13,6 +14,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Switch } from '@astryxdesign/core/Switch';
+import { useMediaQuery } from '@astryxdesign/core/hooks';
 import { emptyItemState, type LiveItemKey } from '../../lib/live/protocol.ts';
 import { useLiveSolution } from '../../lib/live/useLiveSolution.ts';
 import {
@@ -38,6 +40,10 @@ const TEACHER_PEN_RED = '#e03131';
 export interface TeacherLiveViewProps {
   receiptId: string;
   initialSummary?: SubmissionSummary | null;
+  /** Rendered inside CaseSolutionsView stage tabs (outer header & sheet owned by parent). */
+  embedded?: boolean;
+  /** Shared case-note label (e.g. "S·E 영수증과 같은 노트") shown on shared problem pads. */
+  sharedNoteLabel?: string | null;
   onBack: () => void;
   onToast: (msg: string) => void;
   onReceiptRevoked?: (receiptId: string) => void;
@@ -46,6 +52,8 @@ export interface TeacherLiveViewProps {
 export function TeacherLiveView({
   receiptId,
   initialSummary = null,
+  embedded = false,
+  sharedNoteLabel = null,
   onBack,
   onToast,
   onReceiptRevoked,
@@ -56,6 +64,7 @@ export function TeacherLiveView({
   const [wsError, setWsError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const isPhone = useMediaQuery('(max-width: 599px)');
 
   const live = useLiveSolution({
     mode: 'teacher',
@@ -86,9 +95,9 @@ export function TeacherLiveView({
     return () => clearInterval(id);
   }, []);
 
-  // Lock background page scroll while TeacherLiveView runs as a full-screen sheet on phones (<= 599px)
+  // Lock background page scroll while standalone TeacherLiveView runs as a full-screen sheet on phones (<= 599px)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (embedded || typeof window === 'undefined') return;
     const mq = window.matchMedia('(max-width: 599px)');
     const prevOverflow = document.body.style.overflow;
     const sync = () => {
@@ -100,7 +109,7 @@ export function TeacherLiveView({
       mq.removeEventListener('change', sync);
       document.body.style.overflow = prevOverflow;
     };
-  }, []);
+  }, [embedded]);
 
   const handleModeChange = (next: string) => {
     const nextMode = next === 'replay' ? 'replay' : 'live';
@@ -142,11 +151,15 @@ export function TeacherLiveView({
       });
   };
 
+  const isSharedCaseNote = Boolean(sharedNoteLabel || initialSummary?.shared === true);
+
   const handleRevoke = async () => {
     if (revoking) return;
     if (
       !window.confirm(
-        '이 영수증의 공유를 끌까요? 학생 기기에서 더 이상 열 수 없으며, 학생 풀이 기록도 함께 삭제됩니다.',
+        isSharedCaseNote
+          ? '이 영수증의 공유를 끌까요? 이 링크에서는 더 이상 열 수 없습니다. 같은 사례의 다른 영수증이 공유 중이면 풀이 노트는 유지되며, 모든 영수증이 꺼지거나 만료되면 삭제됩니다.'
+          : '이 영수증의 공유를 끌까요? 학생 기기에서 더 이상 열 수 없으며, 학생 풀이 기록도 함께 삭제됩니다.',
       )
     ) {
       return;
@@ -154,9 +167,13 @@ export function TeacherLiveView({
     setRevoking(true);
     try {
       await revokeShareableReceipt(receiptId);
-      onToast('영수증 공유를 끄고 학생 풀이 기록을 삭제했습니다.');
+      onToast(
+        isSharedCaseNote
+          ? '이 영수증의 공유를 껐습니다. 다른 공유 영수증이 없으면 풀이 노트가 삭제됩니다.'
+          : '영수증 공유를 끄고 학생 풀이 기록을 삭제했습니다.',
+      );
       onReceiptRevoked?.(receiptId);
-      onBack();
+      if (!embedded) onBack();
     } catch (err) {
       onToast(err instanceof Error ? err.message : '공유 비공개 전환에 실패했습니다.');
     } finally {
@@ -183,111 +200,99 @@ export function TeacherLiveView({
 
   const chip = connectionChipInfo(live.status);
 
-  return (
-    <section className="teacher-live-view" aria-labelledby="teacher-live-heading">
-      <div className="teacher-live-topbar">
-        <div className="teacher-live-title-row">
-          <Button
-            label="돌아가기"
-            variant="secondary"
-            size="md"
-            icon={<ArrowLeft size={15} />}
-            onClick={onBack}
-          />
-          <div className="teacher-live-meta">
-            <h1 id="teacher-live-heading" className="teacher-live-heading">
-              학생 {studentLabel} 풀이
-              {serialNo && <span className="teacher-live-serial">{serialNo}</span>}
-            </h1>
-            {unitLabel && <p className="hint" style={{ margin: 0 }}>{unitLabel}</p>}
-          </div>
-        </div>
+  const statusPills = (
+    <div className="teacher-live-status-row">
+      <span
+        className={`live-status-chip is-${chip.tone}`}
+        data-live-status={live.status}
+      >
+        <span className="live-status-dot" aria-hidden="true" />
+        <span>{chip.label}</span>
+      </span>
+      {live.presence.students > 0 ? (
+        <span className="live-presence-pill is-online" data-student-online="true">
+          <span className="live-pulse-dot" aria-hidden="true" />
+          학생 접속 중
+        </span>
+      ) : (
+        <span className="live-presence-pill" data-student-online="false">
+          학생 미접속
+        </span>
+      )}
+      {anyStudentWriting && <Badge label="작성 중" variant="info" />}
+      {!embedded && sharedNoteLabel && (
+        <span className="shared-note-pill" data-shared-note="true">
+          <Link2 size={13} aria-hidden="true" />
+          <span>{sharedNoteLabel}</span>
+        </span>
+      )}
+    </div>
+  );
 
-        <div className="teacher-live-status-row">
-          <span
-            className={`live-status-chip is-${chip.tone}`}
-            data-live-status={live.status}
-          >
-            <span className="live-status-dot" aria-hidden="true" />
-            <span>{chip.label}</span>
-          </span>
-          {live.presence.students > 0 ? (
-            <span className="live-presence-pill is-online" data-student-online="true">
-              <span className="live-pulse-dot" aria-hidden="true" />
-              학생 접속 중
-            </span>
-          ) : (
-            <span className="live-presence-pill" data-student-online="false">
-              학생 미접속
-            </span>
-          )}
-          {anyStudentWriting && (
-            <Badge label="작성 중" variant="info" />
-          )}
+  const mainBody = (
+    <>
+      {embedded && <div className="teacher-live-embedded-bar">{statusPills}</div>}
+
+      <div className="card teacher-live-toolbar-card">
+        <div className="teacher-live-controls">
+          <div className="teacher-live-mode-wrap">
+            <SegmentedControl
+              label="교사 보기 모드"
+              size="md"
+              layout={isPhone ? 'fill' : 'hug'}
+              value={mode}
+              onChange={handleModeChange}
+            >
+              <SegmentedControlItem value="live" label="실시간 동시필기" />
+              <SegmentedControlItem value="replay" label="풀이 리플레이" />
+            </SegmentedControl>
+          </div>
+
+          <div className="teacher-live-right-controls">
+            <Switch
+              label="학생에게 정답 공개"
+              size="md"
+              value={revealAnswers}
+              onChange={handleToggleReveal}
+            />
+            <Button
+              label="공유 끄기"
+              variant="destructive"
+              size="md"
+              icon={<Lock size={14} />}
+              isLoading={revoking}
+              onClick={() => void handleRevoke()}
+            />
+          </div>
         </div>
       </div>
 
-      <div className="teacher-live-scroll">
-        <div className="card teacher-live-toolbar-card">
-          <div className="teacher-live-controls">
-            <div className="teacher-live-mode-wrap">
-              <SegmentedControl
-                label="교사 보기 모드"
-                size="md"
-                layout="fill"
-                value={mode}
-                onChange={handleModeChange}
-              >
-                <SegmentedControlItem value="live" label="실시간 동시필기" />
-                <SegmentedControlItem value="replay" label="풀이 리플레이" />
-              </SegmentedControl>
-            </div>
-
-            <div className="teacher-live-right-controls">
-              <Switch
-                label="학생에게 정답 공개"
-                size="md"
-                value={revealAnswers}
-                onChange={handleToggleReveal}
-              />
-              <Button
-                label="공유 끄기"
-                variant="destructive"
-                size="md"
-                icon={<Lock size={14} />}
-                isLoading={revoking}
-                onClick={() => void handleRevoke()}
-              />
-            </div>
-          </div>
+      {live.lastError && (
+        <div className="live-error-banner is-full" role="alert">
+          <AlertCircle size={16} aria-hidden="true" />
+          <span>{live.lastError}</span>
         </div>
+      )}
 
-        {live.lastError && (
-          <div className="live-error-banner is-full" role="alert">
-            <AlertCircle size={16} aria-hidden="true" />
-            <span>{live.lastError}</span>
-          </div>
-        )}
+      {wsError && (
+        <div style={{ marginBottom: 14 }}>
+          <Banner
+            status="warning"
+            title="워크스페이스 기록을 불러오지 못했습니다"
+            description={wsError}
+            endContent={
+              <Button
+                label="다시 시도"
+                variant="secondary"
+                size="md"
+                onClick={() => void loadWorkspace()}
+              />
+            }
+          />
+        </div>
+      )}
 
-        {wsError && (
-          <div style={{ marginBottom: 14 }}>
-            <Banner
-              status="warning"
-              title="워크스페이스 기록을 불러오지 못했습니다"
-              description={wsError}
-              endContent={
-                <Button
-                  label="다시 시도"
-                  variant="secondary"
-                  size="md"
-                  onClick={() => void loadWorkspace()}
-                />
-              }
-            />
-          </div>
-        )}
-
-        <div className="teacher-live-items">
+      <div className="teacher-live-items">
         {items.map((itemKey) => {
           const itemState =
             live.state?.items[itemKey] ?? workspace?.state.items[itemKey] ?? emptyItemState();
@@ -318,6 +323,12 @@ export function TeacherLiveView({
                     <History size={17} color="var(--accent)" aria-hidden="true" />
                   )}
                   <h2>{liveItemLabel(itemKey)}</h2>
+                  {itemKey === 'problem' && sharedNoteLabel && (
+                    <span className="shared-note-pill is-compact">
+                      <Link2 size={12} aria-hidden="true" />
+                      <span>{sharedNoteLabel}</span>
+                    </span>
+                  )}
                   {writingNow && <Badge label="작성 중" variant="info" />}
                   {itemState.submitCount > 0 ? (
                     <Badge
@@ -434,8 +445,41 @@ export function TeacherLiveView({
             </article>
           );
         })}
-        </div>
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="teacher-live-embedded" data-receipt-id={receiptId}>
+        {mainBody}
+      </div>
+    );
+  }
+
+  return (
+    <section className="teacher-live-view" aria-labelledby="teacher-live-heading">
+      <div className="teacher-live-topbar">
+        <div className="teacher-live-title-row">
+          <Button
+            label="돌아가기"
+            variant="secondary"
+            size="md"
+            icon={<ArrowLeft size={15} />}
+            onClick={onBack}
+          />
+          <div className="teacher-live-meta">
+            <h1 id="teacher-live-heading" className="teacher-live-heading">
+              학생 {studentLabel} 풀이
+              {serialNo && <span className="teacher-live-serial">{serialNo}</span>}
+            </h1>
+            {unitLabel && <p className="hint" style={{ margin: 0 }}>{unitLabel}</p>}
+          </div>
+        </div>
+        {statusPills}
+      </div>
+
+      <div className="teacher-live-scroll">{mainBody}</div>
     </section>
   );
 }

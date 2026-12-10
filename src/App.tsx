@@ -75,6 +75,7 @@ import { PublicReceiptPage } from './components/PublicReceiptPage.tsx';
 import { PublicPrivacyPage } from './components/PublicPrivacyPage.tsx';
 import { SubmissionsView } from './components/live/SubmissionsView.tsx';
 import { TeacherLiveView } from './components/live/TeacherLiveView.tsx';
+import { CaseSolutionsView, computeSharedNoteLabel } from './components/live/CaseSolutionsView.tsx';
 import { buildReceiptAnswerKey } from './lib/live/answerKey.ts';
 import type { ReceiptAnswerKey } from './lib/live/protocol.ts';
 import { fetchSubmissions, type SubmissionSummary } from './lib/liveApi.ts';
@@ -211,6 +212,16 @@ function TeacherWorkspaceApp() {
   const [liveTarget, setLiveTarget] = useState<{
     receiptId: string;
     summary: SubmissionSummary | null;
+    returnTab: NavTab;
+  } | null>(null);
+  const [caseSolutionsTarget, setCaseSolutionsTarget] = useState<{
+    caseId: string | null;
+    studentCase: StudentCase | null;
+    studentLabel?: string;
+    unitLabel?: string;
+    title?: string;
+    receiptIds?: string[];
+    initialReceiptId?: string | null;
     returnTab: NavTab;
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
@@ -359,10 +370,41 @@ function TeacherWorkspaceApp() {
 
   const openTeacherLive = useCallback(
     (receiptId: string, summary?: SubmissionSummary | null) => {
+      setCaseSolutionsTarget(null);
       setLiveTarget({ receiptId, summary: summary ?? null, returnTab: nav });
       setNav('submissions');
     },
     [nav],
+  );
+
+  const openCaseSolutions = useCallback(
+    (target: {
+      caseId?: string | null;
+      studentCase?: StudentCase | null;
+      studentLabel?: string;
+      unitLabel?: string;
+      title?: string;
+      receiptIds?: string[];
+      initialReceiptId?: string | null;
+    }) => {
+      const resolvedCaseId = target.caseId ?? target.studentCase?.id ?? null;
+      const matchedCase =
+        target.studentCase ?? (resolvedCaseId ? cases.find((c) => c.id === resolvedCaseId) ?? null : null);
+      setLiveTarget(null);
+      setCaseSolutionsTarget({
+        caseId: resolvedCaseId,
+        studentCase: matchedCase,
+        studentLabel: target.studentLabel ?? matchedCase?.studentLabel,
+        unitLabel: target.unitLabel,
+        title: target.title ?? matchedCase?.title,
+        receiptIds: target.receiptIds,
+        initialReceiptId: target.initialReceiptId ?? null,
+        returnTab: nav,
+      });
+      setNav('cases');
+      void refreshSubmissions();
+    },
+    [cases, nav, refreshSubmissions],
   );
   useEffect(() => {
     if (!masterSignedIn) {
@@ -428,6 +470,7 @@ function TeacherWorkspaceApp() {
           resetOnSignOut();
           setSubmissions([]);
           setLiveTarget(null);
+          setCaseSolutionsTarget(null);
           setAccountMenuOpen(false);
           setAiStatus({ ...DEFAULT_AI_STATUS, authState: 'signed_out' });
           applyUserMeta(null);
@@ -519,6 +562,7 @@ function TeacherWorkspaceApp() {
     resetOnSignOut();
     setSubmissions([]);
     setLiveTarget(null);
+    setCaseSolutionsTarget(null);
     setUserEmail(null);
     setUserDisplayName(null);
     setAccountMenuOpen(false);
@@ -972,6 +1016,7 @@ function TeacherWorkspaceApp() {
               aria-current={nav === id ? 'page' : undefined}
               onClick={() => {
                 setLiveTarget(null);
+                setCaseSolutionsTarget(null);
                 setNav(id);
               }}
             >
@@ -1374,7 +1419,14 @@ function TeacherWorkspaceApp() {
                 (liveTarget ? (
                   <TeacherLiveView
                     receiptId={liveTarget.receiptId}
-                    initialSummary={liveTarget.summary}
+                    initialSummary={
+                      submissions.find((s) => s.receiptId === liveTarget.receiptId) ?? liveTarget.summary
+                    }
+                    sharedNoteLabel={(() => {
+                      const current =
+                        submissions.find((s) => s.receiptId === liveTarget.receiptId) ?? liveTarget.summary;
+                      return current ? computeSharedNoteLabel(current, submissions) : null;
+                    })()}
                     onBack={() => {
                       const back = liveTarget.returnTab;
                       setLiveTarget(null);
@@ -1391,31 +1443,97 @@ function TeacherWorkspaceApp() {
                   <SubmissionsView
                     isAuthorized={isAuthorizedTeacher}
                     onOpenReceipt={(receiptId, summary) => openTeacherLive(receiptId, summary)}
+                    onOpenCaseSolutions={(group) =>
+                      openCaseSolutions({
+                        caseId: group.caseId,
+                        studentLabel: group.studentLabel,
+                        unitLabel: group.unitLabel,
+                        receiptIds: group.receiptIds,
+                        initialReceiptId: group.initialReceiptId,
+                      })
+                    }
                     onSubmissionsLoaded={setSubmissions}
                     onToast={showToast}
                   />
                 ))}
 
-              {nav === 'cases' && (
-                <CasesView
-                  core={core}
-                  cases={cases}
-                  submissions={submissions}
-                  onOpenCase={(c, stage) => {
-                    openCase(c, stage);
-                    setNav('workspace');
-                  }}
-                  onOpenLiveSolution={(receiptId, summary) => openTeacherLive(receiptId, summary)}
-                  onCreateNewCase={() => {
-                    startNewCase(createBlankCase(activeCase.unitId));
-                    setNav('workspace');
-                  }}
-                  onUpdateCaseById={updateCaseById}
-                  onDeleteCase={(id) => {
-                    void deleteCase(id);
-                  }}
-                />
-              )}
+              {nav === 'cases' &&
+                (caseSolutionsTarget ? (
+                  (() => {
+                    const liveCase = caseSolutionsTarget.caseId
+                      ? cases.find((c) => c.id === caseSolutionsTarget.caseId) ??
+                        caseSolutionsTarget.studentCase
+                      : caseSolutionsTarget.studentCase;
+                    const unitObj = liveCase?.unitId
+                      ? core.units.find((u) => u.id === liveCase.unitId)
+                      : null;
+                    const unitText =
+                      (unitObj ? `${unitObj.gradeLabel} ${unitObj.name}` : '') ||
+                      caseSolutionsTarget.unitLabel ||
+                      '';
+                    const targetReceipts = submissions.filter((s) => {
+                      if (!s.shareEnabled || !s.memoEnabled) return false;
+                      if (caseSolutionsTarget.caseId) return s.caseId === caseSolutionsTarget.caseId;
+                      if (caseSolutionsTarget.receiptIds?.length) {
+                        return caseSolutionsTarget.receiptIds.includes(s.receiptId);
+                      }
+                      return false;
+                    });
+                    return (
+                      <CaseSolutionsView
+                        studentCase={liveCase}
+                        studentLabel={caseSolutionsTarget.studentLabel || liveCase?.studentLabel}
+                        unitLabel={unitText}
+                        title={caseSolutionsTarget.title || liveCase?.title}
+                        receipts={targetReceipts}
+                        initialReceiptId={caseSolutionsTarget.initialReceiptId}
+                        onBack={() => {
+                          const back = caseSolutionsTarget.returnTab;
+                          setCaseSolutionsTarget(null);
+                          setNav(back === 'cases' ? 'cases' : back);
+                          void refreshSubmissions();
+                        }}
+                        onOpenCaseWorkspace={
+                          liveCase
+                            ? () => {
+                                openCase(liveCase);
+                                setCaseSolutionsTarget(null);
+                                setNav('workspace');
+                              }
+                            : undefined
+                        }
+                        onToast={showToast}
+                        onReceiptRevoked={() => void refreshSubmissions()}
+                      />
+                    );
+                  })()
+                ) : (
+                  <CasesView
+                    core={core}
+                    cases={cases}
+                    submissions={submissions}
+                    onOpenCase={(c, stage) => {
+                      openCase(c, stage);
+                      setNav('workspace');
+                    }}
+                    onOpenCaseSolutions={(c, initialReceiptId) =>
+                      openCaseSolutions({
+                        caseId: c.id,
+                        studentCase: c,
+                        initialReceiptId: initialReceiptId ?? null,
+                      })
+                    }
+                    onOpenLiveSolution={(receiptId, summary) => openTeacherLive(receiptId, summary)}
+                    onCreateNewCase={() => {
+                      startNewCase(createBlankCase(activeCase.unitId));
+                      setNav('workspace');
+                    }}
+                    onUpdateCaseById={updateCaseById}
+                    onDeleteCase={(id) => {
+                      void deleteCase(id);
+                    }}
+                  />
+                ))}
 
               {nav === 'curriculum' && (
                 <section aria-labelledby="curriculum-heading">
@@ -1493,6 +1611,17 @@ function TeacherWorkspaceApp() {
       <ReceiptModal
         snapshot={receiptModal?.snapshot ?? null}
         caseId={activeCase.id}
+        caseProblemText={
+          receiptModal?.snapshot.stage === 'express'
+            ? activeCase.express.problem.trim() ||
+              activeCase.scan.problem.trim() ||
+              activeCase.reflect.originalProblem.trim() ||
+              null
+            : activeCase.scan.problem.trim() ||
+              activeCase.express.problem.trim() ||
+              activeCase.reflect.originalProblem.trim() ||
+              null
+        }
         answerKey={receiptModal?.answerKey ?? null}
         revealAnswersDefault={Boolean(effectivePreferences.revealAnswersDefault)}
         onOpenLiveSolution={(receiptId) => {

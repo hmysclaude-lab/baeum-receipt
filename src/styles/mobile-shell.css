@@ -941,14 +941,19 @@ a {
   }
 
   .case-record-actions {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--spacing-2);
     width: 100%;
   }
 
   .case-record-actions > button:not(:last-child) {
-    width: 100%;
+    flex: 1 1 132px;
+    width: auto;
+  }
+
+  .case-record-actions > button:last-child {
+    flex: 0 0 auto;
   }
 
   .cases-followup-head {
@@ -1010,11 +1015,7 @@ a {
     grid-column: 1 / -1;
   }
 
-  .case-record-actions {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .case-record-actions > :first-child {
-    grid-column: 1 / -1;
+  .case-record-actions > button:not(:last-child) {
+    flex: 1 1 100%;
   }
 }

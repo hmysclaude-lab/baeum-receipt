@@ -14,6 +14,7 @@ import {
   callRoom,
   handleTeacherLiveRoute,
   loadOwnedReceipt,
+  loadReceiptSiblings,
   publicLiveInfo,
   sanitizeAnswerKey,
 } from './live.ts';
@@ -247,7 +248,7 @@ export async function handlePublicReceiptRoute(
     }
     const res = await sbAdminFetch(
       env,
-      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,serial_no,stage,snapshot,student_checks,expires_at,created_at,memo_enabled,reveal_answers`,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,case_id,live_scope,serial_no,stage,snapshot,student_checks,expires_at,created_at,memo_enabled,reveal_answers`,
     );
     if (!res.ok) return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
     const rows = (await res.json().catch(() => [])) as Array<{
@@ -260,6 +261,8 @@ export async function handlePublicReceiptRoute(
       created_at: string;
       memo_enabled?: boolean;
       reveal_answers?: boolean;
+      case_id?: string | null;
+      live_scope?: 'receipt' | 'case' | null;
     }>;
     const row = rows[0];
     if (!row) {
@@ -270,17 +273,22 @@ export async function handlePublicReceiptRoute(
     if (!safeReadSnapshot) {
       return jsonResponse({ error: '영수증 데이터가 손상되었습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
     }
+    // Stage tabs: the same student's other shared receipts (best effort — the receipt itself never fails on it).
+    const siblings = await loadReceiptSiblings(env, request, row, resolvePublicReceiptOrigin(request, env)).catch(() => undefined);
     return jsonResponse(
       {
         serialNo: row.serial_no,
         stage: row.stage,
         snapshot: safeReadSnapshot,
+        ...(siblings ? { siblings } : {}),
         studentChecks: row.student_checks || {},
         expiresAt: row.expires_at,
         createdAt: row.created_at,
         ...(() => {
           const live = publicLiveInfo(request, token, {
             id: row.id,
+            case_id: row.case_id ?? null,
+            live_scope: row.live_scope ?? null,
             memo_enabled: Boolean(row.memo_enabled),
             reveal_answers: Boolean(row.reveal_answers),
             snapshot: safeReadSnapshot as unknown as Record<string, unknown>,
@@ -469,6 +477,10 @@ export async function handleTeacherReceiptsRoute(
 
     const expireDays = Math.max(1, Math.min(30, Math.round(Number(body.expireDays) || 30)));
     const expiresAt = new Date(Date.now() + expireDays * 86400_000).toISOString();
+    const memoEnabled = body.memoEnabled === true;
+    const answerKey = memoEnabled ? sanitizeAnswerKey(body.answerKey) : null;
+    // 문항당 노트: receipts of one student case share their pads (one room per case).
+    const liveScope = memoEnabled ? (verifiedCaseId ? 'case' : 'receipt') : null;
     let res: Response | null = null;
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const shareToken = generateShortReceiptCode();
@@ -486,9 +498,10 @@ export async function handleTeacherReceiptsRoute(
           snapshot: safeSnapshot,
           share_enabled: true,
           expires_at: expiresAt,
-          memo_enabled: body.memoEnabled === true,
+          memo_enabled: memoEnabled,
           reveal_answers: body.revealAnswers === true,
-          answer_key: body.memoEnabled === true ? sanitizeAnswerKey(body.answerKey) : null,
+          answer_key: answerKey,
+          live_scope: liveScope,
         }),
       });
       if (res.ok || res.status !== 409) break;
@@ -503,6 +516,26 @@ export async function handleTeacherReceiptsRoute(
       created_at: string;
     }>;
     const r = rows[0];
+    if (liveScope === 'case') {
+      // Join the case room now, not on first open: a shared note must outlive a sibling receipt even when this
+      // one was never opened. (The room also re-reads the case from the DB before deleting a note.)
+      await callRoom(
+        env,
+        {
+          id: r.id,
+          teacher_id: user.id,
+          case_id: verifiedCaseId,
+          live_scope: 'case',
+          expires_at: r.expires_at,
+          memo_enabled: true,
+          reveal_answers: body.revealAnswers === true,
+          answer_key: answerKey,
+          snapshot: safeSnapshot as unknown as Record<string, unknown>,
+        },
+        '/register',
+        { method: 'POST' },
+      ).catch((err) => console.error('live_register_failed', err));
+    }
     const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({
       id: r.id,

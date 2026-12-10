@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { AlertCircle, Printer } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
@@ -12,10 +12,71 @@ import {
   updatePublicReceiptChecks,
   type PublicReceiptLiveInfo,
 } from '../lib/api.ts';
+import { HStepsIcon, type HStepsIconKey } from './HStepsIcon.tsx';
 import { ReceiptPaperContent } from './ReceiptModal.tsx';
 import { StudentSolutionPad } from './live/StudentSolutionPad.tsx';
 import { connectionChipInfo } from './live/liveStatus.ts';
 import '../styles/live.css';
+import '../styles/student-receipt.css';
+
+export type PublicReceiptSiblingStage = 'scan' | 'express' | 'feedback' | 'reflect';
+export type PublicReceiptSiblingStatus = 'none' | 'writing' | 'submitted';
+
+export interface PublicReceiptSibling {
+  token: string;
+  url: string;
+  stage: PublicReceiptSiblingStage;
+  serialNo: string;
+  issuedAt: string;
+  current: boolean;
+  hasPad: boolean;
+  status: PublicReceiptSiblingStatus;
+}
+
+interface ExtendedPublicReceiptResponse {
+  snapshot: ReceiptSnapshot;
+  studentChecks: Record<string, boolean>;
+  expiresAt: string;
+  live?: PublicReceiptLiveInfo & { shared?: boolean };
+  siblings?: PublicReceiptSibling[];
+}
+
+const STAGE_TAB_META: Readonly<Record<PublicReceiptSiblingStage, { code: string; name: string; icon: HStepsIconKey }>> = {
+  scan: { code: 'S', name: '출발점', icon: 'scan' },
+  express: { code: 'E', name: '사고', icon: 'express' },
+  feedback: { code: 'F', name: '피드백', icon: 'feedback' },
+  reflect: { code: 'R', name: '성찰', icon: 'reflect' },
+};
+
+const SIBLING_STATUS_LABEL: Readonly<Record<PublicReceiptSiblingStatus, string>> = {
+  none: '작성 전',
+  writing: '작성 중',
+  submitted: '제출됨',
+};
+
+function isSiblingStage(value: unknown): value is PublicReceiptSiblingStage {
+  return value === 'scan' || value === 'express' || value === 'feedback' || value === 'reflect';
+}
+
+function normalizeSiblingStatus(value: unknown): PublicReceiptSiblingStatus {
+  if (value === 'writing' || value === 'submitted') return value;
+  return 'none';
+}
+
+function resolveSiblingHref(sib: PublicReceiptSibling): string {
+  const isLegacyHex = /^[a-f0-9]{32}$/i.test(sib.token);
+  const fallback = isLegacyHex ? `/r/${encodeURIComponent(sib.token)}` : `/${encodeURIComponent(sib.token)}`;
+  if (!sib.url) return fallback;
+  try {
+    const parsed = new URL(sib.url, window.location.origin);
+    if (parsed.pathname && parsed.pathname !== '/') {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 export function PublicReceiptPage({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
@@ -23,6 +84,13 @@ export function PublicReceiptPage({ token }: { token: string }) {
   const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [expiresAt, setExpiresAt] = useState<string>('');
   const [liveInfo, setLiveInfo] = useState<PublicReceiptLiveInfo | null>(null);
+  const [liveShared, setLiveShared] = useState(false);
+  const [siblings, setSiblings] = useState<PublicReceiptSibling[]>([]);
+  const [stageTabsHeight, setStageTabsHeight] = useState(0);
+  const [dockHeight, setDockHeight] = useState(0);
+
+  const stageTabsShellRef = useRef<HTMLDivElement | null>(null);
+  const activeTabRef = useRef<HTMLAnchorElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -31,13 +99,26 @@ export function PublicReceiptPage({ token }: { token: string }) {
       .then((res) => {
         if (cancelled) return;
         if (res) {
-          setSnapshot(res.snapshot);
-          setChecks(res.studentChecks || {});
-          setExpiresAt(res.expiresAt);
-          setLiveInfo(res.live ?? null);
+          const ext = res as ExtendedPublicReceiptResponse;
+          setSnapshot(ext.snapshot);
+          setChecks(ext.studentChecks || {});
+          setExpiresAt(ext.expiresAt);
+          setLiveInfo(ext.live ?? null);
+          setLiveShared(Boolean(ext.live?.shared));
+          const rawSiblings = Array.isArray(ext.siblings) ? ext.siblings : [];
+          setSiblings(
+            rawSiblings
+              .filter((s): s is PublicReceiptSibling => Boolean(s && typeof s.token === 'string' && isSiblingStage(s.stage)))
+              .map((s) => ({
+                ...s,
+                status: normalizeSiblingStatus(s.status),
+              })),
+          );
         } else {
           setSnapshot(null);
           setLiveInfo(null);
+          setLiveShared(false);
+          setSiblings([]);
         }
       })
       .finally(() => {
@@ -55,11 +136,95 @@ export function PublicReceiptPage({ token }: { token: string }) {
     enabled: Boolean(liveInfo),
   });
 
+  const handleDockHeightChange = useCallback((heightPx: number) => {
+    setDockHeight((prev) => (prev === heightPx ? prev : heightPx));
+  }, []);
+
+  // Measure sticky stage tab height so the collapsible problem dock pins cleanly underneath
+  useEffect(() => {
+    const el = stageTabsShellRef.current;
+    if (!el || siblings.length === 0) {
+      setStageTabsHeight(0);
+      return;
+    }
+    const update = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height);
+      setStageTabsHeight((prev) => (prev === next ? prev : next));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [siblings.length]);
+
+  // Keep the active stage tab visible inside the horizontal scroll bar on phones
+  useEffect(() => {
+    const active = activeTabRef.current;
+    if (!active) return;
+    try {
+      active.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+    } catch {
+      /* scrollIntoView options unsupported */
+    }
+  }, [token, siblings]);
+
   const toggleCheck = (id: string) => {
     const next = { ...checks, [id]: !checks[id] };
     setChecks(next);
     updatePublicReceiptChecks(token, next).catch(() => {});
   };
+
+  const liveItems: LiveItemKey[] = useMemo(
+    () =>
+      liveInfo && snapshot
+        ? liveInfo.items.length > 0
+          ? liveInfo.items
+          : liveItemsForSnapshot(snapshot)
+        : [],
+    [liveInfo, snapshot],
+  );
+  const hasLivePad = Boolean(liveInfo && liveItems.length > 0);
+  const hasStageTabs = siblings.length > 0;
+
+  // Compute live progress status for the current tab once live state has hydrated
+  const currentLiveStatus: PublicReceiptSiblingStatus | null = useMemo(() => {
+    if (!hasLivePad || !live.state) return null;
+    let submitted = false;
+    let writing = false;
+    for (const key of liveItems) {
+      const itemState = live.itemOf(key);
+      if (itemState.submitCount > 0) {
+        submitted = true;
+        break;
+      }
+      if (
+        live.strokesOf(key).length > 0 ||
+        Boolean(itemState.answer?.text?.trim()) ||
+        Boolean(itemState.answer?.choiceId)
+      ) {
+        writing = true;
+      }
+    }
+    if (submitted) return 'submitted';
+    if (writing) return 'writing';
+    return 'none';
+  }, [hasLivePad, live, liveItems]);
+
+  // Number duplicate stages (e.g. R · 성찰 1, R · 성찰 2) so students can distinguish multiple receipts in one stage
+  const siblingLabels = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const s of siblings) {
+      totals[s.stage] = (totals[s.stage] ?? 0) + 1;
+    }
+    const seen: Record<string, number> = {};
+    return siblings.map((s) => {
+      const meta = STAGE_TAB_META[s.stage];
+      const idx = (seen[s.stage] = (seen[s.stage] ?? 0) + 1);
+      const suffix = totals[s.stage] > 1 ? ` ${idx}` : '';
+      return `${meta.code} · ${meta.name}${suffix}`;
+    });
+  }, [siblings]);
 
   if (loading) {
     return (
@@ -86,16 +251,59 @@ export function PublicReceiptPage({ token }: { token: string }) {
   }
 
   const shortCode = /^[23456789A-HJ-NP-Z]{6}$/i.test(token) ? token.toUpperCase() : null;
-  const liveItems: LiveItemKey[] = liveInfo
-    ? liveInfo.items.length > 0
-      ? liveInfo.items
-      : liveItemsForSnapshot(snapshot)
-    : [];
-  const hasLivePad = Boolean(liveInfo && liveItems.length > 0);
   const chip = connectionChipInfo(live.status);
+  const singleDocked = liveItems.length === 1;
+  const pageStyle = {
+    '--sr-sticky-top': `${stageTabsHeight}px`,
+    '--sr-dock-height': `${singleDocked ? dockHeight : 0}px`,
+  } as CSSProperties;
 
   return (
-    <main className={`public-receipt-page${hasLivePad ? ' has-live-pad' : ''}`}>
+    <main
+      className={`public-receipt-page${hasLivePad ? ' has-live-pad' : ''}${hasStageTabs ? ' has-stage-tabs' : ''}`}
+      style={pageStyle}
+    >
+      {hasStageTabs && (
+        <div ref={stageTabsShellRef} className="sr-stage-tabs-shell">
+          <nav
+            className={`sr-stage-tabs${hasLivePad ? ' has-live-pad' : ''}`}
+            aria-label="단계별 영수증 이동"
+            data-stage-tabs="true"
+          >
+            {siblings.map((sib, idx) => {
+              const meta = STAGE_TAB_META[sib.stage];
+              const isCurrent = sib.current || sib.token.toUpperCase() === token.toUpperCase();
+              const effectiveStatus: PublicReceiptSiblingStatus =
+                isCurrent && currentLiveStatus !== null ? currentLiveStatus : sib.status;
+              const statusLabel = SIBLING_STATUS_LABEL[effectiveStatus];
+              const href = resolveSiblingHref(sib);
+              return (
+                <a
+                  key={sib.token}
+                  ref={isCurrent ? activeTabRef : undefined}
+                  href={href}
+                  className={`sr-stage-tab${isCurrent ? ' is-current' : ''}`}
+                  aria-current={isCurrent ? 'page' : undefined}
+                  data-sibling-token={sib.token}
+                  data-sibling-stage={sib.stage}
+                  data-sibling-status={effectiveStatus}
+                  data-sibling-has-pad={sib.hasPad ? 'true' : 'false'}
+                >
+                  <HStepsIcon stage={meta.icon} size={22} className="sr-stage-tab-icon" />
+                  <span className="sr-stage-tab-text">
+                    <span className="sr-stage-tab-name">{siblingLabels[idx]}</span>
+                    <span className={`sr-stage-tab-status is-${effectiveStatus}`}>
+                      <span className="sr-stage-tab-dot" aria-hidden="true" />
+                      <span>{statusLabel}</span>
+                    </span>
+                  </span>
+                </a>
+              );
+            })}
+          </nav>
+        </div>
+      )}
+
       <div className={`public-receipt-bar${hasLivePad ? ' has-live-pad' : ''}`}>
         <div className="public-receipt-bar-left">
           <Badge label="학생용 질문 영수증" variant="info" />
@@ -162,6 +370,22 @@ export function PublicReceiptPage({ token }: { token: string }) {
                     item={item}
                     live={live}
                     choices={item === 'reconstructed' ? snapshot.reconstructedItem?.choices : undefined}
+                    problemText={
+                      item === 'problem' ? snapshot.problemText : snapshot.reconstructedItem?.prompt
+                    }
+                    problemHeading={
+                      item === 'problem'
+                        ? '핵심 문제'
+                        : snapshot.reconstructedItem?.difficultyLabel
+                          ? `${snapshot.reconstructedItem.difficultyLabel} · 재구성 문항`
+                          : '재구성 문항'
+                    }
+                    problemFigure={item === 'reconstructed' ? snapshot.reconstructedItem?.figure : undefined}
+                    problemFigureText={item === 'reconstructed' ? snapshot.reconstructedItem?.figureText : undefined}
+                    problemHint={item === 'reconstructed' ? snapshot.reconstructedItem?.hint : undefined}
+                    sharedNote={item === 'problem' && liveShared}
+                    docked={singleDocked}
+                    onDockHeightChange={singleDocked ? handleDockHeightChange : undefined}
                   />
                 ) : null
             : undefined

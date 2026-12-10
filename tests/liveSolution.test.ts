@@ -194,6 +194,7 @@ describe('live routes and headers', () => {
       items: ['problem'],
       wsUrl: 'wss://baeum-receipt.baeum-receipt.workers.dev/api/public/receipts/ABC234/live',
       revealAnswers: false,
+      shared: false,
     });
     expect(publicLiveInfo(req, 'ABC234', { memo_enabled: false, reveal_answers: false, snapshot: { problemText: 'P' } })).toBeUndefined();
   });
@@ -271,10 +272,10 @@ function makeRoom(storage = new FakeStorage()) {
   };
   const env = { SUPABASE_URL: 'https://test.supabase.co', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'svc' } as WorkerEnv;
   const room = new ReceiptRoom(state as unknown as DurableObjectState, env);
-  const join = (role: 'student' | 'teacher', clientId: string) => {
+  const join = (role: 'student' | 'teacher', clientId: string, receiptId = META.receiptId) => {
     const ws = new FakeSocket();
     state.acceptWebSocket(ws);
-    ws.serializeAttachment({ role, clientId });
+    ws.serializeAttachment({ role, clientId, receiptId });
     return ws;
   };
   return { room, storage, sockets, join };
