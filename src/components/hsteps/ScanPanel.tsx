@@ -21,6 +21,8 @@ import {
   sanitizeTeachingLinkUrl,
 } from '../../lib/modelCatalog.ts';
 import { EditableMathField } from '../EditableMathField.tsx';
+import { VoiceField } from '../VoiceField.tsx';
+import { mergeTranscriptIntoField } from '../../lib/voice/pcm.ts';
 import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
@@ -242,6 +244,31 @@ export function ScanPanel({
           result: {
             ...prev.scan.result,
             questions: prev.scan.result.questions.map((q) => (q.id === qid ? { ...q, ...patch } : q)),
+          },
+        },
+      };
+    });
+  };
+
+  /** Voice transcript into a question's student response, merged with the latest text (the teacher may have typed meanwhile). */
+  const appendQuestionResponse = (qid: string, transcript: string) => {
+    onUpdateCase((prev) => {
+      if (!prev.scan.result) return prev;
+      return {
+        ...prev,
+        scan: {
+          ...prev.scan,
+          result: {
+            ...prev.scan.result,
+            questions: prev.scan.result.questions.map((q) =>
+              q.id === qid
+                ? {
+                    ...q,
+                    studentResponse: mergeTranscriptIntoField(q.studentResponse || '', transcript, false),
+                    responseUpdatedAt: new Date().toISOString(),
+                  }
+                : q,
+            ),
           },
         },
       };
@@ -558,18 +585,27 @@ export function ScanPanel({
 
                     <div className="q-response-box">
                       <div className="q-response-grid">
-                        <input
-                          type="text"
-                          aria-label={`질문 ${qIdx + 1} 학생 응답`}
-                          value={q.studentResponse || ''}
-                          onChange={(e) =>
-                            updateQuestion(q.id, {
-                              studentResponse: e.target.value,
-                              responseUpdatedAt: new Date().toISOString(),
-                            })
-                          }
-                          placeholder="학생의 실제 말이나 짧은 답 기록 (선택)"
-                        />
+                        <VoiceField
+                          fieldLabel={`질문 ${qIdx + 1} 학생 응답`}
+                          getContext={() => ({
+                            question: q.text,
+                            unit: curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : undefined,
+                          })}
+                          onTranscript={(text) => appendQuestionResponse(q.id, text)}
+                        >
+                          <input
+                            type="text"
+                            aria-label={`질문 ${qIdx + 1} 학생 응답`}
+                            value={q.studentResponse || ''}
+                            onChange={(e) =>
+                              updateQuestion(q.id, {
+                                studentResponse: e.target.value,
+                                responseUpdatedAt: new Date().toISOString(),
+                              })
+                            }
+                            placeholder="학생의 실제 말이나 짧은 답 기록 (선택)"
+                          />
+                        </VoiceField>
                         <select
                           value={q.supportLevel || 'unselected'}
                           onChange={(e) =>

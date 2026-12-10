@@ -50,7 +50,8 @@ export function buildSecurityHeaders(
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': options.isPublicReceipt ? 'no-referrer' : 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
+    // Microphone only on teacher pages (voice input); student receipt pages keep it blocked.
+    'Permissions-Policy': `camera=(self), microphone=${options.isPublicReceipt ? '()' : '(self)'}, geolocation=()`,
   };
 
   if (options.isPublicReceipt) {

@@ -47,6 +47,8 @@ import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
 import { EditableMathField } from '../EditableMathField.tsx';
+import { VoiceField } from '../VoiceField.tsx';
+import { mergeTranscriptIntoField } from '../../lib/voice/pcm.ts';
 import { VariantScratchpadCanvas } from './VariantScratchpadCanvas.tsx';
 import { VariantAuthorEditor } from './VariantAuthorEditor.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
@@ -194,6 +196,25 @@ export function ReflectPanel({
       },
     }));
   };
+
+  /** Voice answer: essays append to the latest text, short answers are replaced (one answer per field). */
+  const setAttemptFromVoice = (itemId: string, transcript: string, kind: 'essay' | 'short') =>
+    onUpdateCase((prev) => ({
+      ...prev,
+      reflect: {
+        ...prev.reflect,
+        items: prev.reflect.items.map((it) => {
+          if (it.id !== itemId) return it;
+          const attempt = it.attempt || emptyAttempt();
+          const value =
+            kind === 'essay' ? mergeTranscriptIntoField(attempt.value || '', transcript, true) : transcript.trim();
+          return {
+            ...it,
+            attempt: { ...attempt, value, ...(kind === 'short' ? { checked: false, correct: null } : {}) },
+          };
+        }),
+      },
+    }));
 
   const deleteItem = (id: string) => {
     onUpdateCase((prev) => {
@@ -914,13 +935,20 @@ export function ReflectPanel({
                         ) : activeItem.responseKind === 'essay' ? (
                           <div>
                             <label htmlFor="variant-essay-input" className="field-label">서술형 답안 작성</label>
-                            <textarea
-                              id="variant-essay-input"
-                              rows={3}
-                              value={activeAttempt.value || ''}
-                              onChange={(e) => updateAttempt(activeItem.id, { value: e.target.value })}
-                              placeholder="풀이 과정과 결론을 작성한 뒤 해설과 비교해 자가 판정해 보세요."
-                            />
+                            <VoiceField
+                              fieldLabel="서술형 답안"
+                              align="start"
+                              getContext={() => ({ question: activeItem.prompt || undefined, unit: curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : undefined })}
+                              onTranscript={(text) => setAttemptFromVoice(activeItem.id, text, 'essay')}
+                            >
+                              <textarea
+                                id="variant-essay-input"
+                                rows={3}
+                                value={activeAttempt.value || ''}
+                                onChange={(e) => updateAttempt(activeItem.id, { value: e.target.value })}
+                                placeholder="풀이 과정과 결론을 작성한 뒤 해설과 비교해 자가 판정해 보세요."
+                              />
+                            </VoiceField>
                             <div className="row" style={{ gap: 8, marginTop: 10 }}>
                               <Button
                                 label="맞았어요 (○)"
@@ -956,23 +984,30 @@ export function ReflectPanel({
                               {activeItem.responseKind === 'math-input' ? '수식·숫자 답안 입력' : '단답 입력'}
                             </label>
                             <div className="row hsteps-inline-add variant-short-answer-row">
-                              <input
-                                id="variant-short-answer"
-                                type="text"
-                                value={activeAttempt.value || ''}
-                                onChange={(e) =>
-                                  updateAttempt(activeItem.id, {
-                                    value: e.target.value,
-                                    checked: false,
-                                    correct: null,
-                                  })
-                                }
-                                onKeyDown={(e) => {
-                                  if (isCommitEnter(e)) handleCheckAnswer(activeItem);
-                                }}
-                                placeholder="예: -3/2 또는 12"
-                                className="hsteps-inline-add-input"
-                              />
+                              <VoiceField
+                                fieldLabel={activeItem.responseKind === 'math-input' ? '수식·숫자 답안' : '단답'}
+                                mode="answer"
+                                getContext={() => ({ question: activeItem.prompt || undefined, unit: curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : undefined })}
+                                onTranscript={(text) => setAttemptFromVoice(activeItem.id, text, 'short')}
+                              >
+                                <input
+                                  id="variant-short-answer"
+                                  type="text"
+                                  value={activeAttempt.value || ''}
+                                  onChange={(e) =>
+                                    updateAttempt(activeItem.id, {
+                                      value: e.target.value,
+                                      checked: false,
+                                      correct: null,
+                                    })
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (isCommitEnter(e)) handleCheckAnswer(activeItem);
+                                  }}
+                                  placeholder="예: -3/2 또는 12"
+                                  className="hsteps-inline-add-input"
+                                />
+                              </VoiceField>
                               <Button
                                 label="채점하기"
                                 variant="primary"

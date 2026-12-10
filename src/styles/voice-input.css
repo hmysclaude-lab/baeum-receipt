@@ -1,0 +1,64 @@
+/* Voice input beside student-response fields (src/components/VoiceField.tsx). Tokens only. */
+
+.voice-field {
+  min-width: 0;
+}
+
+.voice-field-row {
+  min-width: 0;
+}
+
+/* The wrapped input/textarea/math field takes the remaining width; the mic button keeps its size. */
+.voice-field-row > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.voice-field-row > .voice-field-button {
+  flex: 0 0 auto;
+}
+
+.voice-field-button.is-recording {
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 var(--spacing-1, 4px) color-mix(in srgb, var(--danger) 18%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-field-button.is-recording {
+    animation: none;
+  }
+}
+
+.voice-field-status-row {
+  min-width: 0;
+}
+
+.voice-field-status {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.voice-field-status.is-live {
+  color: var(--ink);
+}
+
+.voice-field-status.is-error {
+  color: var(--danger);
+}
+
+/* Inside a horizontal inline-add row (Reflect short answer), the voice field takes the input's place. */
+.hsteps-inline-add > .voice-field {
+  flex: 1 1 12rem;
+  width: auto;
+}

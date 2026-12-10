@@ -124,7 +124,7 @@ function computeTimeout(timeoutMs: number, deadlineMs?: number): number {
 // Per-isolate OAuth token cache
 let cachedToken: { email: string; token: string; expiresAt: number } | null = null;
 
-async function getVertexAccessToken(sa: VertexServiceAccount, deadlineMs?: number): Promise<string> {
+export async function getVertexAccessToken(sa: VertexServiceAccount, deadlineMs?: number): Promise<string> {
   if (cachedToken && cachedToken.email === sa.client_email && Date.now() < cachedToken.expiresAt - 60_000) {
     return cachedToken.token;
   }

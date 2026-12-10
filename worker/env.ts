@@ -20,6 +20,11 @@ export interface WorkerEnv {
   VERTEX_THINKING_LEVEL?: string;
   VERTEX_FALLBACK_MODEL?: string;
   VERTEX_CREDITS_VALID_UNTIL?: string;
+  // Voice input (worker/voice/config.ts): live captions model/location, final transcript model, max seconds
+  VERTEX_LIVE_MODEL?: string;
+  VERTEX_LIVE_LOCATION?: string;
+  VERTEX_TRANSCRIBE_MODEL?: string;
+  VOICE_MAX_SECONDS?: string;
   // Tier 3: Personal API key HKDF + AES-256-GCM encryption master secret (>= 16 chars)
   KEY_ENCRYPTION_SECRET?: string;
   // Public short-link origin for student receipts & QR codes (e.g. https://re.atimath.app)

@@ -8,6 +8,7 @@ import { handleAccessRoute, handleAdminMembersRoute } from './routes/members.ts'
 import { handlePublicReceiptRoute, handleTeacherReceiptsRoute, normalizeReceiptToken } from './routes/receipts.ts';
 import { handlePublicLiveRoute, handleTeacherLiveSocket, purgeStaleLiveSolutions } from './routes/live.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
+import { handleVoiceLiveSocket, handleVoiceRoute } from './routes/voice.ts';
 
 export { sweepAbandonedReservations };
 export { ReceiptRoom } from './live/receiptRoom.ts';
@@ -125,6 +126,15 @@ export default {
         const receiptsSub = matchPrefix(pathname, '/api/receipts');
         if (receiptsSub !== null) {
           return await handleTeacherReceiptsRoute(request, env, receiptsSub);
+        }
+
+        if (pathname === '/api/voice/live') {
+          // Voice caption socket: a 60 s ticket from /api/voice/ticket authenticates (no Authorization on sockets).
+          return await handleVoiceLiveSocket(request, env, ctx ? (p) => ctx.waitUntil(p) : undefined);
+        }
+        const voiceSub = matchPrefix(pathname, '/api/voice');
+        if (voiceSub !== null) {
+          return await handleVoiceRoute(request, env, voiceSub || '/', ctx ? (p) => ctx.waitUntil(p) : undefined);
         }
 
         const photosSub = matchPrefix(pathname, '/api/photos');

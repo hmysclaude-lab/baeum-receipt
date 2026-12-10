@@ -26,6 +26,8 @@ import { formatUnitCatalogForPrompt, getCurriculumIndex, getPrereqLevels } from 
 import { callExpressAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineExpress, ERROR_TYPES, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import { EditableMathField } from '../EditableMathField.tsx';
+import { VoiceField } from '../VoiceField.tsx';
+import { mergeTranscriptIntoField } from '../../lib/voice/pcm.ts';
 import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
@@ -70,6 +72,43 @@ export function ExpressPanel({
 
   const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
+  const voiceUnit = curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : undefined;
+
+  /* Voice transcripts merge into the latest state: the teacher may have typed while the recording was transcribed. */
+  const appendMemoFromVoice = (transcript: string) =>
+    onUpdateCase((prev) => ({
+      ...prev,
+      express: { ...prev.express, memo: mergeTranscriptIntoField(prev.express.memo || '', transcript, true) },
+    }));
+  const setStudentAnswerFromVoice = (transcript: string) =>
+    onUpdateCase((prev) => ({
+      ...prev,
+      express: {
+        ...prev.express,
+        result: prev.express.result ? { ...prev.express.result, studentAnswer: transcript.trim() } : null,
+      },
+    }));
+  const appendQuestionResponseFromVoice = (qid: string, transcript: string) =>
+    onUpdateCase((prev) => ({
+      ...prev,
+      express: {
+        ...prev.express,
+        result: prev.express.result
+          ? {
+              ...prev.express.result,
+              questions: prev.express.result.questions.map((x) =>
+                x.id === qid
+                  ? {
+                      ...x,
+                      studentResponse: mergeTranscriptIntoField(x.studentResponse || '', transcript, false),
+                      responseUpdatedAt: new Date().toISOString(),
+                    }
+                  : x,
+              ),
+            }
+          : null,
+      },
+    }));
   const ex = studentCase.express;
 
   const summarizeScanSignals = () => {
@@ -391,15 +430,22 @@ export function ExpressPanel({
       <div className="card">
         <h3><span className="step-num">3</span>면담·관찰 메모 <span className="hint">(선택)</span></h3>
         <label htmlFor="express-memo-input" className="field-label">학생 설명 또는 교사 관찰 메모</label>
-        <textarea
-          id="express-memo-input"
-          value={ex.memo}
-          onChange={(e) =>
-            onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, memo: e.target.value } }))
-          }
-          placeholder="예: 역수를 어디에 취하는지 물었더니 '앞에 있는 걸 뒤집는다'고 말함"
-          rows={2}
-        />
+        <VoiceField
+          fieldLabel="학생 설명 또는 교사 관찰 메모"
+          align="start"
+          getContext={() => ({ question: ex.problem || undefined, unit: voiceUnit })}
+          onTranscript={(text) => appendMemoFromVoice(text)}
+        >
+          <textarea
+            id="express-memo-input"
+            value={ex.memo}
+            onChange={(e) =>
+              onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, memo: e.target.value } }))
+            }
+            placeholder="예: 역수를 어디에 취하는지 물었더니 '앞에 있는 걸 뒤집는다'고 말함"
+            rows={2}
+          />
+        </VoiceField>
       </div>
 
       <div className="row hsteps-action-row">
@@ -652,23 +698,30 @@ export function ExpressPanel({
                     >
                       학생 답
                     </label>
-                    <EditableMathField
-                      id="express-student-answer"
-                      label="학생 답"
-                      multiline={false}
-                      compact
-                      value={ex.result.studentAnswer}
-                      onChange={(next) =>
-                        onUpdateCase((prev) => ({
-                          ...prev,
-                          express: {
-                            ...prev.express,
-                            result: prev.express.result ? { ...prev.express.result, studentAnswer: next } : null,
-                          },
-                        }))
-                      }
-                      placeholder="학생 답"
-                    />
+                    <VoiceField
+                      fieldLabel="학생 답"
+                      mode="answer"
+                      getContext={() => ({ question: ex.problem || undefined, unit: voiceUnit })}
+                      onTranscript={(text) => setStudentAnswerFromVoice(text)}
+                    >
+                      <EditableMathField
+                        id="express-student-answer"
+                        label="학생 답"
+                        multiline={false}
+                        compact
+                        value={ex.result.studentAnswer}
+                        onChange={(next) =>
+                          onUpdateCase((prev) => ({
+                            ...prev,
+                            express: {
+                              ...prev.express,
+                              result: prev.express.result ? { ...prev.express.result, studentAnswer: next } : null,
+                            },
+                          }))
+                        }
+                        placeholder="학생 답"
+                      />
+                    </VoiceField>
                   </div>
                   <div>
                     <label htmlFor="express-correct-answer" className="field-label" style={{ color: 'var(--ok)' }}>
@@ -883,34 +936,40 @@ export function ExpressPanel({
                     </div>
                     <div className="q-response-box">
                       <div className="q-response-grid">
-                        <input
-                          type="text"
-                          aria-label={`질문 ${qIdx + 1} 학생 새 응답`}
-                          value={q.studentResponse || ''}
-                          onChange={(e) =>
-                            onUpdateCase((prev) => ({
-                              ...prev,
-                              express: {
-                                ...prev.express,
-                                result: prev.express.result
-                                  ? {
-                                      ...prev.express.result,
-                                      questions: prev.express.result.questions.map((x) =>
-                                        x.id === q.id
-                                          ? {
-                                              ...x,
-                                              studentResponse: e.target.value,
-                                              responseUpdatedAt: new Date().toISOString(),
-                                            }
-                                          : x,
-                                      ),
-                                    }
-                                  : null,
-                              },
-                            }))
-                          }
-                          placeholder="질문 후 학생의 새 응답 기록"
-                        />
+                        <VoiceField
+                          fieldLabel={`질문 ${qIdx + 1} 학생 새 응답`}
+                          getContext={() => ({ question: q.text, unit: voiceUnit })}
+                          onTranscript={(text) => appendQuestionResponseFromVoice(q.id, text)}
+                        >
+                          <input
+                            type="text"
+                            aria-label={`질문 ${qIdx + 1} 학생 새 응답`}
+                            value={q.studentResponse || ''}
+                            onChange={(e) =>
+                              onUpdateCase((prev) => ({
+                                ...prev,
+                                express: {
+                                  ...prev.express,
+                                  result: prev.express.result
+                                    ? {
+                                        ...prev.express.result,
+                                        questions: prev.express.result.questions.map((x) =>
+                                          x.id === q.id
+                                            ? {
+                                                ...x,
+                                                studentResponse: e.target.value,
+                                                responseUpdatedAt: new Date().toISOString(),
+                                              }
+                                            : x,
+                                        ),
+                                      }
+                                    : null,
+                                },
+                              }))
+                            }
+                            placeholder="질문 후 학생의 새 응답 기록"
+                          />
+                        </VoiceField>
                         <select
                           aria-label={`질문 ${qIdx + 1} 도움 조건`}
                           value={q.supportLevel || 'unselected'}
