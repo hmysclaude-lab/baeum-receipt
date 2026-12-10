@@ -172,6 +172,45 @@ describe('with the link on', () => {
     expect((await signed(be, api, { mode: 'save', seq: 2, strokes: answer.strokes })).status).toBe(200);
   });
 
+  it('tells the teacher the truth when a receipt is issued for a lesson that is closed in ATIMATH', async () => {
+    // Found by Codex on a real Worker: issuing the same problem again (no new slide) did not ask ATIMATH and
+    // answered "ready", while the student would be told the lesson is closed.
+    const closed = { status: 409, body: { error: { code: 'BAEUM_RUN_CLOSED', message: '닫힘' } } };
+    const again = async (be: FakeBackend) => {
+      const res = await issue(be, { caseId: CASE, stage: 'scan', snapshot: snapshot('scan', { problemText: '핵심 문제' }), memoEnabled: true, atiEnabled: true });
+      expect(res.status).toBe(200); // the receipt itself is always issued
+      return ((await res.json()) as { ati?: { status: string; reason?: string; message?: string } }).ati;
+    };
+    const closedNotice = { status: 'failed', reason: 'run_closed', message: 'ATIMATH에서 이 학생의 수업이 닫혀 있습니다. ATIMATH에서 수업을 다시 열면 학생이 ati 버튼으로 이어서 풀 수 있습니다.' };
+    const upserts = (be: FakeBackend) => be.atimath.calls.filter((c) => c.action === 'baeumLinkUpsert').length;
+
+    // 1. Closed there, and nobody has pressed ati since: we do not know yet. Issuing asks ATIMATH.
+    const be = setup();
+    expect(await again(be)).toEqual({ status: 'ready' });
+    be.atimath.respond = (call) => (call.action === 'baeumLinkUpsert' ? closed : undefined);
+    const asked = upserts(be);
+    expect(await again(be)).toEqual(closedNotice);
+    expect(upserts(be)).toBe(asked + 1);
+    expect(be.tables.ati_links[0]).toMatchObject({ status: 'active', last_error: 'BAEUM_RUN_CLOSED' });
+
+    // 2. ATIMATH cannot be asked right now: what we last knew stands (still closed), not "ready".
+    be.atimath.respond = () => ({ status: 503, body: { error: { code: 'BUSY', message: 'busy' } } });
+    expect(await again(be)).toEqual(closedNotice);
+    const token = be.tables.receipts[0].share_token as string;
+    const pressed = await call(be, `/api/public/receipts/${token}/ati/open`, { method: 'POST' });
+    expect([pressed.status, ((await pressed.json()) as { reason?: string }).reason]).toEqual([409, 'run_closed']);
+
+    // 3. The teacher reopens the lesson: issuing says ready again and the note of the closing is gone.
+    be.atimath.respond = undefined;
+    expect(await again(be)).toEqual({ status: 'ready' });
+    expect(be.tables.ati_links[0]).toMatchObject({ status: 'active', last_error: null });
+    expect(be.tables.ati_links).toHaveLength(1);
+
+    // 4. A link not known to be closed keeps its stored address when ATIMATH cannot be asked.
+    be.atimath.respond = () => ({ status: 503, body: { error: { code: 'BUSY', message: 'busy' } } });
+    expect(await again(be)).toEqual({ status: 'ready' });
+  });
+
   it('issues the receipt even when ATIMATH cannot be reached, and says so', async () => {
     const be = setup();
     be.atimath.respond = () => ({ status: 503, body: { error: { code: 'BUSY', message: 'busy' } } });

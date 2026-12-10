@@ -582,7 +582,9 @@ export async function handleTeacherReceiptsRoute(
     // there right away. The receipt is issued either way: a failure is retried when the student presses ati.
     let ati: { status: 'ready' | 'failed'; reason?: string; message?: string } | undefined;
     if (atiWanted) {
-      const ensured = await ensureAtiLink(env, user.id, atiUnitOf({ id: r.id, case_id: verifiedCaseId, live_scope: liveScope })).catch(() => null);
+      // `verify`: ATIMATH is asked even when the student's run already has this problem, so the teacher is not
+      // told "ready" for a lesson that is closed there.
+      const ensured = await ensureAtiLink(env, user.id, atiUnitOf({ id: r.id, case_id: verifiedCaseId, live_scope: liveScope }), { verify: true }).catch(() => null);
       ati = ensured?.ok
         ? { status: 'ready' }
         : { status: 'failed', reason: ensured?.reason ?? 'unavailable', message: ensured?.message ?? 'ATIMATH에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };

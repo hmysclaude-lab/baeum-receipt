@@ -273,21 +273,27 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
   const token = await openAtiSecret(current.student_token_sealed, env.KEY_ENCRYPTION_SECRET, 'student-token', current.id);
   if (!token) return fail('unavailable');
   const upToDate = current.status === 'active' && Boolean(current.entry_url) && plan.slides.every((s) => current.slides?.[s.noteKey]);
-  // What is given out when ATIMATH only had to be asked and could not answer, or answered about something else.
-  const asIs: AtiEnsureResult | null = upToDate ? { ok: true, link: current, token, receipts, omitted: plan.omitted } : null;
-  if (asIs && !opts.verify) return asIs;
+  // Nothing is missing here: ATIMATH only has to be asked whether the run is still the one to use.
+  const stored: AtiEnsureResult | null = upToDate ? { ok: true, link: current, token, receipts, omitted: plan.omitted } : null;
+  // The teacher had closed the lesson in ATIMATH the last time we asked.
+  const knownClosed = current.last_error === 'BAEUM_RUN_CLOSED';
+  // What stands when ATIMATH could not answer, or answered about something else: the last thing we know.
+  // Usually the stored address; a lesson last seen closed is still said to be closed (found by Codex on a real
+  // Worker: issuing the same problem again answered "ready" for a closed lesson).
+  const fallback: AtiEnsureResult | null = stored && knownClosed ? fail('run_closed') : stored;
+  if (stored && !opts.verify && !knownClosed) return stored;
 
   // While only checking, a failure to look the teacher up is no reason to withhold a working address.
   const ident = await teacherIdent(env, settings, teacherId).catch((err: unknown) => {
-    if (!asIs) throw err;
+    if (!fallback) throw err;
     return null;
   });
-  if (!ident) return asIs ?? fail('no_account');
+  if (!ident) return fallback ?? fail('no_account');
   const consent =
     settings.consent_version && settings.consent_at
       ? ({ confirmed: true, version: settings.consent_version, at: new Date(settings.consent_at).toISOString() } as const)
       : null;
-  if (!consent && ident.mode === 'google') return asIs ?? fail('consent');
+  if (!consent && ident.mode === 'google') return fallback ?? fail('consent');
 
   const first = receipts[0];
   const snap = (first.snapshot || {}) as { unitLabel?: unknown; title?: unknown; studentLabel?: unknown };
@@ -303,7 +309,7 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
   // One time limit for asking ATIMATH about this link, however many requests that takes: the second request
   // below gets what the first left over, not a full limit of its own (found by Codex on a real Worker, where
   // a two-second first answer and a slow second one kept the student waiting five seconds instead of three).
-  const limit = asIs ? (opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS) : UPSERT_TIMEOUT_MS;
+  const limit = stored ? (opts.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS) : UPSERT_TIMEOUT_MS;
   const deadline = Date.now() + limit;
   try {
     let made;
@@ -323,9 +329,9 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
     const slides: Record<string, AtiLinkSlide> = sameRun ? { ...(current.slides ?? {}) } : {};
     for (const [noteKey, s] of Object.entries(made.slides)) slides[noteKey] = { screenId: s.screenId, dashboardUrl: s.dashboardUrl };
     const facts: AtiLinkFacts = { am_run_id: made.runId, am_participant_id: made.participantId, entry_url: made.entryUrl, dashboard_url: made.dashboardUrl, slides };
-    if (asIs && sameLinkFacts(current, facts)) return asIs;
+    if (stored && sameLinkFacts(current, facts)) return stored;
     const saved = await patchLink(env, current.id, { status: 'active', ...facts, last_error: null });
-    return saved ? { ok: true, link: saved, token, receipts, omitted: plan.omitted } : (asIs ?? fail('unavailable'));
+    return saved ? { ok: true, link: saved, token, receipts, omitted: plan.omitted } : (fallback ?? fail('unavailable'));
   } catch (err) {
     const code = err instanceof AtiError ? err.code : 'ERROR';
     // The teacher closed the lesson in ATIMATH (contract §4-4, the user's decision: reopening continues the same
@@ -356,11 +362,11 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
       await patchLink(env, current.id, { status: 'closed', last_error: lastError });
       return ensureAtiLink(env, teacherId, unit, { ...opts, retried: true });
     }
-    if (asIs) {
+    if (fallback) {
       // Only a check, and it did not get an answer about this run (ATIMATH busy or unreachable, a new consent
-      // text, an account matter): the link we hold is not known to be broken.
+      // text, an account matter): what we last knew about the link stands.
       console.warn('ati_verify_skipped', code);
-      return asIs;
+      return fallback;
     }
     await patchLink(env, current.id, { last_error: code }).catch(() => null);
     return failureOf(err);
