@@ -15,6 +15,8 @@ export interface SubmissionItemSummary {
   teacherVerdict: 'correct' | 'wrong' | null;
   lastStudentAt: string | null;
   strokeCount: number;
+  /** 「탐구에서 보기」: this problem is also a slide of the student's ATIMATH run (open in a new tab). */
+  atiUrl?: string;
 }
 
 export interface SubmissionSummary {

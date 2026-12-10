@@ -7,10 +7,46 @@ import { Button } from '@astryxdesign/core/Button';
 import { Switch } from '@astryxdesign/core/Switch';
 import type { ReceiptSnapshot, StoredReceipt } from '../types/domain.ts';
 import type { LiveItemKey, ReceiptAnswerKey } from '../lib/live/protocol.ts';
+import type { AtiSettings } from '../lib/atiApi.ts';
 import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
 import { issueShareableReceipt, revokeShareableReceipt } from '../lib/api.ts';
 import { MathText } from './MathText.tsx';
 import { FigureView } from '../lib/figure/FigureView.tsx';
+
+function describeIssuedAtiStatus(ati: NonNullable<StoredReceipt['ati']>): {
+  tone: 'ok' | 'warn' | 'info';
+  text: string;
+  showSettingsLink: boolean;
+} {
+  if (ati.status === 'ready') {
+    return {
+      tone: 'ok',
+      text: 'ATIMATH 탐구 슬라이드가 준비되었습니다. 학생이 영수증의 ati 버튼으로 풀 수 있습니다.',
+      showSettingsLink: false,
+    };
+  }
+  if (ati.reason === 'consent' || ati.reason === 'no_account' || ati.reason === 'not_ready') {
+    return {
+      tone: 'warn',
+      text: '영수증은 발급됐지만 ATIMATH 연동 확인이 필요합니다. 설정 › ATIMATH 연동을 확인해 주세요.',
+      showSettingsLink: true,
+    };
+  }
+  if (ati.reason === 'unavailable') {
+    return {
+      tone: 'info',
+      text: '영수증은 발급됐습니다. 잠시 뒤 학생이 누르면 다시 연결합니다.',
+      showSettingsLink: false,
+    };
+  }
+  return {
+    tone: 'warn',
+    text: ati.message
+      ? `영수증은 발급됐습니다. ${ati.message}`
+      : '영수증은 발급됐습니다. 잠시 뒤 학생이 누르면 다시 연결합니다.',
+    showSettingsLink: false,
+  };
+}
 
 export function ReceiptPaperContent({
   snapshot,
@@ -252,6 +288,8 @@ export function ReceiptModal({
   caseProblemText = null,
   answerKey = null,
   revealAnswersDefault = false,
+  atiSettings = null,
+  onOpenSettings,
   onOpenLiveSolution,
   onReceiptIssued,
   onReceiptRevoked,
@@ -263,6 +301,8 @@ export function ReceiptModal({
   caseProblemText?: string | null;
   answerKey?: ReceiptAnswerKey | null;
   revealAnswersDefault?: boolean;
+  atiSettings?: AtiSettings | null;
+  onOpenSettings?: () => void;
   onOpenLiveSolution?: (receiptId: string) => void;
   onReceiptIssued?: () => void;
   onReceiptRevoked?: (receiptId: string) => void;
@@ -270,20 +310,59 @@ export function ReceiptModal({
   onToast: (msg: string) => void;
 }) {
   const printRef = useRef<HTMLDivElement | null>(null);
+  const atiTouchedRef = useRef(false);
   const [stored, setStored] = useState<StoredReceipt | null>(null);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [sharingBusy, setSharingBusy] = useState(false);
   const [memoEnabled, setMemoEnabled] = useState(true);
   const [revealAnswers, setRevealAnswers] = useState(Boolean(revealAnswersDefault));
+  const [atiEnabled, setAtiEnabled] = useState(false);
+
+  const snapshotIsEf = snapshot?.stage === 'express' || snapshot?.stage === 'feedback';
+  const snapshotCoreProblem = (snapshot?.problemText || caseProblemText || '').trim();
+  const snapshotPotential: ReceiptSnapshot | null = snapshot
+    ? snapshotIsEf && snapshotCoreProblem && !snapshot.problemText
+      ? { ...snapshot, problemText: snapshotCoreProblem }
+      : snapshot
+    : null;
+  const hasSolvableItems = snapshotPotential ? liveItemsForSnapshot(snapshotPotential).length > 0 : false;
+  const canUseAti = Boolean(atiSettings?.available && atiSettings?.enabled && hasSolvableItems);
 
   useEffect(() => {
     setStored(null);
     setQrDataUrl(null);
+    atiTouchedRef.current = false;
     const isEf = snapshot?.stage === 'express' || snapshot?.stage === 'feedback';
     const hasCoreProblem = Boolean((snapshot?.problemText || caseProblemText || '').trim());
     setMemoEnabled(isEf ? hasCoreProblem : true);
     setRevealAnswers(Boolean(revealAnswersDefault));
+    setAtiEnabled(
+      Boolean(
+        atiSettings?.available &&
+          atiSettings?.enabled &&
+          atiSettings?.defaultOn &&
+          hasSolvableItems,
+      ),
+    );
   }, [snapshot, caseProblemText, revealAnswersDefault]);
+
+  useEffect(() => {
+    if (stored || atiTouchedRef.current) return;
+    setAtiEnabled(
+      Boolean(
+        atiSettings?.available &&
+          atiSettings?.enabled &&
+          atiSettings?.defaultOn &&
+          hasSolvableItems,
+      ),
+    );
+  }, [
+    stored,
+    atiSettings?.available,
+    atiSettings?.enabled,
+    atiSettings?.defaultOn,
+    hasSolvableItems,
+  ]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -299,9 +378,12 @@ export function ReceiptModal({
   const isExpressOrFeedback = snapshot.stage === 'express' || snapshot.stage === 'feedback';
   const availableCoreProblem = (snapshot.problemText || caseProblemText || '').trim();
   const canAttachCoreProblemPad = Boolean(availableCoreProblem);
-  const effectiveMemoEnabled = isExpressOrFeedback
-    ? Boolean(memoEnabled && canAttachCoreProblemPad)
-    : memoEnabled;
+  const effectiveAtiEnabled = Boolean(canUseAti && atiEnabled);
+  const effectiveMemoEnabled = effectiveAtiEnabled
+    ? true
+    : isExpressOrFeedback
+      ? Boolean(memoEnabled && canAttachCoreProblemPad)
+      : memoEnabled;
   const effectiveSnapshot: ReceiptSnapshot =
     isExpressOrFeedback && effectiveMemoEnabled && !snapshot.problemText
       ? { ...snapshot, problemText: availableCoreProblem }
@@ -319,6 +401,7 @@ export function ReceiptModal({
           memoEnabled: effectiveMemoEnabled,
           revealAnswers: effectiveMemoEnabled ? revealAnswers : false,
           answerKey: effectiveMemoEnabled ? answerKey : null,
+          ...(effectiveAtiEnabled ? { atiEnabled: true } : {}),
         },
       });
       const dataUrl = await QRCode.toDataURL(created.shareUrl, { width: 160, margin: 1 });
@@ -450,31 +533,47 @@ export function ReceiptModal({
                 )}
               </div>
               <div className="receipt-live-switches">
+                {canUseAti && (
+                  <Switch
+                    label="ATIMATH 탐구로 풀기"
+                    description="켜면 학생 영수증에 ati 버튼이 생기고, ATIMATH에서 푼 풀이와 제출이 이 영수증에 저장됩니다."
+                    value={effectiveAtiEnabled}
+                    onChange={(checked) => {
+                      atiTouchedRef.current = true;
+                      setAtiEnabled(checked);
+                    }}
+                  />
+                )}
                 {isExpressOrFeedback ? (
                   <Switch
                     label="핵심 문제 다시 풀기 연습장"
                     description={
-                      canAttachCoreProblemPad
-                        ? caseId
-                          ? '켜면 이 영수증에 핵심 문제 본문과 연습장이 함께 들어가며, 같은 사례의 S·E·P 영수증과 핵심 문제 노트를 이어서 씁니다.'
-                          : '켜면 이 영수증에 핵심 문제 본문과 학생 풀이 연습장이 함께 들어갑니다.'
-                        : '사례에 핵심 문제가 입력되어 있지 않아 연습장을 켤 수 없습니다. S 또는 E 단계에 핵심 문제를 입력해 주세요.'
+                      effectiveAtiEnabled
+                        ? 'ATIMATH 연동에는 풀이 메모장이 필요합니다.'
+                        : canAttachCoreProblemPad
+                          ? caseId
+                            ? '켜면 이 영수증에 핵심 문제 본문과 연습장이 함께 들어가며, 같은 사례의 S·E·P 영수증과 핵심 문제 노트를 이어서 씁니다.'
+                            : '켜면 이 영수증에 핵심 문제 본문과 학생 풀이 연습장이 함께 들어갑니다.'
+                          : '사례에 핵심 문제가 입력되어 있지 않아 연습장을 켤 수 없습니다. S 또는 E 단계에 핵심 문제를 입력해 주세요.'
                     }
                     value={effectiveMemoEnabled}
-                    isDisabled={!canAttachCoreProblemPad}
+                    isDisabled={!canAttachCoreProblemPad || effectiveAtiEnabled}
                     onChange={setMemoEnabled}
                   />
                 ) : (
                   <Switch
                     label="학생 풀이 메모장·동시필기"
                     description={
-                      liveItems.length > 0
-                        ? snapshot.stage === 'scan' && caseId
-                          ? '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다. 같은 사례의 E·P 영수증과 핵심 문제 노트를 함께 씁니다.'
-                          : '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다.'
-                        : '풀이 문항이 포함된 영수증에서 학생 메모장과 동시필기가 열립니다.'
+                      effectiveAtiEnabled
+                        ? 'ATIMATH 연동에는 풀이 메모장이 필요합니다.'
+                        : liveItems.length > 0
+                          ? snapshot.stage === 'scan' && caseId
+                            ? '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다. 같은 사례의 E·P 영수증과 핵심 문제 노트를 함께 씁니다.'
+                            : '학생이 영수증 아래에서 직접 풀이·제출하고 선생님과 실시간으로 함께 필기합니다.'
+                          : '풀이 문항이 포함된 영수증에서 학생 메모장과 동시필기가 열립니다.'
                     }
-                    value={memoEnabled}
+                    value={effectiveMemoEnabled}
+                    isDisabled={effectiveAtiEnabled}
                     onChange={setMemoEnabled}
                   />
                 )}
@@ -506,6 +605,12 @@ export function ReceiptModal({
                     variant={revealAnswers ? 'info' : 'neutral'}
                   />
                 )}
+                {stored.ati && (
+                  <Badge
+                    label={stored.ati.status === 'ready' ? 'ATIMATH 연결됨' : 'ATIMATH 확인 필요'}
+                    variant={stored.ati.status === 'ready' ? 'success' : 'warning'}
+                  />
+                )}
               </div>
               {effectiveMemoEnabled && onOpenLiveSolution && (
                 <Button
@@ -516,6 +621,27 @@ export function ReceiptModal({
                   onClick={() => onOpenLiveSolution(stored.id)}
                 />
               )}
+              {stored.ati && (() => {
+                const info = describeIssuedAtiStatus(stored.ati);
+                return (
+                  <div
+                    className={`receipt-ati-issued-line is-${info.tone}`}
+                    role="status"
+                    data-ati-issued-status={stored.ati.status}
+                    data-ati-issued-reason={stored.ati.reason || ''}
+                  >
+                    <span>{info.text}</span>
+                    {info.showSettingsLink && onOpenSettings && (
+                      <Button
+                        label="설정 열기"
+                        variant="ghost"
+                        size="sm"
+                        onClick={onOpenSettings}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
           <div ref={printRef} style={{ padding: 6 }}>

@@ -20,12 +20,16 @@ export interface AtimathCall {
   body: Row;
   headers: Record<string, string>;
   signed: boolean;
+  /** The fetch `redirect` option the Worker used (workerd accepts only "follow" and "manual"). */
+  redirect: string | undefined;
 }
 
 export interface FakeBackend {
   env: WorkerEnv;
-  tables: { receipts: Row[]; ati_links: Row[]; teacher_ati_settings: Row[]; receipt_solutions: Row[] };
+  tables: { receipts: Row[]; ati_links: Row[]; teacher_ati_settings: Row[]; receipt_solutions: Row[]; cases: Row[] };
   users: Map<string, Row>;
+  /** Who a `Bearer` token resolves to (`/auth/v1/user`). Unset = signed out. */
+  sessionUser?: Row;
   atimath: {
     calls: AtimathCall[];
     /** Set to answer a call differently; return undefined to fall through to the default answer. */
@@ -45,6 +49,7 @@ function matches(row: Row, params: URLSearchParams): boolean {
     const want = cond.slice(dot + 1);
     const have = row[col];
     const text = have === null || have === undefined ? 'null' : String(have);
+    if (op === 'in' && !want.replace(/^\(|\)$/g, '').split(',').includes(text)) return false;
     if (op === 'eq' && text !== want) return false;
     if (op === 'neq' && text === want) return false;
     if (op === 'gt' && !(text > want)) return false;
@@ -69,7 +74,7 @@ export function makeBackend(envExtra: Record<string, unknown> = {}): FakeBackend
   } as unknown as WorkerEnv;
   const be: FakeBackend = {
     env,
-    tables: { receipts: [], ati_links: [], teacher_ati_settings: [], receipt_solutions: [] },
+    tables: { receipts: [], ati_links: [], teacher_ati_settings: [], receipt_solutions: [], cases: [] },
     users: new Map(),
     atimath: { calls: [], consentVersion: '2026-12-10' },
     rooms,
@@ -104,6 +109,7 @@ export function makeBackend(envExtra: Record<string, unknown> = {}): FakeBackend
         action: String(body.action),
         body,
         headers,
+        redirect: init?.redirect,
         signed: await verifyAtiRequest(LINK_SECRET, {
           direction: 'baeum>atimath',
           target: `POST ${String(body.action)}`,
@@ -149,6 +155,8 @@ export function makeBackend(envExtra: Record<string, unknown> = {}): FakeBackend
       const user = be.users.get(decodeURIComponent(authUser[1]));
       return user ? reply(user) : reply({ msg: 'not found' }, 404);
     }
+    if (url.pathname === '/auth/v1/user') return be.sessionUser ? reply(be.sessionUser) : reply({ msg: 'invalid token' }, 401);
+    if (url.pathname === '/rest/v1/rpc/next_teacher_receipt_serial') return reply('T-0001');
 
     const table = /^\/rest\/v1\/([a-z_]+)$/.exec(url.pathname)?.[1] as keyof FakeBackend['tables'] | undefined;
     const rows = table ? be.tables[table] : undefined;
@@ -181,7 +189,10 @@ export function makeBackend(envExtra: Record<string, unknown> = {}): FakeBackend
         const keys = conflict ? conflict.split(',') : [];
         const existing = keys.length ? rows.find((r) => keys.every((k) => r[k] === item[k])) : undefined;
         if (existing) Object.assign(existing, item);
-        else rows.push({ ...item });
+        else if (table === 'receipts') {
+          // What the database fills in for a new receipt.
+          rows.push({ id: crypto.randomUUID(), created_at: new Date().toISOString(), student_checks: {}, ati_enabled: false, ...item });
+        } else rows.push({ ...item });
         saved.push(existing ?? rows.at(-1)!);
       }
       return reply(saved.map((r) => structuredClone(r)), 201);

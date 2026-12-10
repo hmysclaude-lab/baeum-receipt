@@ -6,7 +6,12 @@ import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Tab, TabList } from '@astryxdesign/core/TabList';
 import type { StudentCase } from '../../types/domain.ts';
 import type { SubmissionItemSummary, SubmissionSummary } from '../../lib/liveApi.ts';
-import { TeacherLiveView } from './TeacherLiveView.tsx';
+import {
+  AtiDashboardHint,
+  AtiTag,
+  TeacherLiveView,
+  useAtiDashboardHint,
+} from './TeacherLiveView.tsx';
 import { formatShortDateTime, isRecentlyWriting, parseTimestampMs } from './liveStatus.ts';
 import '../../styles/live.css';
 
@@ -159,6 +164,7 @@ export function CaseSolutionsView({
 }: CaseSolutionsViewProps) {
   const [revokedIds, setRevokedIds] = useState<string[]>([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [atiHintSeen, dismissAtiHint] = useAtiDashboardHint();
 
   const activeReceipts = useMemo(() => {
     const filtered = receipts.filter(
@@ -231,6 +237,8 @@ export function CaseSolutionsView({
 
   const activeMeta =
     tabMetaList.find((m) => m.receipt.receiptId === selectedReceiptId) ?? tabMetaList[0] ?? null;
+  const anyAtiUrl = activeReceipts.some((r) => r.items.some((it) => Boolean(it.atiUrl)));
+  const activeHasAti = Boolean(activeMeta?.receipt.items.some((it) => Boolean(it.atiUrl)));
 
   const displayStudent =
     studentLabelProp ||
@@ -342,20 +350,26 @@ export function CaseSolutionsView({
           </div>
         ) : (
           <>
+            <AtiDashboardHint visible={anyAtiUrl} seen={atiHintSeen} onDismiss={dismissAtiHint} />
             <div className="case-solutions-active-strip" data-active-stage={activeMeta.receipt.stage}>
               <div className="case-solutions-active-info">
                 <strong>{activeMeta.label}</strong>
                 <span className="meta-tag muted">{activeMeta.receipt.serialNo}</span>
                 <span className="hint">발급 {formatShortDateTime(activeMeta.receipt.createdAt)}</span>
               </div>
-              {activeMeta.sharedLabel ? (
-                <span className="shared-note-pill" data-shared-note-banner="true">
-                  <Link2 size={14} aria-hidden="true" />
-                  <span>{activeMeta.sharedLabel}</span>
-                </span>
-              ) : activeMeta.receipt.stage === 'reflect' ? (
-                <span className="meta-tag muted">재구성 문항 개별 노트</span>
-              ) : null}
+              {(activeHasAti || activeMeta.sharedLabel || activeMeta.receipt.stage === 'reflect') && (
+                <div className="case-solutions-active-badges">
+                  {activeHasAti && <AtiTag />}
+                  {activeMeta.sharedLabel ? (
+                    <span className="shared-note-pill" data-shared-note-banner="true">
+                      <Link2 size={14} aria-hidden="true" />
+                      <span>{activeMeta.sharedLabel}</span>
+                    </span>
+                  ) : activeMeta.receipt.stage === 'reflect' ? (
+                    <span className="meta-tag muted">재구성 문항 개별 노트</span>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             <TeacherLiveView

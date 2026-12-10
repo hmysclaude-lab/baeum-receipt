@@ -371,8 +371,10 @@ export async function handleTeacherLiveRoute(
   env: WorkerEnv,
   user: AuthUser,
   subpath: string,
+  /** `atiUrlFor`: ATIMATH dashboard address of a receipt's pad slot, when that slot has an ATIMATH slide. */
+  opts: { atiUrlFor?: (row: LiveReceiptRow, slot: LiveItemKey) => string | undefined } = {},
 ): Promise<Response | null> {
-  if (subpath === '/submissions' && request.method === 'GET') return listSubmissions(env, user.id);
+  if (subpath === '/submissions' && request.method === 'GET') return listSubmissions(env, user.id, opts.atiUrlFor);
 
   const m = /^\/([0-9a-f-]{36})\/live\/(ticket|workspace)$/i.exec(subpath);
   if (!m || !UUID_RE.test(m[1])) return null;
@@ -423,7 +425,11 @@ export async function handleTeacherLiveRoute(
   return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
 }
 
-async function listSubmissions(env: WorkerEnv, teacherId: string): Promise<Response> {
+async function listSubmissions(
+  env: WorkerEnv,
+  teacherId: string,
+  atiUrlFor?: (row: LiveReceiptRow, slot: LiveItemKey) => string | undefined,
+): Promise<Response> {
   const nowIso = encodeURIComponent(new Date().toISOString());
   const recRes = await sbAdminFetch(
     env,
@@ -468,8 +474,11 @@ async function listSubmissions(env: WorkerEnv, teacherId: string): Promise<Respo
       items: meta.items.map((key) => {
         const s = sols.find((x) => x.item_key === key);
         const result = (s?.result as { correct?: boolean | null } | null) ?? null;
+        const atiUrl = atiUrlFor?.({ ...(r as unknown as LiveReceiptRow), teacher_id: teacherId, answer_key: null }, key);
         return {
           key,
+          // 「탐구에서 보기」: this problem is also an ATIMATH slide of the student's run.
+          ...(atiUrl ? { atiUrl } : {}),
           submittedAt: (s?.submitted_at as string | null) ?? null,
           submitCount: Number(s?.submit_count) || 0,
           correct: result && typeof result.correct === 'boolean' ? result.correct : null,

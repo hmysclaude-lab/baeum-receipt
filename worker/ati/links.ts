@@ -1,7 +1,7 @@
 import { sbAdminFetch } from '../auth.ts';
 import { buildRoomMeta, isCaseScoped, type LiveReceiptRow } from '../routes/live.ts';
 import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
-import { ATI_LIMITS, ATI_RECEIPT_CODE_RE, type AtiWorkerEnv } from './config.ts';
+import { ATI_LIMITS, ATI_RECEIPT_CODE_RE, atiEnabled, type AtiWorkerEnv } from './config.ts';
 import { AtiError, atiLinkClose, atiLinkUpsert, type AtiTeacherIdent } from './client.ts';
 import { newStudentToken, openAtiSecret, sealAtiSecret } from './secretBox.ts';
 import { buildAtiSlides, type AtiSourceReceipt } from './slides.ts';
@@ -327,4 +327,38 @@ export async function retryPendingAtiCloses(env: AtiWorkerEnv): Promise<number> 
     }
   }
   return done;
+}
+
+/**
+ * Nightly housekeeping (no-op while the feature is off): retry close notices ATIMATH missed, then close every
+ * open link whose receipts have all stopped sharing, expired, or were deleted together with their case.
+ */
+export async function sweepAtiLinks(env: AtiWorkerEnv): Promise<number> {
+  if (!atiEnabled(env)) return 0;
+  let closed = await retryPendingAtiCloses(env);
+  const res = await sbAdminFetch(env, '/rest/v1/ati_links?status=neq.closed&select=id,status,case_id,receipt_id&order=updated_at.asc&limit=200');
+  if (!res.ok) return closed;
+  for (const row of await json<Pick<AtiLinkRow, 'id' | 'status' | 'case_id' | 'receipt_id'>>(res)) {
+    try {
+      const unit: AtiUnit | null = row.case_id ? { caseId: row.case_id } : row.receipt_id ? { receiptId: row.receipt_id } : null;
+      if (unit) {
+        if (await closeAtiLinkIfUnused(env, unit, 'expired')) closed += 1;
+        continue;
+      }
+      // The case or receipt row itself is gone: nothing can reach this link any more.
+      let pending: string | null = null;
+      if (row.status === 'active') {
+        try {
+          await atiLinkClose(env, row.id, 'revoked');
+        } catch {
+          pending = 'close_pending';
+        }
+      }
+      await patchLink(env, row.id, { status: 'closed', last_error: pending });
+      closed += 1;
+    } catch {
+      // one bad row must not stop the sweep
+    }
+  }
+  return closed;
 }

@@ -27,6 +27,8 @@ import {
 import { maskLinkKey, sealAtiSecret } from '../ati/secretBox.ts';
 import { ATI_SIGNATURE_HEADER, ATI_TIMESTAMP_HEADER, verifyAtiRequest } from '../ati/signature.ts';
 
+export { sweepAtiLinks } from '../ati/links.ts';
+
 /**
  * 배움잇다 ↔ ATIMATH 탐구 연동 routes (docs/integration/ATI-BAEUM-LINK-v1.md). All of them answer 404 while the
  * feature is off (`ATI_LINK_ENABLED` / shared secret).

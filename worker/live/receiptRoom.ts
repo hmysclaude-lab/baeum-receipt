@@ -392,7 +392,8 @@ export class ReceiptRoom {
     };
 
     // A stroke is changed in the name of whoever owns it, so the room's own permission rules still hold.
-    const ownerOf = (id: string): LiveRole => (state.strokes.find((s) => s.id === id)?.author === 'teacher' ? 'teacher' : 'student');
+    const authors = new Map(before.strokes.map((s) => [s.id, s.author] as const));
+    const ownerOf = (id: string): LiveRole => (authors.get(id) === 'teacher' ? 'teacher' : 'student');
     for (const role of ['student', 'teacher'] as const) {
       const ids = plan.erases.filter((id) => ownerOf(id) === role);
       if (ids.length) apply({ kind: 'erase', item: slot, ids }, role, now);

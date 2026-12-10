@@ -164,6 +164,210 @@
   flex: 1 1 240px;
 }
 
+/* ===== 설정 > ATIMATH 연동 카드 & 영수증 발급 ATIMATH 상태 ===== */
+.ati-settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+}
+
+.ati-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+}
+
+.ati-card-head h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.ati-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-width: 0;
+}
+
+.ati-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.ati-status-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: color-mix(in srgb, var(--ati-brand) 8%, var(--color-background-surface));
+  border: 1px solid color-mix(in srgb, var(--ati-brand) 30%, var(--line));
+}
+
+.ati-status-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.ati-status-line,
+.ati-verified-line {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-2);
+  color: var(--ati-brand);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.ati-status-line svg,
+.ati-verified-line svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.ati-default-switch-box {
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: var(--surface-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.ati-key-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2);
+}
+
+.ati-key-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.ati-key-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.ati-key-row-actions,
+.ati-inline-confirm-btns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.ati-key-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+}
+
+.ati-verified-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: color-mix(in srgb, var(--ati-brand) 6%, var(--color-background-surface));
+  border: 1px solid color-mix(in srgb, var(--ati-brand) 32%, var(--line));
+}
+
+.ati-consent-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  padding: var(--spacing-3);
+  border-radius: var(--radius-element);
+  background: var(--color-background-surface);
+  border: 1px solid var(--line);
+}
+
+.ati-consent-kicker {
+  font-size: var(--font-size-xs);
+  font-weight: 800;
+  color: var(--muted);
+}
+
+.ati-consent-check-wrap {
+  min-width: 0;
+}
+
+.ati-consent-check-wrap label,
+.ati-consent-check-wrap span {
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
+.ati-confirm-box {
+  min-width: 0;
+}
+
+.ati-disable-section {
+  padding-top: var(--spacing-2);
+  border-top: 1px solid var(--hairline);
+}
+
+.receipt-ati-issued-line {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-element);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+  word-break: keep-all;
+}
+
+.receipt-ati-issued-line.is-ok {
+  background: color-mix(in srgb, var(--ati-brand) 9%, var(--color-background-surface));
+  border: 1px solid color-mix(in srgb, var(--ati-brand) 30%, var(--line));
+  color: var(--ati-brand);
+}
+
+.receipt-ati-issued-line.is-warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--color-border-warning);
+  color: var(--warn);
+}
+
+.receipt-ati-issued-line.is-info {
+  background: var(--soft);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
 .member-filter-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -864,6 +1068,46 @@ a {
   }
 
   .personal-key-saved-row > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .ati-status-strip,
+  .ati-key-row,
+  .ati-card-actions,
+  .ati-key-row-actions,
+  .ati-inline-confirm-btns {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .ati-status-info {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .ati-status-strip > button,
+  .ati-card-actions > button,
+  .ati-key-row > button,
+  .ati-key-row-actions > button,
+  .ati-inline-confirm-btns > button,
+  .ati-disable-section > button {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .ati-key-form input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .receipt-ati-issued-line {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .receipt-ati-issued-line > button {
     width: 100%;
     min-height: 44px;
   }

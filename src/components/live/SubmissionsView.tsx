@@ -10,8 +10,11 @@ import { Switch } from '@astryxdesign/core/Switch';
 import {
   fetchSubmissions,
   patchReceiptLive,
+  type SubmissionItemSummary,
   type SubmissionSummary,
 } from '../../lib/liveApi.ts';
+import { AtiButton } from '../AtiButton.tsx';
+import { AtiDashboardHint, AtiTag, useAtiDashboardHint } from './TeacherLiveView.tsx';
 import {
   formatShortDateTime,
   isRecentlyWriting,
@@ -97,6 +100,7 @@ export function SubmissionsView({
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [openOverrides, setOpenOverrides] = useState<Record<string, boolean>>({});
+  const [atiHintSeen, dismissAtiHint] = useAtiDashboardHint();
 
   const load = useCallback(
     async (silent = false) => {
@@ -230,6 +234,10 @@ export function SubmissionsView({
   );
 
   const anyGroupOpen = groups.some(isGroupOpen);
+  const anyAtiUrl = useMemo(
+    () => rows.some((r) => r.items.some((it) => Boolean(it.atiUrl))),
+    [rows],
+  );
 
   const handleToggleAllGroups = () => {
     const nextOpen = !anyGroupOpen;
@@ -362,6 +370,7 @@ export function SubmissionsView({
         </div>
       ) : (
         <>
+          <AtiDashboardHint visible={anyAtiUrl} seen={atiHintSeen} onDismiss={dismissAtiHint} />
           <div className="submissions-groups-bar">
             <span className="hint">
               학생 사례 <strong>{groups.length}</strong>묶음 · 영수증 <strong>{filtered.length}</strong>장
@@ -469,6 +478,9 @@ export function SubmissionsView({
                       <div className="submissions-list is-grouped" role="list">
                         {group.rows.map((row) => {
                           const sharedLabel = computeSharedNoteLabel(row, rows);
+                          const atiItems = row.items.filter(
+                            (it): it is SubmissionItemSummary & { atiUrl: string } => Boolean(it.atiUrl),
+                          );
                           return (
                             <div
                               key={row.receiptId}
@@ -508,6 +520,7 @@ export function SubmissionsView({
                                       return (
                                         <div key={it.key} className="submission-item-pill">
                                           <span className="submission-item-name">{liveItemLabel(it.key)}</span>
+                                          {it.atiUrl && <AtiTag />}
                                           {writing ? (
                                             <Badge label="작성 중" variant="info" />
                                           ) : submitted ? (
@@ -555,13 +568,42 @@ export function SubmissionsView({
                                     onChange={(checked) => void handleToggleReveal(row, checked)}
                                   />
                                 </div>
-                                <Button
-                                  label="학생 풀이 보기"
-                                  variant="secondary"
-                                  size="md"
-                                  icon={<ChevronRight size={15} />}
-                                  onClick={() => onOpenReceipt(row.receiptId, row)}
-                                />
+                                {atiItems.length > 0 ? (
+                                  <div className="submission-row-buttons">
+                                    {atiItems.map((it) => (
+                                      <AtiButton
+                                        key={`ati-${it.key}`}
+                                        label={
+                                          atiItems.length > 1
+                                            ? `${liveItemLabel(it.key)} · 탐구에서 보기`
+                                            : '탐구에서 보기'
+                                        }
+                                        size="compact"
+                                        href={it.atiUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        ariaLabel={`학생 ${row.studentLabel || '미기입'} ${liveItemLabel(it.key)} ATIMATH 탐구에서 보기 (새 탭)`}
+                                        dataItem={it.key}
+                                        onClick={dismissAtiHint}
+                                      />
+                                    ))}
+                                    <Button
+                                      label="학생 풀이 보기"
+                                      variant="secondary"
+                                      size="md"
+                                      icon={<ChevronRight size={15} />}
+                                      onClick={() => onOpenReceipt(row.receiptId, row)}
+                                    />
+                                  </div>
+                                ) : (
+                                  <Button
+                                    label="학생 풀이 보기"
+                                    variant="secondary"
+                                    size="md"
+                                    icon={<ChevronRight size={15} />}
+                                    onClick={() => onOpenReceipt(row.receiptId, row)}
+                                  />
+                                )}
                               </div>
                             </div>
                           );

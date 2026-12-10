@@ -364,6 +364,133 @@
   border-color: #1d56b8;
 }
 
+/* ── ATIMATH 탐구 연동 버튼 (학생 주 버튼 primary + 교사 compact 공용) ── */
+:root {
+  --ati-brand: #176b52;
+}
+
+.ati-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: var(--ati-brand);
+  color: #ffffff;
+  font-family: Georgia, "Times New Roman", "AppleMyungjo", serif;
+  font-weight: 700;
+  font-style: normal;
+  line-height: 1;
+  user-select: none;
+}
+
+.ati-mark.is-primary {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 19px;
+  padding-bottom: 1px;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.52);
+}
+
+.ati-mark.is-compact {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 15px;
+  padding-bottom: 1px;
+}
+
+.ati-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border-radius: var(--radius-md, 10px);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
+  -webkit-tap-highlight-color: transparent;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.ati-btn.is-primary {
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 18px;
+  border: 1.5px solid var(--ati-brand);
+  background: var(--ati-brand);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--ati-brand) 28%, transparent);
+}
+
+.ati-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ati-brand) 88%, #000000);
+  border-color: color-mix(in srgb, var(--ati-brand) 88%, #000000);
+}
+
+.ati-btn.is-primary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.ati-btn.is-compact {
+  min-height: 44px;
+  padding: 8px 13px;
+  gap: 8px;
+  border: 1.5px solid color-mix(in srgb, var(--ati-brand) 38%, var(--line, #d4dbe4));
+  background: var(--surface, #ffffff);
+  color: var(--ati-brand);
+  font-size: 13.5px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.ati-btn.is-compact:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ati-brand) 8%, var(--surface, #ffffff));
+  border-color: var(--ati-brand);
+}
+
+.ati-btn:focus-visible {
+  outline: 3px solid var(--ati-brand);
+  outline-offset: 2px;
+}
+
+.ati-btn:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.ati-btn-label {
+  line-height: 1.25;
+  text-align: center;
+}
+
+.ati-btn-tail {
+  flex: none;
+  opacity: 0.92;
+}
+
+.ati-btn-spin {
+  flex: none;
+  animation: ati-btn-rotate 0.85s linear infinite;
+}
+
+@keyframes ati-btn-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ati-btn-spin {
+    animation: none;
+  }
+}
+
 @media print {
   body * {
     visibility: hidden;
@@ -382,6 +509,8 @@
   }
   .sr-stage-tabs-shell,
   .sr-problem-dock,
+  .sr-ati-card,
+  .sr-simple-pad-toggle,
   .sr-answer-bar {
     display: none !important;
   }

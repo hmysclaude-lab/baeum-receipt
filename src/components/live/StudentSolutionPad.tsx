@@ -1,12 +1,25 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Check, CheckCircle2, ChevronDown, ChevronUp, Cloud, Link2, Send, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  Link2,
+  PenLine,
+  Send,
+  XCircle,
+} from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import type { ReconstructedChoice } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
 import type { LiveItemKey } from '../../lib/live/protocol.ts';
 import type { LiveSolutionApi } from '../../lib/live/useLiveSolution.ts';
+import { AtiApiError, openAtiForReceipt } from '../../lib/atiApi.ts';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
+import { AtiButton } from '../AtiButton.tsx';
 import { VariantScratchpadCanvas } from '../hsteps/VariantScratchpadCanvas.tsx';
 import { MathText } from '../MathText.tsx';
 import { formatShortTime, liveItemLabel } from './liveStatus.ts';
@@ -32,6 +45,36 @@ export interface StudentSolutionPadProps {
   docked?: boolean;
   /** Reports the fixed bottom bar height so the page reserves scroll space beneath the receipt. */
   onDockHeightChange?: (heightPx: number) => void;
+  /** Receipt token when ATIMATH 탐구 link is active for this item; omit when ATI link is off. */
+  atiToken?: string;
+  /** ATIMATH link status ('ready' | 'pending') for this item; omit when ATI link is off. */
+  atiStatus?: 'ready' | 'pending';
+  /** Called immediately before navigating to ATIMATH so the page can refresh on return. */
+  onAtiNavigate?: () => void;
+}
+
+const ATI_SLOW_MS = 8_000;
+
+function simplePadStorageKey(token: string, item: LiveItemKey): string {
+  return `baeum:ati-simple-open:${token.toUpperCase()}:${item}`;
+}
+
+function readSimplePadOpen(token: string | undefined, item: LiveItemKey): boolean {
+  if (!token || typeof window === 'undefined') return false;
+  try {
+    return window.sessionStorage.getItem(simplePadStorageKey(token, item)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeSimplePadOpen(token: string | undefined, item: LiveItemKey, open: boolean): void {
+  if (!token || typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(simplePadStorageKey(token, item), open ? '1' : '0');
+  } catch {
+    /* sessionStorage unavailable */
+  }
 }
 
 function computeScratchpadHeight(vw: number, vh: number): number {
@@ -72,6 +115,9 @@ export function StudentSolutionPad({
   sharedNote = false,
   docked = false,
   onDockHeightChange,
+  atiToken,
+  atiStatus,
+  onAtiNavigate,
 }: StudentSolutionPadProps) {
   const itemState = live.itemOf(item);
   const strokes = live.strokesOf(item);
@@ -82,11 +128,17 @@ export function StudentSolutionPad({
   const isOptionalAnswer = item === 'problem';
   const trimmedProblem = problemText?.trim() ?? '';
   const hasProblemHeader = Boolean(trimmedProblem);
+  const hasAti = Boolean(atiToken && atiStatus);
 
   const [draftText, setDraftText] = useState<string>(itemState.answer?.text ?? '');
   const [focused, setFocused] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [problemExpanded, setProblemExpanded] = useState(false);
+  const [simplePadOpen, setSimplePadOpenState] = useState<boolean>(() =>
+    hasAti ? readSimplePadOpen(atiToken, item) : true,
+  );
+  const [atiPhase, setAtiPhase] = useState<'idle' | 'opening' | 'slow'>('idle');
+  const [atiError, setAtiError] = useState<{ message: string; guidance: string } | null>(null);
   const [padHeight, setPadHeight] = useState<number>(() =>
     typeof window === 'undefined' ? 420 : computeScratchpadHeight(window.innerWidth, window.innerHeight),
   );
@@ -94,7 +146,43 @@ export function StudentSolutionPad({
 
   const answerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const atiSlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
+
+  const showPadBody = !hasAti || simplePadOpen;
+
+  const setSimplePadOpen = useCallback(
+    (next: boolean) => {
+      setSimplePadOpenState(next);
+      if (hasAti) writeSimplePadOpen(atiToken, item, next);
+    },
+    [hasAti, atiToken, item],
+  );
+
+  // Sync per-receipt/tab expand preference if receipt token or ATI availability changes
+  useEffect(() => {
+    if (!hasAti) {
+      setSimplePadOpenState(true);
+      setAtiPhase('idle');
+      setAtiError(null);
+      return;
+    }
+    setSimplePadOpenState(readSimplePadOpen(atiToken, item));
+  }, [hasAti, atiToken, item]);
+
+  // Reset ATI loading state when returning from ATIMATH via Back button (bfcache pageshow)
+  useEffect(() => {
+    if (!hasAti || typeof window === 'undefined') return;
+    const onPageShow = () => {
+      if (atiSlowTimerRef.current) {
+        clearTimeout(atiSlowTimerRef.current);
+        atiSlowTimerRef.current = null;
+      }
+      setAtiPhase('idle');
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [hasAti]);
 
   // Sync incoming server answer into local draft only when the student isn't actively typing
   useEffect(() => {
@@ -106,6 +194,7 @@ export function StudentSolutionPad({
     return () => {
       if (answerTimerRef.current) clearTimeout(answerTimerRef.current);
       if (submittedTimerRef.current) clearTimeout(submittedTimerRef.current);
+      if (atiSlowTimerRef.current) clearTimeout(atiSlowTimerRef.current);
     };
   }, []);
 
@@ -150,7 +239,7 @@ export function StudentSolutionPad({
   // Measure the fixed bottom dock height so the receipt page reserves clear space beneath it
   useEffect(() => {
     if (!onDockHeightChange) return;
-    if (!docked) {
+    if (!docked || !showPadBody) {
       onDockHeightChange(0);
       return;
     }
@@ -169,7 +258,7 @@ export function StudentSolutionPad({
       ro.disconnect();
       onDockHeightChange(0);
     };
-  }, [docked, onDockHeightChange, hasChoices, choices?.length, kbState.keyboardOpen]);
+  }, [docked, showPadBody, onDockHeightChange, hasChoices, choices?.length, kbState.keyboardOpen]);
 
   const selectedChoiceId = itemState.answer?.choiceId ?? '';
 
@@ -205,6 +294,50 @@ export function StudentSolutionPad({
     submittedTimerRef.current = setTimeout(() => setJustSubmitted(false), 2600);
   };
 
+  const handleOpenAti = async () => {
+    if (!atiToken || atiPhase !== 'idle' || isClosed) return;
+    setAtiError(null);
+    setAtiPhase('opening');
+    if (atiSlowTimerRef.current) clearTimeout(atiSlowTimerRef.current);
+    atiSlowTimerRef.current = setTimeout(() => {
+      setAtiPhase('slow');
+    }, ATI_SLOW_MS);
+
+    try {
+      const targetUrl = await openAtiForReceipt(atiToken, item);
+      if (atiSlowTimerRef.current) {
+        clearTimeout(atiSlowTimerRef.current);
+        atiSlowTimerRef.current = null;
+      }
+      if (typeof targetUrl !== 'string' || !/^https?:\/\//i.test(targetUrl)) {
+        throw new AtiApiError('ATIMATH 주소를 불러오지 못했어요.', 502);
+      }
+      // Never log, display, or store targetUrl — it carries the student's entry token after `#`.
+      onAtiNavigate?.();
+      window.location.assign(targetUrl);
+    } catch (err) {
+      if (atiSlowTimerRef.current) {
+        clearTimeout(atiSlowTimerRef.current);
+        atiSlowTimerRef.current = null;
+      }
+      setAtiPhase('idle');
+      if (err instanceof AtiApiError) {
+        const guidance =
+          err.status === 503 || err.status === 0
+            ? '잠시 뒤 다시 눌러 보거나 아래 메모장에서 바로 풀어 주세요.'
+            : '선생님께 알려 주시거나 아래 메모장에서 바로 풀어 주세요.';
+        setAtiError({ message: err.message, guidance });
+      } else {
+        setAtiError({
+          message: 'ATIMATH를 열지 못했어요.',
+          guidance: '잠시 뒤 다시 눌러 보거나 아래 메모장에서 바로 풀어 주세요.',
+        });
+      }
+      // Automatically reveal the built-in memo pad so the student is never blocked
+      setSimplePadOpen(true);
+    }
+  };
+
   const revealAnswers = Boolean(live.state?.revealAnswers);
   const showResult = revealAnswers && Boolean(itemState.result || itemState.teacherVerdict);
 
@@ -224,12 +357,85 @@ export function StudentSolutionPad({
   const dockStyle = { '--sr-kb-offset': `${kbState.bottomInset}px` } as CSSProperties;
   const previewText = hasProblemHeader ? toCompactPreviewText(trimmedProblem) : '';
 
-  return (
-    <section
-      className="live-pad-section sr-pad-section"
-      data-live-item={item}
-      aria-label={`${liveItemLabel(item)} 풀이 메모장`}
+  const atiButtonLabel =
+    atiPhase === 'opening'
+      ? 'ATIMATH를 여는 중…'
+      : atiPhase === 'slow'
+        ? '조금 더 걸리고 있어요'
+        : itemState.submitCount > 0
+          ? 'ati에서 이어서 보기'
+          : 'ati에서 풀기';
+  const atiButtonAriaLabel =
+    atiPhase === 'opening'
+      ? 'ATIMATH 탐구를 여는 중입니다'
+      : atiPhase === 'slow'
+        ? 'ATIMATH 탐구 연결이 조금 더 걸리고 있습니다'
+        : itemState.submitCount > 0
+          ? 'ATIMATH 탐구에서 이어서 보기'
+          : 'ATIMATH 탐구에서 풀기';
+
+  const simplePadSummary = (() => {
+    if (live.status === 'connecting' && !live.state) return '불러오는 중...';
+    const parts: string[] = [];
+    if (strokes.length > 0) parts.push(`필기 ${strokes.length}획`);
+    if (itemState.submitCount > 0) {
+      parts.push('제출됨');
+    } else if (strokes.length === 0 && (itemState.answer?.text?.trim() || itemState.answer?.choiceId)) {
+      parts.push('답 입력됨');
+    }
+    return parts.length > 0 ? parts.join(' · ') : '작성 전';
+  })();
+
+  const resultCard = showResult ? (
+    <div
+      className={`live-result-card ${
+        itemState.teacherVerdict === 'correct' ||
+        (itemState.teacherVerdict === null && itemState.result?.correct === true)
+          ? 'is-correct'
+          : itemState.teacherVerdict === 'wrong' ||
+              (itemState.teacherVerdict === null && itemState.result?.correct === false)
+            ? 'is-wrong'
+            : 'is-neutral'
+      }`}
+      role="status"
+      aria-live="polite"
     >
+      <div className="live-result-badges">
+        {itemState.result?.correct === true && (
+          <span className="live-grade-pill is-correct">
+            <CheckCircle2 size={16} aria-hidden="true" />
+            자동 채점 ○ 정답이에요
+          </span>
+        )}
+        {itemState.result?.correct === false && (
+          <span className="live-grade-pill is-wrong">
+            <XCircle size={16} aria-hidden="true" />
+            자동 채점 ✕ 다시 확인해 볼까요
+          </span>
+        )}
+        {itemState.teacherVerdict === 'correct' && (
+          <span className="live-grade-pill is-correct">
+            <CheckCircle2 size={16} aria-hidden="true" />
+            선생님 판정 ○ 맞았어요
+          </span>
+        )}
+        {itemState.teacherVerdict === 'wrong' && (
+          <span className="live-grade-pill is-wrong">
+            <XCircle size={16} aria-hidden="true" />
+            선생님 판정 ✕ 다시 살펴봐요
+          </span>
+        )}
+      </div>
+      {itemState.result?.expected && (
+        <div className="live-result-expected">
+          <strong>정답:</strong> <MathText text={itemState.result.expected} />
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const padBody = (
+    <>
       {hasProblemHeader && (
         <div
           className={`sr-problem-dock${problemExpanded ? ' is-expanded' : ''}`}
@@ -330,53 +536,7 @@ export function StudentSolutionPad({
         ariaLabel={`${liveItemLabel(item)} 풀이 메모장 캔버스`}
       />
 
-      {showResult && (
-        <div
-          className={`live-result-card ${
-            itemState.teacherVerdict === 'correct' ||
-            (itemState.teacherVerdict === null && itemState.result?.correct === true)
-              ? 'is-correct'
-              : itemState.teacherVerdict === 'wrong' ||
-                  (itemState.teacherVerdict === null && itemState.result?.correct === false)
-                ? 'is-wrong'
-                : 'is-neutral'
-          }`}
-          role="status"
-          aria-live="polite"
-        >
-          <div className="live-result-badges">
-            {itemState.result?.correct === true && (
-              <span className="live-grade-pill is-correct">
-                <CheckCircle2 size={16} aria-hidden="true" />
-                자동 채점 ○ 정답이에요
-              </span>
-            )}
-            {itemState.result?.correct === false && (
-              <span className="live-grade-pill is-wrong">
-                <XCircle size={16} aria-hidden="true" />
-                자동 채점 ✕ 다시 확인해 볼까요
-              </span>
-            )}
-            {itemState.teacherVerdict === 'correct' && (
-              <span className="live-grade-pill is-correct">
-                <CheckCircle2 size={16} aria-hidden="true" />
-                선생님 판정 ○ 맞았어요
-              </span>
-            )}
-            {itemState.teacherVerdict === 'wrong' && (
-              <span className="live-grade-pill is-wrong">
-                <XCircle size={16} aria-hidden="true" />
-                선생님 판정 ✕ 다시 살펴봐요
-              </span>
-            )}
-          </div>
-          {itemState.result?.expected && (
-            <div className="live-result-expected">
-              <strong>정답:</strong> <MathText text={itemState.result.expected} />
-            </div>
-          )}
-        </div>
-      )}
+      {!hasAti && resultCard}
 
       <div
         ref={dockRef}
@@ -483,6 +643,82 @@ export function StudentSolutionPad({
             </div>
           )}
         </div>
+      </div>
+    </>
+  );
+
+  if (!hasAti) {
+    return (
+      <section
+        className="live-pad-section sr-pad-section"
+        data-live-item={item}
+        aria-label={`${liveItemLabel(item)} 풀이 메모장`}
+      >
+        {padBody}
+      </section>
+    );
+  }
+
+  return (
+    <section
+      className="live-pad-section sr-pad-section sr-has-ati"
+      data-live-item={item}
+      data-ati-mode={atiStatus}
+      aria-label={`${liveItemLabel(item)} 풀이 영역`}
+    >
+      <div className="sr-ati-card" data-ati-card={item}>
+        <AtiButton
+          label={atiButtonLabel}
+          size="primary"
+          ariaLabel={atiButtonAriaLabel}
+          loading={atiPhase !== 'idle'}
+          disabled={isClosed}
+          dataItem={item}
+          onClick={() => void handleOpenAti()}
+        />
+        <p className="sr-ati-caption">
+          ATIMATH에서 쓴 풀이와 제출은 이 영수증에 자동으로 저장돼요.
+        </p>
+        {atiError && (
+          <div className="sr-ati-error" role="alert" data-ati-error="true">
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>
+              <strong>{atiError.message}</strong> {atiError.guidance}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {resultCard}
+
+      <div className="sr-simple-pad-wrap" data-simple-pad-open={simplePadOpen ? 'true' : 'false'}>
+        <button
+          type="button"
+          className="sr-simple-pad-toggle"
+          data-simple-pad-toggle={item}
+          aria-expanded={simplePadOpen}
+          aria-controls={`sr-simple-pad-body-${item}`}
+          onClick={() => setSimplePadOpen(!simplePadOpen)}
+        >
+          <span className="sr-simple-pad-left">
+            <PenLine size={16} aria-hidden="true" />
+            <span>여기서 간단히 풀기</span>
+          </span>
+          <span className="sr-simple-pad-right">
+            <span className="sr-simple-pad-summary" data-simple-pad-summary={item}>
+              {simplePadSummary}
+            </span>
+            <span className="sr-simple-pad-cue">
+              {simplePadOpen ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+            </span>
+          </span>
+        </button>
+
+        {simplePadOpen && (
+          <div id={`sr-simple-pad-body-${item}`} className="sr-simple-pad-body">
+            {padBody}
+          </div>
+        )}
       </div>
     </section>
   );

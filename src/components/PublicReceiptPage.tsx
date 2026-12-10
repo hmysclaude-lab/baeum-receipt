@@ -7,6 +7,7 @@ import type { ReceiptSnapshot } from '../types/domain.ts';
 import type { LiveItemKey } from '../lib/live/protocol.ts';
 import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
 import { useLiveSolution } from '../lib/live/useLiveSolution.ts';
+import type { PublicAtiInfo } from '../lib/atiApi.ts';
 import {
   fetchPublicReceipt,
   updatePublicReceiptChecks,
@@ -39,6 +40,7 @@ interface ExtendedPublicReceiptResponse {
   expiresAt: string;
   live?: PublicReceiptLiveInfo & { shared?: boolean };
   siblings?: PublicReceiptSibling[];
+  ati?: PublicAtiInfo;
 }
 
 const STAGE_TAB_META: Readonly<Record<PublicReceiptSiblingStage, { code: string; name: string; icon: HStepsIconKey }>> = {
@@ -61,6 +63,16 @@ function isSiblingStage(value: unknown): value is PublicReceiptSiblingStage {
 function normalizeSiblingStatus(value: unknown): PublicReceiptSiblingStatus {
   if (value === 'writing' || value === 'submitted') return value;
   return 'none';
+}
+
+function normalizeAtiInfo(raw: unknown): PublicAtiInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as { status?: unknown; items?: unknown };
+  if (rec.status !== 'ready' && rec.status !== 'pending') return null;
+  if (!Array.isArray(rec.items)) return null;
+  const items = rec.items.filter((k): k is LiveItemKey => k === 'problem' || k === 'reconstructed');
+  if (items.length === 0) return null;
+  return { status: rec.status, items };
 }
 
 function resolveSiblingHref(sib: PublicReceiptSibling): string {
@@ -86,55 +98,114 @@ export function PublicReceiptPage({ token }: { token: string }) {
   const [liveInfo, setLiveInfo] = useState<PublicReceiptLiveInfo | null>(null);
   const [liveShared, setLiveShared] = useState(false);
   const [siblings, setSiblings] = useState<PublicReceiptSibling[]>([]);
+  const [atiInfo, setAtiInfo] = useState<PublicAtiInfo | null>(null);
+  const [liveReconnecting, setLiveReconnecting] = useState(false);
   const [stageTabsHeight, setStageTabsHeight] = useState(0);
   const [dockHeight, setDockHeight] = useState(0);
 
   const stageTabsShellRef = useRef<HTMLDivElement | null>(null);
   const activeTabRef = useRef<HTMLAnchorElement | null>(null);
+  const atiNavigatedRef = useRef(false);
+  const fetchSeqRef = useRef(0);
+
+  const loadReceipt = useCallback(
+    (silent: boolean) => {
+      const seq = ++fetchSeqRef.current;
+      if (!silent) setLoading(true);
+      fetchPublicReceipt(token)
+        .then((res) => {
+          if (seq !== fetchSeqRef.current) return;
+          if (res) {
+            const ext = res as ExtendedPublicReceiptResponse;
+            setSnapshot(ext.snapshot);
+            setChecks(ext.studentChecks || {});
+            setExpiresAt(ext.expiresAt);
+            setLiveInfo(ext.live ?? null);
+            setLiveShared(Boolean(ext.live?.shared));
+            setAtiInfo(normalizeAtiInfo(ext.ati));
+            const rawSiblings = Array.isArray(ext.siblings) ? ext.siblings : [];
+            setSiblings(
+              rawSiblings
+                .filter((s): s is PublicReceiptSibling => Boolean(s && typeof s.token === 'string' && isSiblingStage(s.stage)))
+                .map((s) => ({
+                  ...s,
+                  status: normalizeSiblingStatus(s.status),
+                })),
+            );
+          } else if (!silent) {
+            setSnapshot(null);
+            setLiveInfo(null);
+            setLiveShared(false);
+            setAtiInfo(null);
+            setSiblings([]);
+          }
+        })
+        .finally(() => {
+          if (!silent && seq === fetchSeqRef.current) setLoading(false);
+        });
+    },
+    [token],
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    fetchPublicReceipt(token)
-      .then((res) => {
-        if (cancelled) return;
-        if (res) {
-          const ext = res as ExtendedPublicReceiptResponse;
-          setSnapshot(ext.snapshot);
-          setChecks(ext.studentChecks || {});
-          setExpiresAt(ext.expiresAt);
-          setLiveInfo(ext.live ?? null);
-          setLiveShared(Boolean(ext.live?.shared));
-          const rawSiblings = Array.isArray(ext.siblings) ? ext.siblings : [];
-          setSiblings(
-            rawSiblings
-              .filter((s): s is PublicReceiptSibling => Boolean(s && typeof s.token === 'string' && isSiblingStage(s.stage)))
-              .map((s) => ({
-                ...s,
-                status: normalizeSiblingStatus(s.status),
-              })),
-          );
-        } else {
-          setSnapshot(null);
-          setLiveInfo(null);
-          setLiveShared(false);
-          setSiblings([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    atiNavigatedRef.current = false;
+    loadReceipt(false);
     return () => {
-      cancelled = true;
+      fetchSeqRef.current += 1;
     };
-  }, [token]);
+  }, [loadReceipt]);
 
   const live = useLiveSolution({
     mode: 'student',
     token,
     wsUrl: liveInfo?.wsUrl ?? null,
-    enabled: Boolean(liveInfo),
+    enabled: Boolean(liveInfo) && !liveReconnecting,
   });
+
+  const liveStatusRef = useRef(live.status);
+  liveStatusRef.current = live.status;
+
+  // Release liveReconnecting only AFTER React commits enabled=false so useLiveSolution always re-opens cleanly
+  useEffect(() => {
+    if (!liveReconnecting) return;
+    const id = setTimeout(() => setLiveReconnecting(false), 0);
+    return () => clearTimeout(id);
+  }, [liveReconnecting]);
+
+  const triggerLiveReconnect = useCallback(() => {
+    setLiveReconnecting(true);
+  }, []);
+
+  // Returning from ATIMATH (Back button / bfcache pageshow or tab focus): refresh receipt, stage tabs, and live room
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted && !atiNavigatedRef.current) return;
+      atiNavigatedRef.current = false;
+      loadReceipt(true);
+      if (event.persisted || liveStatusRef.current !== 'live') {
+        triggerLiveReconnect();
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible' || !atiNavigatedRef.current) return;
+      atiNavigatedRef.current = false;
+      loadReceipt(true);
+      if (liveStatusRef.current !== 'live') {
+        triggerLiveReconnect();
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pageshow', onPageShow);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [loadReceipt, triggerLiveReconnect]);
+
+  const handleAtiNavigate = useCallback(() => {
+    atiNavigatedRef.current = true;
+  }, []);
 
   const handleDockHeightChange = useCallback((heightPx: number) => {
     setDockHeight((prev) => (prev === heightPx ? prev : heightPx));
@@ -186,6 +257,7 @@ export function PublicReceiptPage({ token }: { token: string }) {
   );
   const hasLivePad = Boolean(liveInfo && liveItems.length > 0);
   const hasStageTabs = siblings.length > 0;
+  const hasAnyAti = Boolean(atiInfo && liveItems.some((item) => atiInfo.items.includes(item)));
 
   // Compute live progress status for the current tab once live state has hydrated
   const currentLiveStatus: PublicReceiptSiblingStatus | null = useMemo(() => {
@@ -364,8 +436,10 @@ export function PublicReceiptPage({ token }: { token: string }) {
         hasLivePad={hasLivePad}
         renderItemPad={
           hasLivePad
-            ? (item) =>
-                liveItems.includes(item) ? (
+            ? (item) => {
+                if (!liveItems.includes(item)) return null;
+                const itemHasAti = Boolean(atiInfo && atiInfo.items.includes(item));
+                return (
                   <StudentSolutionPad
                     item={item}
                     live={live}
@@ -386,16 +460,22 @@ export function PublicReceiptPage({ token }: { token: string }) {
                     sharedNote={item === 'problem' && liveShared}
                     docked={singleDocked}
                     onDockHeightChange={singleDocked ? handleDockHeightChange : undefined}
+                    atiToken={itemHasAti ? token : undefined}
+                    atiStatus={itemHasAti ? atiInfo?.status : undefined}
+                    onAtiNavigate={itemHasAti ? handleAtiNavigate : undefined}
                   />
-                ) : null
+                );
+              }
             : undefined
         }
       />
 
       <p className="hint" style={{ textAlign: 'center', maxWidth: hasLivePad ? 820 : 400 }}>
-        {hasLivePad
-          ? '풀이 메모장은 자동으로 저장됩니다. 답을 입력한 뒤 [제출]을 눌러 선생님께 전달해 주세요.'
-          : '질문 왼쪽 네모 칸을 눌러 완료 표시를 남길 수 있습니다.'}
+        {hasAnyAti
+          ? 'ATIMATH에서 쓴 풀이와 제출은 이 영수증에 자동으로 저장됩니다.'
+          : hasLivePad
+            ? '풀이 메모장은 자동으로 저장됩니다. 답을 입력한 뒤 [제출]을 눌러 선생님께 전달해 주세요.'
+            : '질문 왼쪽 네모 칸을 눌러 완료 표시를 남길 수 있습니다.'}
         {expiresAt && ` (열람 만료: ${new Date(expiresAt).toLocaleDateString('ko-KR')})`}
       </p>
     </main>

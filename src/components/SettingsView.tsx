@@ -22,6 +22,8 @@ import {
 } from '../lib/personalKeyModels.ts';
 import { getSupabase, isEmbeddedInAppBrowser, isSupabaseConfigured, startGoogleSignIn } from '../lib/supabase.ts';
 import { accessStateMessage } from '../lib/access.ts';
+import type { AtiSettings } from '../lib/atiApi.ts';
+import { AtiSettingsCard } from './AtiSettingsCard.tsx';
 
 export function SettingsView({
   aiStatus,
@@ -32,6 +34,8 @@ export function SettingsView({
   onOpenApprovals,
   onChangeRetentionLocal,
   onSavePreferences,
+  atiSettings = null,
+  onAtiSettingsChange,
   onRefreshStatus,
   onCheckApprovalStatus,
   checkingApproval = false,
@@ -46,6 +50,8 @@ export function SettingsView({
   onOpenApprovals?: () => void;
   onChangeRetentionLocal: (days: number) => void;
   onSavePreferences: (patch: Partial<TeacherPreferences>) => Promise<void>;
+  atiSettings?: AtiSettings | null;
+  onAtiSettingsChange?: (next: AtiSettings) => void;
   onRefreshStatus: () => void | Promise<unknown>;
   onCheckApprovalStatus?: () => void | Promise<void>;
   checkingApproval?: boolean;
@@ -703,6 +709,15 @@ export function SettingsView({
           onChange={(checked) => void handleToggleRevealDefault(checked)}
         />
       </div>
+
+      {/* 1-B3. ATIMATH 탐구 연동 (운영 스위치가 켜져 있을 때만 표시) */}
+      {isApprovedAccount && atiSettings?.available && onAtiSettingsChange && (
+        <AtiSettingsCard
+          settings={atiSettings}
+          onChange={onAtiSettingsChange}
+          onToast={onToast}
+        />
+      )}
 
       {/* 1-C. 마스터 전용: 회원 승인 탭 바로가기 */}
       {userEmail && isApprovedAccount && isMaster && onOpenApprovals && (

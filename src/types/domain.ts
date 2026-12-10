@@ -425,6 +425,8 @@ export interface StoredReceipt {
   shareEnabled: boolean;
   expiresAt: string;
   createdAt: string;
+  /** Set right after issuing with 「ATIMATH 탐구로 풀기」 on: whether the ATIMATH slide could be made. */
+  ati?: { status: 'ready' | 'failed'; reason?: string; message?: string };
 }
 
 /** A signed-in account's own access state (GET /api/access/status). */

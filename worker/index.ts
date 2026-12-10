@@ -9,6 +9,7 @@ import { handlePublicReceiptRoute, handleTeacherReceiptsRoute, normalizeReceiptT
 import { handlePublicLiveRoute, handleTeacherLiveSocket, purgeStaleLiveSolutions } from './routes/live.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
 import { handleVoiceLiveSocket, handleVoiceRoute } from './routes/voice.ts';
+import { handleAtiIntegrationRoute, handlePublicAtiOpen, sweepAtiLinks } from './routes/ati.ts';
 
 export { sweepAbandonedReservations };
 export { ReceiptRoom } from './live/receiptRoom.ts';
@@ -107,8 +108,18 @@ export default {
           return await handleAdminMembersRoute(request, env, adminMembersSub);
         }
 
+        if (pathname.startsWith('/api/integrations/ati/')) {
+          // ATIMATH → 배움잇다, server to server: authenticated by the request signature, never by a login.
+          return await handleAtiIntegrationRoute(request, env);
+        }
+
         if (pathname.startsWith('/api/public/receipts/')) {
           const rest = pathname.slice('/api/public/receipts/'.length);
+          if (rest.endsWith('/ati/open')) {
+            const atiToken = normalizeReceiptToken(rest.slice(0, -'/ati/open'.length));
+            if (!atiToken) return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400);
+            return await handlePublicAtiOpen(request, env, atiToken);
+          }
           if (rest.endsWith('/live')) {
             const liveToken = normalizeReceiptToken(rest.slice(0, -'/live'.length));
             if (!liveToken) return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400);
@@ -230,7 +241,9 @@ export default {
         const result = await purgeExpiredPhotos(env);
         const swept = await sweepAbandonedReservations(env);
         const liveReceiptsPurged = await purgeStaleLiveSolutions(env);
-        console.log('cron_cleanup_complete', { ...result, abandonedReservationsSwept: swept, liveReceiptsPurged });
+        // ATIMATH link (no-op while the feature is off): close runs whose receipts have all ended.
+        const atiLinksClosed = await sweepAtiLinks(env).catch(() => 0);
+        console.log('cron_cleanup_complete', { ...result, abandonedReservationsSwept: swept, liveReceiptsPurged, atiLinksClosed });
       })(),
     );
   },

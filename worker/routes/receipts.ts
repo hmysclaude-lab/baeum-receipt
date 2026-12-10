@@ -18,6 +18,10 @@ import {
   publicLiveInfo,
   sanitizeAnswerKey,
 } from './live.ts';
+import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
+import { atiEnabled } from '../ati/config.ts';
+import { atiUnitOf, closeAtiLinkIfUnused, ensureAtiLink, loadAtiSettings } from '../ati/links.ts';
+import { loadAtiDashboardLookup, publicAtiInfo } from './ati.ts';
 
 const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const SHORT_CODE_RE = /^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/i;
@@ -246,9 +250,11 @@ export async function handlePublicReceiptRoute(
     if (!checkRateLimit(`pr:get:${ip}`, 60, 60_000)) {
       return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
     }
+    // The ATIMATH columns exist only after migration 0010, so they are asked for only while the link is on.
+    const atiOn = atiEnabled(env);
     const res = await sbAdminFetch(
       env,
-      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,case_id,live_scope,serial_no,stage,snapshot,student_checks,expires_at,created_at,memo_enabled,reveal_answers`,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,case_id,live_scope,serial_no,stage,snapshot,student_checks,expires_at,created_at,memo_enabled,reveal_answers${atiOn ? ',teacher_id,ati_enabled' : ''}`,
     );
     if (!res.ok) return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
     const rows = (await res.json().catch(() => [])) as Array<{
@@ -263,6 +269,8 @@ export async function handlePublicReceiptRoute(
       reveal_answers?: boolean;
       case_id?: string | null;
       live_scope?: 'receipt' | 'case' | null;
+      teacher_id?: string;
+      ati_enabled?: boolean;
     }>;
     const row = rows[0];
     if (!row) {
@@ -275,12 +283,29 @@ export async function handlePublicReceiptRoute(
     }
     // Stage tabs: the same student's other shared receipts (best effort — the receipt itself never fails on it).
     const siblings = await loadReceiptSiblings(env, request, row, resolvePublicReceiptOrigin(request, env)).catch(() => undefined);
+    // The ati button (best effort too): shown when the teacher issued this receipt for ATIMATH and the link is on.
+    const ati =
+      atiOn && row.ati_enabled && row.teacher_id
+        ? await publicAtiInfo(env, {
+            id: row.id,
+            teacher_id: row.teacher_id,
+            case_id: row.case_id ?? null,
+            live_scope: row.live_scope ?? null,
+            expires_at: row.expires_at,
+            memo_enabled: Boolean(row.memo_enabled),
+            reveal_answers: Boolean(row.reveal_answers),
+            answer_key: null,
+            snapshot: safeReadSnapshot as unknown as Record<string, unknown>,
+            ati_enabled: true,
+          }).catch(() => undefined)
+        : undefined;
     return jsonResponse(
       {
         serialNo: row.serial_no,
         stage: row.stage,
         snapshot: safeReadSnapshot,
         ...(siblings ? { siblings } : {}),
+        ...(ati ? { ati } : {}),
         studentChecks: row.student_checks || {},
         expiresAt: row.expires_at,
         createdAt: row.created_at,
@@ -408,7 +433,14 @@ export async function handleTeacherReceiptsRoute(
   if (!hasSupabaseConfig(env)) return jsonResponse({ error: 'Supabase 미연결 상태입니다.' }, 503);
 
   // Live solution pads: inbox, tickets, workspace (worker/routes/live.ts)
-  const liveRes = await handleTeacherLiveRoute(request, env, user, subpath);
+  const liveRes = await handleTeacherLiveRoute(
+    request,
+    env,
+    user,
+    subpath,
+    // Inbox rows gain 「탐구에서 보기」 addresses when the ATIMATH link is on (a no-op lookup otherwise).
+    subpath === '/submissions' ? { atiUrlFor: await loadAtiDashboardLookup(env, user.id) } : undefined,
+  );
   if (liveRes) return liveRes;
 
   // POST /api/receipts — Create receipt snapshot + share token (allowlist-sanitized, server serial)
@@ -428,6 +460,7 @@ export async function handleTeacherReceiptsRoute(
       memoEnabled?: unknown;
       revealAnswers?: unknown;
       answerKey?: unknown;
+      atiEnabled?: unknown;
     } | null = null;
     try {
       body = JSON.parse(rawBody);
@@ -477,7 +510,14 @@ export async function handleTeacherReceiptsRoute(
 
     const expireDays = Math.max(1, Math.min(30, Math.round(Number(body.expireDays) || 30)));
     const expiresAt = new Date(Date.now() + expireDays * 86400_000).toISOString();
-    const memoEnabled = body.memoEnabled === true;
+    // 「ATIMATH 탐구로 풀기」: only while the link is on and this teacher has linked their ATIMATH account, and
+    // only for a receipt with something to solve. Its ink and submission land in the pad, so it turns the pad on.
+    let atiWanted = false;
+    if (body.atiEnabled === true && atiEnabled(env) && liveItemsForSnapshot(safeSnapshot).length > 0) {
+      const atiSettings = await loadAtiSettings(env, user.id).catch(() => null);
+      atiWanted = Boolean(atiSettings?.enabled);
+    }
+    const memoEnabled = body.memoEnabled === true || atiWanted;
     const answerKey = memoEnabled ? sanitizeAnswerKey(body.answerKey) : null;
     // 문항당 노트: receipts of one student case share their pads (one room per case).
     const liveScope = memoEnabled ? (verifiedCaseId ? 'case' : 'receipt') : null;
@@ -502,6 +542,8 @@ export async function handleTeacherReceiptsRoute(
           reveal_answers: body.revealAnswers === true,
           answer_key: answerKey,
           live_scope: liveScope,
+          // The column exists only after migration 0010, which is applied before the link is switched on.
+          ...(atiWanted ? { ati_enabled: true } : {}),
         }),
       });
       if (res.ok || res.status !== 409) break;
@@ -536,6 +578,15 @@ export async function handleTeacherReceiptsRoute(
         { method: 'POST' },
       ).catch((err) => console.error('live_register_failed', err));
     }
+    // Make the ATIMATH run (or add this receipt's slide to the student's run) now, so the teacher can see it
+    // there right away. The receipt is issued either way: a failure is retried when the student presses ati.
+    let ati: { status: 'ready' | 'failed'; reason?: string; message?: string } | undefined;
+    if (atiWanted) {
+      const ensured = await ensureAtiLink(env, user.id, atiUnitOf({ id: r.id, case_id: verifiedCaseId, live_scope: liveScope })).catch(() => null);
+      ati = ensured?.ok
+        ? { status: 'ready' }
+        : { status: 'failed', reason: ensured?.reason ?? 'unavailable', message: ensured?.message ?? 'ATIMATH에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+    }
     const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({
       id: r.id,
@@ -546,6 +597,8 @@ export async function handleTeacherReceiptsRoute(
       snapshot: safeSnapshot,
       expiresAt: r.expires_at,
       createdAt: r.created_at,
+      ...(memoEnabled ? { memoEnabled: true } : {}),
+      ...(ati ? { ati } : {}),
     });
   }
 
@@ -614,6 +667,8 @@ export async function handleTeacherReceiptsRoute(
         method: 'DELETE',
         headers: { Prefer: 'return=minimal' },
       }).catch(() => null);
+      // ATIMATH link: once no receipt of this student's unit is shared any more, the ATIMATH run is closed too.
+      if (row && atiEnabled(env)) await closeAtiLinkIfUnused(env, atiUnitOf(row), 'revoked').catch(() => false);
     }
     const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({

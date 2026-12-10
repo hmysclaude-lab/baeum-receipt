@@ -66,6 +66,7 @@ export class AtiError extends Error {
   }
   /** Worth trying again later without changing anything. */
   get retryable(): boolean {
+    if (this.code === 'ATI_REDIRECTED' || this.code === 'ATI_NOT_CONFIGURED') return false; // a setting to fix, not a hiccup
     return this.status === 429 || this.status >= 500 || this.code === 'ATI_TIMEOUT' || this.code === 'ATI_UNREACHABLE';
   }
 }
@@ -79,10 +80,16 @@ async function callAtimath<T>(env: AtiWorkerEnv, action: string, payload: Record
   const headers = { 'Content-Type': 'application/json', ...(await signAtiRequest(secret, { direction: 'baeum>atimath', target: `POST ${action}`, body })) };
   let res: Response;
   try {
-    res = await fetch(atiEndpoint(env), { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
+    // `redirect: 'manual'`, not 'error': workerd only accepts "follow" and "manual" (anything else throws before
+    // the request leaves). A redirect is refused below, so the signed body never travels to another address.
+    res = await fetch(atiEndpoint(env), { method: 'POST', headers, body, signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
   } catch (err) {
     const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+    console.error('ati_call_failed', action, err instanceof Error ? err.name : 'error');
     throw new AtiError(timedOut ? 'ATI_TIMEOUT' : 'ATI_UNREACHABLE', 504, 'ATIMATH에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+  }
+  if (res.status >= 300 && res.status < 400) {
+    throw new AtiError('ATI_REDIRECTED', 502, 'ATIMATH 주소 설정을 확인해 주세요.');
   }
   const json = (await res.json().catch(() => null)) as { data?: unknown; error?: { code?: unknown; message?: unknown } } | null;
   if (res.ok && json && typeof json === 'object' && 'data' in json && json.data && typeof json.data === 'object') return json.data as T;

@@ -583,9 +583,123 @@ input.sr-answer-input {
 }
 
 /* ── 인쇄 시 고정 UI 숨김 ─────────────────────────────────────────── */
+/* ── ATIMATH 탐구 연동 카드 & 접이식 간편 메모장 ─────────────────── */
+.sr-has-ati {
+  gap: var(--spacing-3, 0.75rem);
+}
+
+.sr-ati-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2, 0.5rem);
+  padding: var(--spacing-3, 0.75rem);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--ati-brand) 6%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ati-brand) 26%, var(--line));
+}
+
+.sr-ati-caption {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--muted);
+  text-align: center;
+  word-break: keep-all;
+}
+
+.sr-ati-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-2, 0.5rem);
+  padding: var(--spacing-2-5, 0.625rem) var(--spacing-3, 0.75rem);
+  border-radius: var(--radius-sm);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  color: var(--danger);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+.sr-ati-error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.sr-simple-pad-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-2-5, 0.625rem);
+  min-width: 0;
+}
+
+.sr-simple-pad-toggle {
+  width: 100%;
+  min-height: 46px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2, 0.5rem);
+  padding: var(--spacing-2, 0.5rem) var(--spacing-3, 0.75rem);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sr-simple-pad-toggle:hover {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+
+.sr-simple-pad-left {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2, 0.5rem);
+  min-width: 0;
+}
+
+.sr-simple-pad-right {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2, 0.5rem);
+  margin-left: auto;
+}
+
+.sr-simple-pad-summary {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sr-simple-pad-cue {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+.sr-simple-pad-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3, 0.75rem);
+  min-width: 0;
+}
+
 @media print {
   .sr-stage-tabs-shell,
   .sr-problem-dock,
+  .sr-ati-card,
+  .sr-simple-pad-toggle,
   .live-answer-box.sr-answer-bar {
     display: none !important;
   }

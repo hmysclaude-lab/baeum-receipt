@@ -21,6 +21,7 @@ import {
   sanitizeTeachingLinkUrl,
 } from '../../src/lib/modelCatalog.ts';
 import type { PreferredAiProvider, TeacherPreferences } from '../../src/types/domain.ts';
+import { handleAtiSettingsRoute } from './ati.ts';
 
 export async function handleSettingsRoute(
   request: Request,
@@ -41,6 +42,14 @@ export async function handleSettingsRoute(
   }
   if (!hasSupabaseConfig(env)) {
     return jsonResponse({ error: 'Supabase 서버 설정이 연결되지 않았습니다.' }, 503);
+  }
+
+  // GET|PUT /api/settings/ati, POST /api/settings/ati/check — ATIMATH 탐구 link (worker/routes/ati.ts)
+  if (subpath === '/ati' || subpath === '/ati/check') {
+    if (request.method !== 'GET' && !checkRateLimit(`ati:set:${user.id}`, 20, 60_000)) {
+      return jsonResponse({ error: 'ATIMATH 연동 설정 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
+    }
+    return handleAtiSettingsRoute(request, env, user, subpath.slice('/ati'.length));
   }
 
   // PUT /api/settings/retention — Updates retention policy AND shortens existing live photos' expires_at

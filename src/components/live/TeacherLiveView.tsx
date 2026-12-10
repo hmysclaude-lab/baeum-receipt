@@ -26,6 +26,7 @@ import {
 import { revokeShareableReceipt } from '../../lib/api.ts';
 import { VariantScratchpadCanvas } from '../hsteps/VariantScratchpadCanvas.tsx';
 import { MathText } from '../MathText.tsx';
+import { AtiButton } from '../AtiButton.tsx';
 import { ReplayPlayer } from './ReplayPlayer.tsx';
 import {
   connectionChipInfo,
@@ -36,6 +37,72 @@ import {
 import '../../styles/live.css';
 
 const TEACHER_PEN_RED = '#e03131';
+const ATI_DASHBOARD_HINT_KEY = 'baeum_ati_dashboard_hint_seen_v1';
+const ATI_HINT_EVENT = 'baeum:ati-dashboard-hint-seen';
+
+export function readAtiDashboardHintSeen(): boolean {
+  try {
+    return localStorage.getItem(ATI_DASHBOARD_HINT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markAtiDashboardHintSeen(): void {
+  try {
+    localStorage.setItem(ATI_DASHBOARD_HINT_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(ATI_HINT_EVENT));
+  }
+}
+
+export function useAtiDashboardHint(): [boolean, () => void] {
+  const [seen, setSeen] = useState<boolean>(() => readAtiDashboardHintSeen());
+  useEffect(() => {
+    const onSeen = () => setSeen(true);
+    window.addEventListener(ATI_HINT_EVENT, onSeen);
+    return () => window.removeEventListener(ATI_HINT_EVENT, onSeen);
+  }, []);
+  const dismiss = useCallback(() => {
+    markAtiDashboardHintSeen();
+    setSeen(true);
+  }, []);
+  return [seen, dismiss];
+}
+
+/** Small non-interactive "ATIMATH" indicator shown beside items linked to an ATIMATH slide. */
+export function AtiTag() {
+  return (
+    <span className="ati-inline-tag" data-ati-tag="true">
+      <span className="ati-inline-tag-mark" aria-hidden="true">a</span>
+      <span>ATIMATH</span>
+    </span>
+  );
+}
+
+/** Shown once on the first view with an ATIMATH dashboard link. */
+export function AtiDashboardHint({
+  visible,
+  seen,
+  onDismiss,
+}: {
+  visible: boolean;
+  seen: boolean;
+  onDismiss: () => void;
+}) {
+  if (!visible || seen) return null;
+  return (
+    <div className="ati-dashboard-hint" role="note" data-ati-dashboard-hint="true">
+      <span className="ati-dashboard-hint-text">
+        「탐구에서 보기」는 ATIMATH에 교사 계정으로 로그인되어 있어야 학생 대시보드가 열립니다.
+      </span>
+      <Button label="확인" variant="ghost" size="sm" onClick={onDismiss} />
+    </div>
+  );
+}
 
 export interface TeacherLiveViewProps {
   receiptId: string;
@@ -64,6 +131,7 @@ export function TeacherLiveView({
   const [wsError, setWsError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [atiHintSeen, dismissAtiHint] = useAtiDashboardHint();
   const isPhone = useMediaQuery('(max-width: 599px)');
 
   const live = useLiveSolution({
@@ -198,6 +266,12 @@ export function TeacherLiveView({
     return isRecentlyWriting(liveItem?.lastStudentAt, nowTick);
   });
 
+  const atiUrlByItem = new Map<LiveItemKey, string>();
+  for (const it of initialSummary?.items ?? []) {
+    if (it.atiUrl) atiUrlByItem.set(it.key, it.atiUrl);
+  }
+  const hasAnyAtiUrl = atiUrlByItem.size > 0;
+
   const chip = connectionChipInfo(live.status);
 
   const statusPills = (
@@ -292,6 +366,10 @@ export function TeacherLiveView({
         </div>
       )}
 
+      {!embedded && (
+        <AtiDashboardHint visible={hasAnyAtiUrl} seen={atiHintSeen} onDismiss={dismissAtiHint} />
+      )}
+
       <div className="teacher-live-items">
         {items.map((itemKey) => {
           const itemState =
@@ -300,6 +378,7 @@ export function TeacherLiveView({
           const pages = live.state ? live.pagesOf(itemKey) : itemState.pages;
           const remoteCursors = live.cursors.filter((c) => c.item === itemKey);
           const writingNow = isRecentlyWriting(itemState.lastStudentAt, nowTick);
+          const atiUrl = atiUrlByItem.get(itemKey);
 
           const answerText = (() => {
             if (!itemState.answer) return '';
@@ -329,6 +408,7 @@ export function TeacherLiveView({
                       <span>{sharedNoteLabel}</span>
                     </span>
                   )}
+                  {atiUrl && <AtiTag />}
                   {writingNow && <Badge label="작성 중" variant="info" />}
                   {itemState.submitCount > 0 ? (
                     <Badge
@@ -339,6 +419,20 @@ export function TeacherLiveView({
                     <Badge label="미제출" variant="neutral" />
                   )}
                 </div>
+                {atiUrl && (
+                  <div className="teacher-live-item-actions">
+                    <AtiButton
+                      label="탐구에서 보기"
+                      size="compact"
+                      href={atiUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      ariaLabel={`${liveItemLabel(itemKey)} ATIMATH 탐구에서 보기 (새 탭)`}
+                      dataItem={itemKey}
+                      onClick={dismissAtiHint}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* 학생 답 · 자동 채점 · 정답 · 교사 ○/✕ 판정 */}

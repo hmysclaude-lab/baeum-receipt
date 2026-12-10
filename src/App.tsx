@@ -81,6 +81,7 @@ import { CaseSolutionsView, computeSharedNoteLabel } from './components/live/Cas
 import { buildReceiptAnswerKey } from './lib/live/answerKey.ts';
 import type { ReceiptAnswerKey } from './lib/live/protocol.ts';
 import { fetchSubmissions, type SubmissionSummary } from './lib/liveApi.ts';
+import { fetchAtiSettings, type AtiSettings } from './lib/atiApi.ts';
 
 type NavTab =
   | 'home'
@@ -224,6 +225,7 @@ function TeacherWorkspaceApp() {
     readLocalTeachingLink(),
   );
   const [localRevealDefault, setLocalRevealDefault] = useState<boolean>(() => readLocalRevealDefault());
+  const [atiSettings, setAtiSettings] = useState<AtiSettings | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionSummary[]>([]);
   const [liveTarget, setLiveTarget] = useState<{
     receiptId: string;
@@ -384,13 +386,33 @@ function TeacherWorkspaceApp() {
     void refreshSubmissions();
   }, [refreshSubmissions]);
 
+  const refreshAtiSettings = useCallback(async () => {
+    if (!isAuthorizedTeacher) {
+      setAtiSettings(null);
+      return;
+    }
+    const next = await fetchAtiSettings();
+    setAtiSettings(next);
+  }, [isAuthorizedTeacher]);
+
+  useEffect(() => {
+    void refreshAtiSettings();
+  }, [refreshAtiSettings]);
+
+  useEffect(() => {
+    if (nav === 'settings' && isAuthorizedTeacher && atiSettings?.available) {
+      void refreshAtiSettings();
+    }
+  }, [nav, isAuthorizedTeacher, atiSettings?.available, refreshAtiSettings]);
+
   const openTeacherLive = useCallback(
     (receiptId: string, summary?: SubmissionSummary | null) => {
       setCaseSolutionsTarget(null);
       setLiveTarget({ receiptId, summary: summary ?? null, returnTab: nav });
       setNav('submissions');
+      if (!summary) void refreshSubmissions();
     },
-    [nav],
+    [nav, refreshSubmissions],
   );
 
   const openCaseSolutions = useCallback(
@@ -484,6 +506,7 @@ function TeacherWorkspaceApp() {
         if (event === 'SIGNED_OUT') {
           clearLocalStudentCache();
           resetOnSignOut();
+          setAtiSettings(null);
           setSubmissions([]);
           setLiveTarget(null);
           setCaseSolutionsTarget(null);
@@ -576,6 +599,7 @@ function TeacherWorkspaceApp() {
     if (sb) await sb.auth.signOut().catch(() => {});
     clearLocalStudentCache();
     resetOnSignOut();
+    setAtiSettings(null);
     setSubmissions([]);
     setLiveTarget(null);
     setCaseSolutionsTarget(null);
@@ -1602,6 +1626,8 @@ function TeacherWorkspaceApp() {
                   onOpenApprovals={() => setNav('approvals')}
                   onChangeRetentionLocal={setPhotoRetentionDays}
                   onSavePreferences={handleSavePreferences}
+                  atiSettings={atiSettings}
+                  onAtiSettingsChange={setAtiSettings}
                   onRefreshStatus={refreshStatus}
                   onCheckApprovalStatus={handleCheckApprovalStatus}
                   checkingApproval={checkingApproval}
@@ -1645,6 +1671,11 @@ function TeacherWorkspaceApp() {
         }
         answerKey={receiptModal?.answerKey ?? null}
         revealAnswersDefault={Boolean(effectivePreferences.revealAnswersDefault)}
+        atiSettings={atiSettings}
+        onOpenSettings={() => {
+          setReceiptModal(null);
+          setNav('settings');
+        }}
         onOpenLiveSolution={(receiptId) => {
           setReceiptModal(null);
           openTeacherLive(receiptId);

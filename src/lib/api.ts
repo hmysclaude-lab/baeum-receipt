@@ -22,6 +22,7 @@ import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
 import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
 import type { LiveItemKey, ReceiptAnswerKey, ReceiptSibling } from './live/protocol.ts';
+import type { PublicAtiInfo } from './atiApi.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
 const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
@@ -786,6 +787,20 @@ export interface IssueReceiptLiveOptions {
   memoEnabled: boolean;
   revealAnswers: boolean;
   answerKey: ReceiptAnswerKey | null;
+  /**
+   * 「ATIMATH 탐구로 풀기」: also make this receipt's problems a slide in the student's ATIMATH run. The server
+   * turns the memo pad on with it (ATIMATH ink and submissions land in the pad) and ignores it when the teacher
+   * has not linked ATIMATH (`fetchAtiSettings().enabled`) or the receipt has nothing to solve.
+   */
+  atiEnabled?: boolean;
+}
+
+/** How making the ATIMATH slide went at issuance. `failed` is retried when the student presses the ati button. */
+export interface IssuedAtiStatus {
+  status: 'ready' | 'failed';
+  /** `consent` · `no_account` · `not_ready` → the teacher should open 설정 › ATIMATH 연동; `unavailable` → try later. */
+  reason?: string;
+  message?: string;
 }
 
 /** What a student's receipt page needs to open its live pads. Absent when the pad is off for the receipt. */
@@ -814,6 +829,7 @@ export async function issueShareableReceipt(params: {
       snapshot?: ReceiptSnapshot;
       expiresAt: string;
       createdAt: string;
+      ati?: IssuedAtiStatus;
     }>('/api/receipts', {
       method: 'POST',
       body: JSON.stringify({
@@ -827,6 +843,7 @@ export async function issueShareableReceipt(params: {
               memoEnabled: params.live.memoEnabled,
               revealAnswers: params.live.revealAnswers,
               answerKey: params.live.answerKey,
+              ...(params.live.atiEnabled ? { atiEnabled: true } : {}),
             }
           : {}),
       }),
@@ -843,6 +860,7 @@ export async function issueShareableReceipt(params: {
       shareEnabled: true,
       expiresAt: res.expiresAt,
       createdAt: res.createdAt,
+      ...(res.ati ? { ati: res.ati } : {}),
     };
   }
 
@@ -899,6 +917,8 @@ export async function fetchPublicReceipt(token: string): Promise<{
   live?: PublicReceiptLiveInfo;
   /** Same student's shared receipts for the stage tabs (S→E→F→R), current one included. */
   siblings?: ReceiptSibling[];
+  /** Present when this receipt has an ati button (ATIMATH 탐구 link): which problems, and whether the slide exists yet. */
+  ati?: PublicAtiInfo;
 } | null> {
   const normToken = normalizeClientReceiptToken(token);
   // Check local preview receipts first (honoring shareEnabled & expiresAt)

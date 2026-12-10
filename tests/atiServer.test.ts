@@ -181,6 +181,17 @@ describe('calls to ATIMATH', () => {
     expect(call.headers['content-type']).toBe('application/json');
     expect(Object.keys(call.headers).sort()).toEqual(['content-type', 'x-ati-link-signature', 'x-ati-link-timestamp']);
     expect(call.body).toEqual({ action: 'baeumLinkStatus', teacher: { mode: 'google', email: 't@example.com' } });
+    // workerd throws "Invalid redirect value" for anything but "follow" or "manual" before the request leaves
+    // (found by Codex on a real local Worker: 'error' made every call fail as unreachable).
+    expect(call.redirect).toBe('manual');
+  });
+
+  it('never follows a redirect with the signed body: it is refused as a setting problem', async () => {
+    const be = setup();
+    be.atimath.respond = () => ({ status: 302, body: null });
+    const err = (await atiLinkStatus(env(be), { mode: 'key', key: KEY }).catch((e) => e)) as AtiError;
+    expect([err.code, err.status, err.retryable]).toEqual(['ATI_REDIRECTED', 502, false]);
+    expect(be.atimath.calls).toHaveLength(1); // one request, nothing sent on to the redirect target
   });
 
   it('turns ATIMATH refusals into typed errors and knows which are worth retrying', async () => {
