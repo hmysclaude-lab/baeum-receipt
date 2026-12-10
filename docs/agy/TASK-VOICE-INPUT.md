@@ -70,3 +70,10 @@
 ## 5. 개인정보 안내 문안(제안)
 
 > 교사가 마이크 버튼을 누른 동안의 음성은 받아쓰기를 위해 Google Cloud Vertex AI로 전송되며, 음성 파일은 서버에 저장하지 않습니다. 받아쓴 글자만 교사가 확인한 뒤 학생 기록에 남습니다. 학생 실명 대신 번호·별칭으로 불러 주세요.
+
+## 6. 배포 결과 (2026-12-10 15:30 KST, w1:p2A — 사용자 지시로 직접 통합)
+
+- 커밋 `4ddf782`(main 푸시). 운영 DB 마이그레이션 0009 적용(Management API `database/query`): `ai_usage_ledger_feature_check`가 7개 값(`voice_live`, `voice_transcribe` 추가)으로 하나만 남음을 확인.
+- `XDG_CONFIG_HOME=$HOME/.config ./scripts/deploy-prod.sh --deploy` 통과(typecheck, vitest 132/132, build, workerd 보안 11/11, strict-CSP E2E) → Worker 버전 `ea4e0bf4-d833-4976-bc6c-dd4438dbf6a6`.
+- 운영 확인(로그인 없이 가능한 범위): 교사 화면 `Permissions-Policy: microphone=(self)`(workers.dev·re.atimath.app), 학생 영수증 `/r/<32hex>`·`/<6자>`는 `microphone=()`. `/api/voice/ticket`·`/transcribe` 무인증 401, `/api/voice/live` 업그레이드 없음 426·잘못된 입장권 401·외부 출처 403, `/api/health` 정상.
+- 미확인: 교사 로그인 상태의 운영 녹음→자막→확정 전사 실사용(로그인 세션 필요). 로컬 workerd+실제 Vertex와 헤드리스 Chrome 가짜 마이크로는 전체 흐름 확인함(4절).
