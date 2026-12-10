@@ -19,6 +19,7 @@ import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
+import { Switch } from '@astryxdesign/core/Switch';
 import type {
   CurriculumCoreData,
   CurriculumUnit,
@@ -40,11 +41,11 @@ import { createDelayedFollowup } from '../../lib/reviewQueue.ts';
 import { SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import {
   DIFF_META,
-  defaultPoints,
   emptyAttempt,
   gradeAttempt,
   isCommitEnter,
   isCorrectChoice,
+  pointsForNewItem,
   RESPONSE_KIND_LABELS,
   verdictPill,
 } from '../../lib/variant.ts';
@@ -120,6 +121,8 @@ export function ReflectPanel({
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
   const rf = studentCase.reflect;
   const responseKindPref: VariantResponseKind | 'auto' = rf.responseKind || 'auto';
+  // 「배점 넣기」: off unless the teacher turned it on for this case. Only items made from now on follow it.
+  const includePoints = rf.includePoints === true;
 
   const activeItem: ReconstructedItem | null =
     rf.items.find((x) => x.id === rf.selectedItemId) || rf.items[0] || null;
@@ -238,6 +241,7 @@ export function ReflectPanel({
   const createManualVariant = () => {
     const orig = resolveCoreProblem(studentCase, 'reflect').text;
     const chosenKind: VariantResponseKind = responseKindPref === 'auto' ? 'math-input' : responseKindPref;
+    const draftPoints = pointsForNewItem(includePoints, rf.difficulty);
     const blank: ReconstructedItem = {
       id: crypto.randomUUID(),
       title: `${curUnit ? curUnit.name : '새'} 동형문항`,
@@ -256,7 +260,7 @@ export function ReflectPanel({
               { id: '5', text: '' },
             ]
           : [],
-      points: defaultPoints(rf.difficulty),
+      ...(draftPoints ? { points: draftPoints } : {}),
       answer: { choiceId: chosenKind === 'multiple-choice' ? '1' : '', canonical: '', acceptable: [] },
       hint: '',
       explanation: '',
@@ -314,6 +318,7 @@ export function ReflectPanel({
         image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType } : null,
         originalFigure: core.figure,
         originalFigureText: core.figureText,
+        includePoints,
       });
       const initialized = items.map((it) => ({ ...it, attempt: emptyAttempt() }));
       onUpdateCase((prev) => {
@@ -401,6 +406,7 @@ export function ReflectPanel({
           image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType } : null,
           originalFigure: core.figure,
           originalFigureText: core.figureText,
+          includePoints,
         });
         if (!mountedRef.current) break;
         const created = items[0] ? { ...items[0], attempt: emptyAttempt() } : null;
@@ -668,6 +674,21 @@ export function ReflectPanel({
               ))}
             </select>
           </div>
+
+          {/* 배점은 기본으로 넣지 않는다. 켜면 그 뒤에 만드는 문항(AI·배치·직접 저작)에만 붙는다. */}
+          <div style={{ gridColumn: '1 / -1' }}>
+            <Switch
+              label="배점 넣기"
+              description="켜면 지금부터 만드는 문항에 배점(2점·3점·4점)이 붙습니다. 이미 만든 문항은 「문항 편집 · 저작」의 배점에서 넣거나 뺄 수 있습니다."
+              value={includePoints}
+              onChange={(checked) =>
+                onUpdateCase((prev) => ({
+                  ...prev,
+                  reflect: { ...prev.reflect, includePoints: checked },
+                }))
+              }
+            />
+          </div>
         </div>
 
         <div className="row hsteps-action-row reflect-gen-actions">
@@ -907,7 +928,7 @@ export function ReflectPanel({
                       <ExamItem
                         className="variant-exam-item"
                         number={rf.items.findIndex((it) => it.id === activeItem.id) + 1}
-                        points={activeItem.points ?? defaultPoints(activeItem.difficulty)}
+                        points={activeItem.points}
                         stem={activeItem.prompt}
                         box={activeItem.box}
                         figure={activeItem.figure}

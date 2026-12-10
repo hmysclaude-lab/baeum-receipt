@@ -337,6 +337,8 @@ export function buildReconstructPrompt(input: {
   /** The original problem's figure (checked), to follow its structure. */
   originalFigure?: unknown;
   originalFigureText?: string;
+  /** 「배점 넣기」. Points are asked for only when this is true; otherwise the route drops any the model writes. */
+  includePoints?: boolean;
 }): string {
   const responseKindRule =
     input.responseKind && input.responseKind !== 'auto'
@@ -348,6 +350,13 @@ export function buildReconstructPrompt(input: {
       ? '   - [원본 그림]이 있다: 같은 점 이름·items·checks 구조를 그대로 두고 points의 values·functions의 식·axes 범위와 길이·각도·좌표 글자만 새 숫자에 맞게 바꾼다. 모든 문항에 figure를 반드시 채운다.'
       : '   - [원본 그림]이 있다: 문항에 그림이 필요하면 그 구조(점 이름·items)를 참고해 새 문항의 수치에 맞게 그린다.'
     : '';
+  // 수능 발문 ends in "[3점]", so a model writes one unless told where it goes: in `points` when the teacher
+  // asked for 배점, nowhere when not.
+  const includePoints = input.includePoints === true;
+  const pointsRule = includePoints
+    ? ' points는 배점 2·3·4 중 하나(기본 3, 조금 어렵게는 4). 배점은 points에만 적고 prompt에는 "[3점]" 같은 표시를 쓰지 않는다.'
+    : ' 배점은 매기지 않는다: prompt에 "[3점]" 같은 표시를 쓰지 않는다.';
+  const pointsExample = includePoints ? `\n      "points": ${input.difficulty === 'harder' ? 4 : 3},` : '';
   return `[단원] ${input.unitLabel}
 [원본 문제]
 ${fenceUntrusted('original_problem', input.originalProblem || '(첨부 사진 속 문제를 읽는다. 학생 풀이는 무시)')}
@@ -367,7 +376,7 @@ ${responseKindRule}
 4. hint(정답 미노출 첫 실마리 1문장), analysis({strategy, commonMistake}), solutionSteps(2~5단계), explanation(핵심 정리), keptCondition(유지/변형 조건 30자 안팎)을 모두 채운다.
 4-1. 수능형 문항 모양: prompt는 수능 발문 문체("…의 값은?", "…을 구하시오.")로 쓴다. 조건이 둘 이상이면 box에 담는다 —
    box.kind "conditions"는 (가)(나)(다) 조건, "statements"는 <보기>의 ㄱ·ㄴ·ㄷ 명제(합답형일 때, 선택지는 "ㄱ", "ㄱ, ㄴ" 꼴). items에는 표시 글자 없이 내용만 1~5개.
-   원본에 조건 상자·<보기>가 있으면 같은 구조를 유지하고, 없으면 box는 null. points는 배점 2·3·4 중 하나(기본 3, 조금 어렵게는 4).
+   원본에 조건 상자·<보기>가 있으면 같은 구조를 유지하고, 없으면 box는 null.${pointsRule}
    발문이 그림을 가리키면("그림과 같이") figure를 반드시 채운다. 그림은 문항의 일부다.
 5. 도형·좌표평면·함수 그래프 문항이면 정확한 ${FIGURE_SCHEMA_VERSION} 규격의 figure 객체를 생성한다(없으면 null).
 ${figureRules()}
@@ -385,8 +394,7 @@ JSON 형식:
       "difficulty": "${input.difficulty}",
       "responseKind": "math-input",
       "prompt": "새 문제 발문 ($LaTeX$ 포함)",
-      "box": null,
-      "points": 3,
+      "box": null,${pointsExample}
       "choices": [],
       "answer": {"choiceId": "", "canonical": "", "acceptable": []},
       "hint": "",

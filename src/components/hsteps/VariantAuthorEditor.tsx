@@ -11,12 +11,11 @@ import type {
   VariantResponseKind,
 } from '../../types/domain.ts';
 import { verifyCalculationDetailed, verifyCalculationExpr } from '../../lib/math.ts';
-import { DIFF_OPTIONS, RESPONSE_KIND_OPTIONS } from '../../lib/variant.ts';
+import { DIFF_OPTIONS, parseExamPoints, POINTS_OPTIONS, pointsOptionValue, RESPONSE_KIND_OPTIONS } from '../../lib/variant.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
-import type { ExamBox, ExamPoints } from '../../types/domain.ts';
-import { defaultPoints } from '../../lib/variant.ts';
+import type { ExamBox } from '../../types/domain.ts';
 import { VariantFigureTools } from './VariantFigureTools.tsx';
 import { MathText } from '../MathText.tsx';
 
@@ -295,12 +294,13 @@ export function VariantAuthorEditor({
             </label>
             <select
               id={`author-points-${item.id}`}
-              value={String(item.points ?? defaultPoints(item.difficulty))}
-              onChange={(e) => onChange({ points: Number(e.target.value) as ExamPoints })}
+              value={pointsOptionValue(item.points)}
+              onChange={(e) => onChange({ points: parseExamPoints(e.target.value) })}
             >
-              {[2, 3, 4].map((n) => (
-                <option key={n} value={n}>
-                  {n}점
+              {/* 「없음」 first: an item has a 배점 only when one is chosen here (or 「배점 넣기」 was on when it was made). */}
+              {POINTS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>

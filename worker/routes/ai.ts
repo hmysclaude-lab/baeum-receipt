@@ -77,7 +77,23 @@ function cleanSourceProblem(raw: unknown, hadPhoto: boolean): Record<string, unk
   };
 }
 
-const EXAM_POINTS = new Set([2, 3, 4]);
+/**
+ * 배점 2·3·4 as a model may write it: the number, or that digit as text ("3", "3점"). Anything else is not a 배점.
+ * The same rule as `parseExamPoints` in src/lib/variant.ts (that file needs DOM types, so the Worker keeps its own).
+ */
+function readExamPoints(raw: unknown): 2 | 3 | 4 | undefined {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*[234]\s*점?\s*$/.test(raw) ? parseInt(raw, 10) : NaN;
+  return n === 2 || n === 3 || n === 4 ? n : undefined;
+}
+
+/**
+ * A 수능 stem ends in "[3점]", and a model copies that into the text. The mark is taken off the end of the stem:
+ * the item's 배점 lives in `points` (printed once, after the stem) or nowhere.
+ */
+function splitPointsMark(stem: string): { stem: string; points: 2 | 3 | 4 | undefined } {
+  const m = /\[\s*([234])\s*점\s*\]\s*$/.exec(stem);
+  return m ? { stem: stem.slice(0, m.index).trimEnd(), points: readExamPoints(m[1]) } : { stem, points: undefined };
+}
 
 /** (가)(나) conditions or a <보기>: 1~5 entries, or null. */
 function cleanExamBox(raw: unknown): { kind: 'conditions' | 'statements'; items: string[] } | null {
@@ -294,6 +310,8 @@ export async function handleAiRoute(
       const originalProblem = clip(body.originalProblem, 6_000);
       const originalFigure = gateOrReasons(body.originalFigure).figure;
       const originalFigureText = body.originalFigureText ? clip(body.originalFigureText, 1_000) : '';
+      // 「배점 넣기」: off unless the request says true. Off means no item leaves here with a 배점.
+      const includePoints = body.includePoints === true;
       const prompt = buildReconstructPrompt({
         unitLabel: clip(body.unitLabel, 160),
         originalProblem,
@@ -305,6 +323,7 @@ export async function handleAiRoute(
         existingSummaries,
         originalFigure,
         originalFigureText,
+        includePoints,
       });
       // The photo is sent only when the words are missing or the figure could only be kept as words
       // (src/lib/coreProblem.ts photoForProblem); it is the original problem, never the variants.
@@ -325,7 +344,9 @@ export async function handleAiRoute(
       const sanitizedItems = Array.isArray(data?.items)
         ? data.items.map((raw) => {
             const item = { ...raw };
-            const promptStr = String(item.prompt || '');
+            const marked = splitPointsMark(String(item.prompt || ''));
+            const promptStr = marked.stem;
+            if (marked.points) item.prompt = promptStr;
             const ansObj = (item.answer && typeof item.answer === 'object' ? item.answer : {}) as Record<string, unknown>;
             const canonical = String(ansObj.canonical || '');
             const choices = Array.isArray(item.choices)
@@ -347,8 +368,9 @@ export async function handleAiRoute(
             if (warnings.length) item.checkWarning = warnings.join(' ');
             const box = cleanExamBox(item.box);
             item.box = box;
-            const pts = Number(item.points);
-            item.points = EXAM_POINTS.has(pts) ? pts : difficulty === 'harder' ? 4 : 3;
+            // 배점 only when the teacher asked for it; otherwise none, whatever the model wrote.
+            if (includePoints) item.points = readExamPoints(item.points) ?? marked.points ?? (difficulty === 'harder' ? 4 : 3);
+            else delete item.points;
             // A figure was expected: the original had one, or the stem points at one. The client asks once more.
             const wantsFigure = Boolean(originalFigure) || /그림|그래프|좌표평면/.test(promptStr);
             const rawFigure = item.figure && typeof item.figure === 'object' ? item.figure : null;

@@ -41,7 +41,7 @@ import {
   sanitizeTeachingLinkUrl,
 } from './lib/modelCatalog.ts';
 import { getCurriculumIndex, loadCurriculumCore } from './lib/curriculum.ts';
-import { DIFF_META, defaultPoints } from './lib/variant.ts';
+import { receiptItemFromVariant } from './lib/variant.ts';
 import { resolveCoreProblem } from './lib/coreProblem.ts';
 import { accessStateMessage, accessStateTitle } from './lib/access.ts';
 import {
@@ -971,7 +971,6 @@ function TeacherWorkspaceApp() {
     if (!core) return false;
     const { unitMap } = getCurriculumIndex(core);
     const u = activeCase.unitId ? unitMap.get(activeCase.unitId) : null;
-    const diffLabel = DIFF_META[item.difficulty]?.receiptLabel || '동형 문제';
     const snap: ReceiptSnapshot = {
       serialNo: nextReceiptSerial('R'),
       stage: 'reflect',
@@ -981,22 +980,8 @@ function TeacherWorkspaceApp() {
       title: '질문 영수증',
       badgeText: 'S · 메타인지 성찰',
       badgeColor: '#1d56b8',
-      reconstructedItem: {
-        title: item.title,
-        difficultyLabel: diffLabel,
-        originalProblem: item.originalProblem,
-        prompt: item.prompt,
-        choices:
-          item.responseKind === 'multiple-choice'
-            ? item.choices?.map(({ id, text }) => ({ id, text }))
-            : undefined,
-        hint: item.hint,
-        figure: item.figure,
-        ...(item.figure && item.figurePresentation !== undefined ? { figurePresentation: item.figurePresentation } : {}),
-        figureText: item.figureText,
-        ...(item.box && item.box.items.length ? { box: item.box } : {}),
-        points: item.points ?? defaultPoints(item.difficulty),
-      },
+      // The student-safe part of the item; 배점 only when the item has one (src/lib/variant.ts).
+      reconstructedItem: receiptItemFromVariant(item),
       teacherMessage: '혼자 끝까지 풀 수 있다면, 이 개념을 정말 이해한 거예요.',
       totalCount: 1,
       totalLabel: '문항',

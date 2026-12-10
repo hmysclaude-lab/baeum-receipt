@@ -358,7 +358,7 @@ export interface ReconstructedItem {
   createdAt?: string;
   /** (가)(나) conditions or a <보기>, shown in a box between the stem and the figure. */
   box?: ExamBox | null;
-  /** 배점 shown as [3점]. */
+  /** 배점 shown as [3점]. Left out when the item has none, which is the default (see `ReflectState.includePoints`). */
   points?: ExamPoints;
   /** Label positions and added labels from the figure editor. */
   figurePresentation?: unknown;
@@ -377,6 +377,11 @@ export interface ReflectState {
   originalFigureText?: string;
   difficulty: VariantDifficulty;
   responseKind?: VariantResponseKind | 'auto';
+  /**
+   * 「배점 넣기」. Off unless the teacher turns it on: items made from then on (by AI or by hand) start with 배점.
+   * Items already made are not touched; each item's own `points` is changed in the item editor.
+   */
+  includePoints?: boolean;
   batchCount: number;
   items: ReconstructedItem[];
   selectedItemId: string | null;

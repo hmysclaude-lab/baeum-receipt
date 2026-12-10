@@ -1,0 +1,2 @@
+# Everything the local stack generates: client builds, run directories (wrangler config, variables, logs, room state), screenshots.
+.build/

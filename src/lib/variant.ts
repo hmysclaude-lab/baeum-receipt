@@ -1,5 +1,7 @@
 import type { KeyboardEvent } from 'react';
 import type {
+  ExamPoints,
+  ReceiptSnapshot,
   ReconstructedItem,
   VariantAttemptState,
   VariantDifficulty,
@@ -59,9 +61,75 @@ export const RESPONSE_KIND_OPTIONS: ReadonlyArray<{ value: VariantResponseKind; 
   { value: 'essay', label: RESPONSE_KIND_LABELS.essay },
 ];
 
-/** 배점 when the item does not say: [4점] for the harder kind, [3점] otherwise. */
-export function defaultPoints(difficulty: VariantDifficulty): 2 | 3 | 4 {
+// ----- 배점 ([3점]) -----
+// Off by default: an item shows [3점] only when it has `points` of its own, and nothing fills one in when the
+// item is shown. 「배점 넣기」 (`ReflectState.includePoints`) makes the items made from then on start with one, and
+// the item editor's 배점 choice adds or removes it on one item.
+
+/** The 배점 a new item starts with when 「배점 넣기」 is on: [4점] for the harder kind, [3점] otherwise. */
+export function defaultPoints(difficulty: VariantDifficulty): ExamPoints {
   return difficulty === 'harder' ? 4 : 3;
+}
+
+/**
+ * 2, 3 or 4: as a number, or as that one digit in a string ("3", a select's value) with or without 점 ("3점").
+ * Anything else is not a 배점. The Worker reads a model's `points` by the same rule (worker/routes/ai.ts).
+ */
+export function parseExamPoints(raw: unknown): ExamPoints | undefined {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' && /^\s*[234]\s*점?\s*$/.test(raw) ? parseInt(raw, 10) : NaN;
+  return n === 2 || n === 3 || n === 4 ? n : undefined;
+}
+
+/**
+ * The 배점 of an item that is being made now, by AI or by hand. None unless 「배점 넣기」 is on. When it is on:
+ * what was written for the item (the model's `points`) if that is a 배점, otherwise the default for its kind.
+ */
+export function pointsForNewItem(
+  includePoints: boolean | undefined,
+  difficulty: VariantDifficulty,
+  written?: unknown,
+): ExamPoints | undefined {
+  if (includePoints !== true) return undefined;
+  const own = parseExamPoints(written);
+  return own === undefined ? defaultPoints(difficulty) : own;
+}
+
+/** The item editor's 배점 choices: 「없음」 first, then the three values. */
+export const POINTS_OPTIONS: ReadonlyArray<{ value: '' | '2' | '3' | '4'; label: string }> = [
+  { value: '', label: '없음' },
+  { value: '2', label: '2점' },
+  { value: '3', label: '3점' },
+  { value: '4', label: '4점' },
+];
+
+/** Which of `POINTS_OPTIONS` an item is on: its own 배점, or 「없음」. Never a default. */
+export function pointsOptionValue(points: unknown): '' | '2' | '3' | '4' {
+  const own = parseExamPoints(points);
+  return own ? (String(own) as '2' | '3' | '4') : '';
+}
+
+/**
+ * The variant as it goes on a receipt: what the student may see (no answer, explanation or solution steps).
+ * 배점 only when the item has one of its own; a receipt never gets a default.
+ */
+export function receiptItemFromVariant(item: ReconstructedItem): NonNullable<ReceiptSnapshot['reconstructedItem']> {
+  const points = parseExamPoints(item.points);
+  return {
+    title: item.title,
+    difficultyLabel: DIFF_META[item.difficulty]?.receiptLabel || '동형 문제',
+    originalProblem: item.originalProblem,
+    prompt: item.prompt,
+    choices:
+      item.responseKind === 'multiple-choice'
+        ? item.choices?.map(({ id, text }) => ({ id, text }))
+        : undefined,
+    hint: item.hint,
+    figure: item.figure,
+    ...(item.figure && item.figurePresentation !== undefined ? { figurePresentation: item.figurePresentation } : {}),
+    figureText: item.figureText,
+    ...(item.box && item.box.items.length ? { box: item.box } : {}),
+    ...(points ? { points } : {}),
+  };
 }
 
 export function emptyAttempt(): VariantAttemptState {

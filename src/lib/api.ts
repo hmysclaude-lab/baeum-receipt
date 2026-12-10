@@ -5,7 +5,6 @@ import type {
   MemberSummary,
   DiagnosticQuestion,
   ExamBox,
-  ExamPoints,
   ExpressResult,
   ReadProblemResult,
   FeedbackResult,
@@ -23,6 +22,7 @@ import { verifyCalculationExpr } from './math.ts';
 import { gateFigure } from './figure/gate.ts';
 import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
+import { pointsForNewItem } from './variant.ts';
 import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
 import type { LiveItemKey, ReceiptAnswerKey, ReceiptSibling } from './live/protocol.ts';
 import type { PublicAtiInfo } from './atiApi.ts';
@@ -76,11 +76,6 @@ function parseFigureRepair(raw: unknown, figure: FigureSpec | null): Reconstruct
   return { errors, ...(r.failed && typeof r.failed === 'object' ? { failed: r.failed } : {}) };
 }
 
-function parsePoints(raw: unknown, difficulty: VariantDifficulty): ExamPoints {
-  const n = Number(raw);
-  if (n === 2 || n === 3 || n === 4) return n;
-  return difficulty === 'harder' ? 4 : 3;
-}
 const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const SHORT_CODE_RE = /^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/i;
 const LEGACY_RECEIPT_TOKEN_RE = /^[a-f0-9]{32}$/i;
@@ -489,6 +484,8 @@ export async function callReconstructAi(payload: {
   /** The original problem's figure: variants keep its structure, numbers-only variants redraw it. */
   originalFigure?: FigureSpec | null;
   originalFigureText?: string;
+  /** 「배점 넣기」 (`ReflectState.includePoints`). Off unless true: the items then come back without 배점. */
+  includePoints?: boolean;
 }): Promise<{ original: string; items: ReconstructedItem[]; meta: AiResponseMeta }> {
   const res = await apiFetch<{
     result: { original?: string; items?: Array<Record<string, unknown>> };
@@ -509,6 +506,7 @@ export async function callReconstructAi(payload: {
         image: payload.image,
         originalFigure: gatedFigureOrNull(payload.originalFigure),
         originalFigureText: payload.originalFigureText || undefined,
+        includePoints: payload.includePoints === true,
       }),
     },
     { timeoutMs: clientAiTimeoutMs('reconstruct') },
@@ -555,6 +553,8 @@ export async function callReconstructAi(payload: {
     }
 
     const analysisObj = (raw.analysis || {}) as Record<string, unknown>;
+    // 배점 only when 「배점 넣기」 was on for this request (the server already left it out otherwise).
+    const points = pointsForNewItem(payload.includePoints, payload.difficulty, raw.points);
     return {
       id: crypto.randomUUID(),
       title: String(raw.title || `재구성 문항 ${idx + 1}`),
@@ -591,7 +591,7 @@ export async function callReconstructAi(payload: {
       figure: checkedFigure,
       figureGuardWarning,
       box: parseExamBox(raw.box),
-      points: parsePoints(raw.points, payload.difficulty),
+      ...(points ? { points } : {}),
       figureRepair: parseFigureRepair(raw.figureRepair, checkedFigure),
       providerTier: res.meta.tier,
       modelUsed: res.meta.model,
