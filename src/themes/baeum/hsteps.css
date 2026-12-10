@@ -1,0 +1,214 @@
+.stage-stepper {
+  container: hsteps-navigation / inline-size;
+  gap: var(--spacing-2);
+}
+
+.stage-stepper .stage-btn {
+  position: relative;
+  min-width: 0;
+  min-height: 4.4rem;
+  padding: var(--spacing-3);
+  gap: var(--spacing-2);
+  border-color: var(--color-accent-muted);
+  background: var(--color-background-surface);
+  color: var(--color-on-info-muted);
+}
+
+.stage-stepper .st-ko {
+  color: inherit;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.stage-stepper .st-en {
+  margin-block-start: var(--spacing-0-5);
+  line-height: 1.35;
+}
+
+.stage-stepper .st-en-link {
+  display: inline-flex;
+  color: var(--color-text-accent);
+  text-decoration: underline;
+  text-underline-offset: .16em;
+}
+
+.stage-stepper .stage-t-link {
+  border-style: solid;
+}
+
+.stage-stepper .stage-btn:hover {
+  background: var(--soft);
+  border-color: var(--color-text-accent);
+}
+
+.stage-stepper .stage-btn[aria-current="step"] {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.stage-stepper [aria-current="step"]::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  margin-block: auto;
+  height: 1.2rem;
+  border-inline-start: .2rem solid currentColor;
+  border-radius: 0 var(--radius-full) var(--radius-full) 0;
+}
+
+.stage-stepper [aria-current="step"] .st-en {
+  color: var(--color-on-accent);
+}
+
+.stage-stepper .stage-btn:focus-visible,
+.journey-card .journey-step-t-link:focus-visible {
+  outline: .18rem solid var(--color-text-accent);
+  outline-offset: .15rem;
+}
+
+.hsteps-stage-icon {
+  display: block;
+  flex: none;
+  object-fit: contain;
+  border-radius: var(--radius-element);
+  box-shadow: none;
+}
+
+.stage-stepper .stage-btn.active .hsteps-stage-icon,
+.journey-step-t-link:hover .hsteps-stage-icon {
+  box-shadow: none;
+}
+
+.stage-stepper [aria-current="step"] .stage-step-icon {
+  background: var(--soft);
+  padding: var(--spacing-0-5);
+}
+
+@container hsteps-navigation (min-width: 56rem) {
+  .stage-step-icon {
+    width: 2.67rem;
+    height: 2.67rem;
+  }
+}
+
+.stage-banner {
+  align-items: flex-start;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  gap: var(--spacing-4);
+  border: thin solid var(--color-accent-muted);
+  border-radius: var(--radius-xl);
+  background: var(--soft);
+}
+
+.stage-banner h2,
+.journey-card h2,
+.journey-steps strong {
+  color: var(--color-on-info-muted);
+}
+
+.stage-banner h2 {
+  font-size: clamp(1.28rem, 2vw, 1.65rem);
+  line-height: 1.35;
+}
+
+.stage-banner .stage-banner-hsteps-icon {
+  width: clamp(3.2rem, 5vw, 3.6rem);
+  height: clamp(3.2rem, 5vw, 3.6rem);
+}
+
+.stage-banner p {
+  margin: var(--spacing-1) 0 var(--spacing-3);
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.stage-banner .meta-tag,
+.journey-card .hsteps-letter-pill,
+.hsteps-meaning-bar .hsteps-human-pill {
+  background: var(--color-accent-muted);
+  color: var(--color-on-info-muted);
+}
+
+.stage-banner .meta-tag.muted {
+  background: var(--color-background-surface);
+  color: var(--muted);
+}
+
+.journey-card {
+  background: var(--color-background-surface);
+  border-color: var(--color-accent-muted);
+}
+
+.journey-card .hsteps-human-callout,
+.journey-card .journey-step-t-link {
+  border-color: var(--color-accent-muted);
+  background: var(--soft);
+}
+
+.journey-card .journey-step-t-link:hover {
+  border-color: var(--color-text-accent);
+}
+
+.journey-card .journey-step-t-pill {
+  background: var(--color-background-surface);
+  color: var(--color-text-accent);
+}
+
+.journey-card .journey-step-row {
+  padding-inline: var(--spacing-3);
+}
+
+@media (min-width: 641px) {
+  .stage-stepper {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .stage-stepper > :last-child {
+    grid-column: auto;
+  }
+
+  @container hsteps-navigation (max-width: 56rem) {
+    .stage-stepper .stage-btn {
+      flex-direction: column;
+      align-items: flex-start;
+      justify-content: flex-start;
+      padding-block-end: var(--spacing-4);
+    }
+
+    .stage-btn-text {
+      max-width: 100%;
+    }
+  }
+}
+
+@media (max-width: 640px) {
+  .stage-stepper .stage-btn {
+    min-height: 3.75rem;
+    padding: var(--spacing-2);
+  }
+
+  .stage-banner {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--spacing-2) var(--spacing-3);
+  }
+
+  .stage-banner > div {
+    display: contents;
+  }
+
+  .stage-banner h2,
+  .stage-banner p {
+    margin: 0;
+  }
+
+  .stage-banner p,
+  .stage-banner .row,
+  .stage-banner > div > .meta-tag {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}

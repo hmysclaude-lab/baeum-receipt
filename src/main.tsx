@@ -7,6 +7,7 @@ import { Theme } from '@astryxdesign/core/theme';
 import { defaultThemeSlug, themeModes, themes } from './astryx-themes.ts';
 import './styles/tokens.css';
 import './styles/workspace.css';
+import './themes/baeum/hsteps.css';
 import './styles/lineage.css';
 import './styles/receipt.css';
 import { App } from './App.tsx';
