@@ -197,11 +197,27 @@ export async function handleAdminMembersRoute(
     }
 
     const decidedAt = new Date().toISOString();
+    const existingMeta =
+      target.app_metadata && typeof target.app_metadata === 'object' ? { ...target.app_metadata } : {};
     const appMetadata =
       action === 'approve'
-        ? { role: 'teacher', access: 'approved', access_decided_at: decidedAt, access_decided_by: user.id }
-        : // GoTrue merges app_metadata keys and deletes keys set to null, so `role: null` removes teacher access.
-          { role: null, access: 'rejected', access_decided_at: decidedAt, access_decided_by: user.id };
+        ? {
+            ...existingMeta,
+            role: 'teacher',
+            is_master: null,
+            access: 'approved',
+            access_decided_at: decidedAt,
+            access_decided_by: user.id,
+          }
+        : // Preserve provider/providers while clearing teacher role (null removes key in GoTrue merge) and marking rejected.
+          {
+            ...existingMeta,
+            role: null,
+            is_master: null,
+            access: 'rejected',
+            access_decided_at: decidedAt,
+            access_decided_by: user.id,
+          };
     const res = await sbAdminFetch(env, `/auth/v1/admin/users/${encodeURIComponent(targetId)}`, {
       method: 'PUT',
       body: JSON.stringify({ app_metadata: appMetadata }),

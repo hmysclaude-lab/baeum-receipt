@@ -102,6 +102,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.nav-badge.is-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: #d9a441;
+}
+
 .sidebar-note {
   margin: auto 4px 14px;
   padding: 14px;
@@ -301,7 +307,154 @@
   align-items: center;
 }
 
-/* ===== 회원 가입 승인 (마스터) ===== */
+/* ===== 회원 가입 승인 탭 (마스터 전용) ===== */
+.member-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.member-kpi-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--shadow-subtle);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.member-kpi-card:hover {
+  border-color: var(--accent);
+  background: var(--surface-subtle);
+}
+
+.member-kpi-card.is-active {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.member-kpi-card.is-warn {
+  border-color: #d9a441;
+  background: var(--warn-bg);
+}
+
+.member-kpi-card.is-warn.is-active {
+  border-color: var(--warn);
+}
+
+.member-kpi-label {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+}
+
+.member-kpi-card.is-warn .member-kpi-label {
+  color: var(--warn);
+}
+
+.member-kpi-value {
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+.member-kpi-card.is-warn .member-kpi-value {
+  color: var(--warn);
+}
+
+.member-kpi-card.is-ok .member-kpi-value {
+  color: var(--ok);
+}
+
+.member-kpi-card.is-accent .member-kpi-value {
+  color: var(--accent);
+}
+
+.member-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.member-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.member-search-wrap {
+  position: relative;
+  flex: 1 1 220px;
+  max-width: 320px;
+}
+
+.member-search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.member-search-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 34px 8px 36px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+
+.member-search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.member-search-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.member-search-clear:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
 .member-label {
   display: inline-flex;
   flex-wrap: wrap;
@@ -327,6 +480,20 @@
 }
 
 @media (max-width: 640px) {
+  .member-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .member-kpi-card {
+    padding: 12px 14px;
+  }
+  .member-kpi-value {
+    font-size: 22px;
+  }
+  .member-search-wrap {
+    max-width: none;
+    width: 100%;
+  }
   .member-actions {
     flex-direction: column;
     align-items: stretch;
@@ -377,15 +544,19 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 100%;
   min-height: 44px;
   padding: 8px 12px;
   border-radius: var(--radius-md);
   border: 1px solid #9cb9e6;
   background: var(--soft);
   color: var(--accent);
+  font: inherit;
   font-size: 13.5px;
   font-weight: 700;
   text-decoration: none;
+  text-align: left;
+  cursor: pointer;
 }
 
 .account-popover-link:hover {
@@ -1641,6 +1812,10 @@
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
     background: var(--surface);
     border-top: 1px solid var(--line);
+  }
+
+  .main-nav.has-6-tabs {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
   }
 
   .nav-item {

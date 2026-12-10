@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, UserCheck } from 'lucide-react';
+import { RefreshCw, Search, ShieldCheck, UserCheck, X } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
@@ -43,13 +43,17 @@ function stateBadge(m: MemberSummary) {
 }
 
 /**
- * Master-only panel: every sign-up is a membership request; the master approves, rejects,
- * revokes or re-approves it here. Approval takes effect on the member's next request (no re-login).
+ * Master-only Member Approval Tab view:
+ * Every confirmed sign-up appears as a membership request; the master approves,
+ * rejects, revokes, or re-approves here. Decisions take effect on the member's
+ * next API request with no re-login required.
  */
 export function MemberApprovalPanel({
+  masterEmail,
   onToast,
   onPendingCountChange,
 }: {
+  masterEmail?: string | null;
   onToast: (msg: string) => void;
   onPendingCountChange?: (count: number) => void;
 }) {
@@ -59,6 +63,7 @@ export function MemberApprovalPanel({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('pending');
+  const [query, setQuery] = useState('');
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -89,12 +94,23 @@ export function MemberApprovalPanel({
     [members],
   );
 
-  const visible = useMemo(
-    () => (filter === 'all' ? members : members.filter((m) => m.state === filter)),
-    [members, filter],
-  );
+  const visible = useMemo(() => {
+    const byState = filter === 'all' ? members : members.filter((m) => m.state === filter);
+    const q = query.trim().toLowerCase();
+    if (!q) return byState;
+    return byState.filter(
+      (m) => m.email.toLowerCase().includes(q) || (m.name ? m.name.toLowerCase().includes(q) : false),
+    );
+  }, [members, filter, query]);
 
   const decide = async (m: MemberSummary, action: 'approve' | 'reject') => {
+    const who = m.name ? `${m.name}(${m.email})` : m.email;
+    if (action === 'reject' && m.state === 'approved') {
+      const ok = window.confirm(
+        `${who} 계정의 승인을 취소할까요?\n취소 즉시 해당 계정의 AI 진단과 사례 동기화 접근이 차단됩니다.`,
+      );
+      if (!ok) return;
+    }
     setBusyId(m.id);
     try {
       const updated = await decideMember(m.id, action);
@@ -102,10 +118,9 @@ export function MemberApprovalPanel({
       const next = members.map((x) => (x.id === m.id ? (updated ?? { ...x, state: fallbackState }) : x));
       setMembers(next);
       onPendingCountChange?.(next.filter((x) => x.state === 'pending').length);
-      const who = m.name ? `${m.name}(${m.email})` : m.email;
       onToast(
         action === 'approve'
-          ? `${who} 계정을 승인했습니다. 새로고침하면 바로 사용할 수 있습니다.`
+          ? `${who} 계정을 승인했습니다. 상대가 새로고침하면 바로 사용할 수 있습니다.`
           : m.state === 'approved'
             ? `${who} 계정의 승인을 취소했습니다.`
             : `${who} 계정의 가입 신청을 거절했습니다.`,
@@ -171,81 +186,167 @@ export function MemberApprovalPanel({
   };
 
   return (
-    <div className="card" id="member-approval">
-      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-        <h3 style={{ margin: 0 }}>
-          <UserCheck size={18} color="var(--accent)" aria-hidden="true" />
-          회원 가입 승인
-          {counts.pending > 0 && <Badge label={`대기 ${counts.pending}`} variant="warning" />}
-        </h3>
-        <Button
-          label="새로고침"
-          variant="secondary"
-          size="md"
-          icon={<RefreshCw size={15} />}
-          isLoading={loading}
-          onClick={() => void load()}
-        />
-      </div>
-      <p className="hint" style={{ marginTop: 8 }}>
-        새 계정이 로그인하면 가입 신청으로 등록됩니다. 마스터가 승인해야 AI 기능과 사례 동기화를 쓸 수 있고, 승인은 상대가
-        새로고침하는 즉시 반영됩니다.
-      </p>
-
-      <div style={{ margin: '12px 0' }}>
-        <SegmentedControl
-          label="회원 상태 보기"
-          size="md"
-          value={filter}
-          onChange={(val) =>
-            setFilter(val === 'approved' || val === 'rejected' || val === 'all' ? val : 'pending')
-          }
-        >
-          <SegmentedControlItem value="pending" label={`승인 대기 ${counts.pending}`} />
-          <SegmentedControlItem value="approved" label={`승인됨 ${counts.approved}`} />
-          <SegmentedControlItem value="rejected" label={`거절됨 ${counts.rejected}`} />
-          <SegmentedControlItem value="all" label={`전체 ${counts.all}`} />
-        </SegmentedControl>
-      </div>
-
-      {loadError ? (
-        <Banner status="error" title="회원 목록을 불러오지 못했습니다" description={loadError} />
-      ) : loading && !members.length ? (
-        <p className="hint" role="status">회원 목록을 불러오는 중입니다.</p>
-      ) : visible.length === 0 ? (
-        <EmptyState title={FILTER_EMPTY[filter].title} description={FILTER_EMPTY[filter].description} isCompact />
-      ) : (
-        <List hasDividers density="balanced" edge="flush">
-          {visible.map((m) => (
-            <ListItem
-              key={m.id}
-              itemKey={m.id}
-              align="start"
-              label={
-                <span className="member-label">
-                  <strong>{m.name || m.email}</strong>
-                  {stateBadge(m)}
-                </span>
-              }
-              description={
-                <span className="member-meta">
-                  {m.name ? `${m.email} · ` : ''}
-                  {providerLabel(m.providers) ? `${providerLabel(m.providers)} 로그인 · ` : ''}
-                  가입 {formatKst(m.createdAt)}
-                  {m.decidedAt ? ` · 처리 ${formatKst(m.decidedAt)}` : ''}
-                </span>
-              }
-              endContent={actionsFor(m)}
-            />
-          ))}
-        </List>
-      )}
-
-      {unconfirmedCount > 0 && (
-        <p className="hint" style={{ marginTop: 10, marginBottom: 0 }}>
-          이메일 확인을 마치지 않은 가입 {unconfirmedCount}건은 확인이 끝나면 목록에 나타납니다.
+    <section aria-labelledby="approvals-heading" id="member-approval">
+      <div className="workspace-heading">
+        <h1 id="approvals-heading">회원 가입 승인</h1>
+        <p>
+          마스터 전용 승인 관리 탭입니다. 새로 로그인한 교사 계정의 승인·거절·승인 취소를 즉시 처리할 수 있으며,
+          승인 상태는 상대가 새로고침하는 즉시 반영됩니다.
+          {masterEmail ? ` (현재 마스터: ${masterEmail})` : ''}
         </p>
-      )}
-    </div>
+      </div>
+
+      {/* 요약 카운트 타일 (클릭 시 상태 필터 전환) */}
+      <div className="member-kpi-grid" role="group" aria-label="회원 승인 현황 요약">
+        {(
+          [
+            { key: 'pending', label: '승인 대기', count: counts.pending, tone: counts.pending > 0 ? 'warn' : 'neutral' },
+            { key: 'approved', label: '승인됨', count: counts.approved, tone: 'ok' },
+            { key: 'rejected', label: '거절됨', count: counts.rejected, tone: 'neutral' },
+            { key: 'all', label: '전체 회원', count: counts.all, tone: 'accent' },
+          ] as const
+        ).map((tile) => (
+          <button
+            key={tile.key}
+            type="button"
+            className={`member-kpi-card is-${tile.tone}${filter === tile.key ? ' is-active' : ''}`}
+            aria-pressed={filter === tile.key}
+            onClick={() => setFilter(tile.key)}
+          >
+            <span className="member-kpi-label">{tile.label}</span>
+            <strong className="member-kpi-value">{tile.count}</strong>
+          </button>
+        ))}
+      </div>
+
+      <div className="card">
+        <div className="member-toolbar">
+          <div className="row" style={{ gap: 8 }}>
+            <h3 style={{ margin: 0 }}>
+              <UserCheck size={18} color="var(--accent)" aria-hidden="true" />
+              가입 신청 및 회원 목록
+              {counts.pending > 0 && <Badge label={`대기 ${counts.pending}`} variant="warning" />}
+            </h3>
+          </div>
+          <Button
+            label="목록 새로고침"
+            variant="secondary"
+            size="md"
+            icon={<RefreshCw size={15} />}
+            isLoading={loading}
+            onClick={() => void load()}
+          />
+        </div>
+
+        <div className="member-filter-bar">
+          <SegmentedControl
+            label="회원 상태 필터"
+            size="md"
+            value={filter}
+            onChange={(val) =>
+              setFilter(val === 'approved' || val === 'rejected' || val === 'all' ? val : 'pending')
+            }
+          >
+            <SegmentedControlItem value="pending" label={`대기 ${counts.pending}`} />
+            <SegmentedControlItem value="approved" label={`승인 ${counts.approved}`} />
+            <SegmentedControlItem value="rejected" label={`거절 ${counts.rejected}`} />
+            <SegmentedControlItem value="all" label={`전체 ${counts.all}`} />
+          </SegmentedControl>
+
+          <div className="member-search-wrap">
+            <Search size={15} className="member-search-icon" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="이름 또는 이메일 검색"
+              aria-label="회원 이름 또는 이메일 검색"
+              className="member-search-input"
+            />
+            {query && (
+              <button
+                type="button"
+                className="member-search-clear"
+                aria-label="검색어 지우기"
+                onClick={() => setQuery('')}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {loadError ? (
+          <Banner status="error" title="회원 목록을 불러오지 못했습니다" description={loadError} />
+        ) : loading && !members.length ? (
+          <p className="hint" role="status">
+            회원 목록을 불러오는 중입니다.
+          </p>
+        ) : visible.length === 0 ? (
+          <EmptyState
+            title={query.trim() ? '검색 결과가 없습니다' : FILTER_EMPTY[filter].title}
+            description={
+              query.trim()
+                ? `"${query.trim()}"에 해당하는 계정이 현재 필터에 없습니다.`
+                : FILTER_EMPTY[filter].description
+            }
+            isCompact
+          />
+        ) : (
+          <List hasDividers density="balanced" edge="flush">
+            {visible.map((m) => (
+              <ListItem
+                key={m.id}
+                itemKey={m.id}
+                align="start"
+                label={
+                  <span className="member-label">
+                    <strong>{m.name || m.email}</strong>
+                    {stateBadge(m)}
+                  </span>
+                }
+                description={
+                  <span className="member-meta">
+                    {m.name ? `${m.email} · ` : ''}
+                    {providerLabel(m.providers) ? `${providerLabel(m.providers)} 로그인 · ` : ''}
+                    가입 {formatKst(m.createdAt)}
+                    {m.lastSignInAt ? ` · 최근 로그인 ${formatKst(m.lastSignInAt)}` : ''}
+                    {m.decidedAt ? ` · 처리 ${formatKst(m.decidedAt)}` : ''}
+                  </span>
+                }
+                endContent={actionsFor(m)}
+              />
+            ))}
+          </List>
+        )}
+
+        {unconfirmedCount > 0 && (
+          <p className="hint" style={{ marginTop: 12, marginBottom: 0 }}>
+            이메일 확인을 마치지 않은 가입 {unconfirmedCount}건은 이메일 인증이 끝나면 승인 대기 목록에 나타납니다.
+          </p>
+        )}
+      </div>
+
+      <div className="card">
+        <h3>
+          <ShieldCheck size={18} color="var(--accent)" aria-hidden="true" />
+          승인 권한 보호 정책
+        </h3>
+        <ul className="hint" style={{ margin: 0, paddingLeft: 18 }}>
+          <li>
+            <strong>마스터 권한 격리</strong>: 회원 목록 조회·승인·거절 API는 서버에서 마스터 계정의 JWT를 검증한 뒤
+            Supabase Admin 권한으로만 처리됩니다.
+          </li>
+          <li>
+            <strong>실수 방지 보호</strong>: 마스터 계정 본인, 다른 마스터 계정, 서버 환경변수 허용목록 계정은 UI에서
+            잘못 거절·취소되지 않도록 보호됩니다.
+          </li>
+          <li>
+            <strong>즉시 반영</strong>: 승인 또는 승인 취소는 Supabase 계정의 서버 권한 메타데이터에 즉시 기록되어
+            다음 요청부터 바로 적용됩니다.
+          </li>
+        </ul>
+      </div>
+    </section>
   );
 }

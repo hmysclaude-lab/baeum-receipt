@@ -179,20 +179,29 @@ describe('Master member approval API', () => {
       `/${PENDING_ID}/approve`,
     );
     expect(res.status).toBe(200);
-    expect(sentBody).toMatchObject({ app_metadata: { role: 'teacher', access: 'approved', access_decided_by: MASTER_ID } });
+    expect(sentBody).toMatchObject({
+      app_metadata: {
+        provider: 'google',
+        providers: ['google'],
+        role: 'teacher',
+        is_master: null,
+        access: 'approved',
+        access_decided_by: MASTER_ID,
+      },
+    });
     expect((await res.json()).member).toMatchObject({ id: PENDING_ID, state: 'approved', role: 'teacher' });
   });
 
-  it('rejects by removing the role (null) and marking access rejected', async () => {
+  it('rejects by removing the role (null), preserving provider metadata, and marking access rejected', async () => {
     let sentBody: { app_metadata?: Record<string, unknown> } | null = null;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = String(input);
       if (url.endsWith('/auth/v1/user')) return json(masterSelf);
       if (init?.method === 'PUT') {
         sentBody = JSON.parse(String(init.body));
-        return json(user({ id: TEACHER_ID, email: 't@school.kr', app_metadata: { access: 'rejected' } }));
+        return json(user({ id: TEACHER_ID, email: 't@school.kr', app_metadata: { provider: 'google', providers: ['google'], access: 'rejected' } }));
       }
-      return json(user({ id: TEACHER_ID, email: 't@school.kr', app_metadata: { role: 'teacher' } }));
+      return json(user({ id: TEACHER_ID, email: 't@school.kr', app_metadata: { provider: 'google', providers: ['google'], role: 'teacher' } }));
     });
     const res = await handleAdminMembersRoute(
       authed(`/api/admin/members/${TEACHER_ID}/reject`, { method: 'POST' }),
@@ -200,7 +209,13 @@ describe('Master member approval API', () => {
       `/${TEACHER_ID}/reject`,
     );
     expect(res.status).toBe(200);
-    expect(sentBody?.app_metadata).toMatchObject({ role: null, access: 'rejected' });
+    expect(sentBody?.app_metadata).toMatchObject({
+      provider: 'google',
+      providers: ['google'],
+      role: null,
+      is_master: null,
+      access: 'rejected',
+    });
     expect((await res.json()).member.state).toBe('rejected');
   });
 

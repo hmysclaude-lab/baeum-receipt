@@ -63,13 +63,14 @@ import { WorkspaceFlow } from './components/hsteps/WorkspaceFlow.tsx';
 import { CasesView } from './components/CasesView.tsx';
 import { LineageMap } from './components/LineageMap.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { MemberApprovalPanel } from './components/MemberApprovalPanel.tsx';
 import { CurriculumModal } from './components/CurriculumModal.tsx';
 import { ImageCropModal, readFileAsDataUrl, type CroppedImageResult } from './components/ImageCropModal.tsx';
 import { ReceiptModal } from './components/ReceiptModal.tsx';
 import { PublicReceiptPage } from './components/PublicReceiptPage.tsx';
 import { PublicPrivacyPage } from './components/PublicPrivacyPage.tsx';
 
-type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'settings';
+type NavTab = 'home' | 'workspace' | 'cases' | 'curriculum' | 'approvals' | 'settings';
 
 const LOCAL_TEACHING_LINK_KEY = 'baeum_receipt_teaching_link_v1';
 
@@ -150,11 +151,13 @@ const NAV_ITEMS: ReadonlyArray<{
   full: string;
   short: string;
   icon: typeof Home;
+  masterOnly?: boolean;
 }> = [
   { id: 'home', full: '홈', short: '홈', icon: Home },
   { id: 'workspace', full: 'H-STEPS 진단', short: '진단', icon: ClipboardList },
   { id: 'cases', full: '기록 · 검토큐', short: '기록', icon: FolderClock },
   { id: 'curriculum', full: '교육과정 계통도', short: '계통도', icon: Compass },
+  { id: 'approvals', full: '회원 승인', short: '승인', icon: UserCheck, masterOnly: true },
   { id: 'settings', full: '설정 · AI 키', short: '설정', icon: Settings },
 ];
 
@@ -236,11 +239,12 @@ function TeacherWorkspaceApp() {
     }
   }, []);
 
-  // Master sessions: load how many sign-ups wait for approval (shown as a banner outside Settings)
+  // Master sessions: load how many sign-ups wait for approval (shown in dedicated 회원 승인 tab badge + banner)
   const masterSignedIn = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
   useEffect(() => {
     if (!masterSignedIn) {
       setPendingMemberCount(null);
+      setNav((prev) => (prev === 'approvals' ? 'home' : prev));
       return;
     }
     let cancelled = false;
@@ -249,7 +253,7 @@ function TeacherWorkspaceApp() {
         if (!cancelled) setPendingMemberCount(r.pendingCount);
       })
       .catch(() => {
-        // Non-critical: the Settings panel shows its own load error
+        // Non-critical: the Member Approval tab shows its own load error
       });
     return () => {
       cancelled = true;
@@ -759,7 +763,11 @@ function TeacherWorkspaceApp() {
 
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
   const isMasterSession = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
-  const showPendingMembers = isMasterSession && (pendingMemberCount ?? 0) > 0 && nav !== 'settings';
+  const visibleNavItems = useMemo(
+    () => NAV_ITEMS.filter((item) => !item.masterOnly || isMasterSession),
+    [isMasterSession],
+  );
+  const showPendingMembers = isMasterSession && (pendingMemberCount ?? 0) > 0 && nav !== 'approvals';
   const accountLabelFull = userDisplayName || (userEmail ? userEmail.split('@')[0] : '');
   const accountLabelShort = accountLabelFull.length > 10 ? `${accountLabelFull.slice(0, 9)}…` : accountLabelFull;
   const activeModelSummary =
@@ -783,11 +791,12 @@ function TeacherWorkspaceApp() {
           </span>
         </button>
 
-        <nav className="main-nav" aria-label="주 메뉴">
-          {NAV_ITEMS.map(({ id, full, short, icon: Icon }) => (
+        <nav className={`main-nav${visibleNavItems.length === 6 ? ' has-6-tabs' : ''}`} aria-label="주 메뉴">
+          {visibleNavItems.map(({ id, full, short, icon: Icon }) => (
             <button
               key={id}
               type="button"
+              data-nav={id}
               className="nav-item"
               aria-current={nav === id ? 'page' : undefined}
               onClick={() => setNav(id)}
@@ -798,6 +807,11 @@ function TeacherWorkspaceApp() {
               {id === 'cases' && reviewQueueCount > 0 && (
                 <span className="nav-badge" aria-label={`검토 필요 ${reviewQueueCount}건`}>
                   {reviewQueueCount}
+                </span>
+              )}
+              {id === 'approvals' && (pendingMemberCount ?? 0) > 0 && (
+                <span className="nav-badge is-warn" aria-label={`가입 승인 대기 ${pendingMemberCount}명`}>
+                  {pendingMemberCount}
                 </span>
               )}
             </button>
@@ -979,6 +993,22 @@ function TeacherWorkspaceApp() {
                     })()}
 
                     <div className="account-popover-section">
+                      {isMasterSession && (
+                        <button
+                          type="button"
+                          className="account-popover-link"
+                          style={{ marginBottom: 6 }}
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            setNav('approvals');
+                          }}
+                        >
+                          <UserCheck size={15} aria-hidden="true" />
+                          <span>
+                            회원 승인 탭{(pendingMemberCount ?? 0) > 0 ? ` (대기 ${pendingMemberCount})` : ''}
+                          </span>
+                        </button>
+                      )}
                       <a
                         className="account-popover-link"
                         href={effectivePreferences.teachingLinkUrl}
@@ -1067,15 +1097,10 @@ function TeacherWorkspaceApp() {
                   endContent={
                     <div className="auth-banner-actions">
                       <Button
-                        label="승인하러 가기"
+                        label="회원 승인 탭 열기"
                         variant="primary"
                         size="md"
-                        onClick={() => {
-                          setNav('settings');
-                          window.setTimeout(() => {
-                            document.getElementById('member-approval')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                          }, 80);
-                        }}
+                        onClick={() => setNav('approvals')}
                       />
                     </div>
                   }
@@ -1190,18 +1215,27 @@ function TeacherWorkspaceApp() {
                 </section>
               )}
 
+              {nav === 'approvals' && isMasterSession && (
+                <MemberApprovalPanel
+                  masterEmail={userEmail}
+                  onToast={showToast}
+                  onPendingCountChange={setPendingMemberCount}
+                />
+              )}
+
               {nav === 'settings' && (
                 <SettingsView
                   aiStatus={aiStatus}
                   userEmail={userEmail}
                   preferences={effectivePreferences}
                   photoRetentionDays={photoRetentionDays}
+                  pendingMemberCount={pendingMemberCount}
+                  onOpenApprovals={() => setNav('approvals')}
                   onChangeRetentionLocal={setPhotoRetentionDays}
                   onSavePreferences={handleSavePreferences}
                   onRefreshStatus={refreshStatus}
                   onSignOut={handleSignOut}
                   onToast={showToast}
-                  onPendingCountChange={setPendingMemberCount}
                 />
               )}
             </>

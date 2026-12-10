@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, KeyRound, Link2, LogIn, LogOut, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ExternalLink, KeyRound, Link2, LogIn, LogOut, RefreshCw, ShieldCheck, SlidersHorizontal, Trash2, UserCheck } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
@@ -16,30 +16,31 @@ import {
 } from '../lib/modelCatalog.ts';
 import { getSupabase, isEmbeddedInAppBrowser, isSupabaseConfigured, startGoogleSignIn } from '../lib/supabase.ts';
 import { accessStateMessage } from '../lib/access.ts';
-import { MemberApprovalPanel } from './MemberApprovalPanel.tsx';
 
 export function SettingsView({
   aiStatus,
   userEmail,
   preferences,
   photoRetentionDays,
+  pendingMemberCount,
+  onOpenApprovals,
   onChangeRetentionLocal,
   onSavePreferences,
   onRefreshStatus,
   onSignOut,
   onToast,
-  onPendingCountChange,
 }: {
   aiStatus: AiProviderStatus;
   userEmail: string | null;
   preferences: TeacherPreferences;
   photoRetentionDays: number;
+  pendingMemberCount?: number | null;
+  onOpenApprovals?: () => void;
   onChangeRetentionLocal: (days: number) => void;
   onSavePreferences: (patch: Partial<TeacherPreferences>) => Promise<void>;
   onRefreshStatus: () => void;
   onSignOut: () => Promise<void>;
   onToast: (msg: string) => void;
-  onPendingCountChange?: (count: number) => void;
 }) {
   const [provider, setProvider] = useState<'anthropic' | 'gemini'>('anthropic');
   const [apiKey, setApiKey] = useState('');
@@ -571,9 +572,31 @@ export function SettingsView({
         </div>
       </div>
 
-      {/* 1-C. 마스터 전용: 회원 가입 승인 */}
-      {userEmail && isApprovedAccount && isMaster && (
-        <MemberApprovalPanel onToast={onToast} onPendingCountChange={onPendingCountChange} />
+      {/* 1-C. 마스터 전용: 회원 승인 탭 바로가기 */}
+      {userEmail && isApprovedAccount && isMaster && onOpenApprovals && (
+        <div className="card">
+          <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+            <div>
+              <h3 style={{ margin: '0 0 6px' }}>
+                <UserCheck size={18} color="var(--accent)" aria-hidden="true" />
+                마스터 회원 가입 승인 관리
+                {(pendingMemberCount ?? 0) > 0 && (
+                  <Badge label={`대기 ${pendingMemberCount}`} variant="warning" />
+                )}
+              </h3>
+              <p className="hint" style={{ margin: 0 }}>
+                신규 가입 교사 계정의 승인·거절·승인 취소는 좌측(모바일 하단) 전용 「회원 승인」 탭에서 관리할 수 있습니다.
+              </p>
+            </div>
+            <Button
+              label="회원 승인 탭 열기"
+              variant={(pendingMemberCount ?? 0) > 0 ? 'primary' : 'secondary'}
+              size="lg"
+              icon={<UserCheck size={16} />}
+              onClick={onOpenApprovals}
+            />
+          </div>
+        </div>
       )}
 
       <div className="grid-2">
