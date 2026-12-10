@@ -317,7 +317,8 @@ export function WorkspaceFlow({
         <ReflectPanel
           core={core}
           studentCase={studentCase}
-          fallbackPhoto={expressPhoto || scanPhoto}
+          // The problem photo first (S), then the solution photo (E), which usually shows the problem too.
+          fallbackPhoto={scanPhoto || expressPhoto}
           onSelectUnit={onSelectUnit}
           onUpdateCase={onUpdateCase}
           onOpenUnitPicker={onOpenUnitPicker}

@@ -454,8 +454,13 @@ export function PublicReceiptPage({ token }: { token: string }) {
                           ? `${snapshot.reconstructedItem.difficultyLabel} · 재구성 문항`
                           : '재구성 문항'
                     }
-                    problemFigure={item === 'reconstructed' ? snapshot.reconstructedItem?.figure : undefined}
-                    problemFigureText={item === 'reconstructed' ? snapshot.reconstructedItem?.figureText : undefined}
+                    problemFigure={item === 'reconstructed' ? snapshot.reconstructedItem?.figure : snapshot.problemFigure}
+                    problemFigureText={item === 'reconstructed' ? snapshot.reconstructedItem?.figureText : snapshot.problemFigureText}
+                    problemFigurePresentation={
+                      item === 'reconstructed' ? snapshot.reconstructedItem?.figurePresentation : snapshot.problemFigurePresentation
+                    }
+                    problemBox={item === 'reconstructed' ? snapshot.reconstructedItem?.box : undefined}
+                    problemPoints={item === 'reconstructed' ? snapshot.reconstructedItem?.points : undefined}
                     problemHint={item === 'reconstructed' ? snapshot.reconstructedItem?.hint : undefined}
                     sharedNote={item === 'problem' && liveShared}
                     docked={singleDocked}

@@ -10,6 +10,12 @@ export const DIFF_META: Record<
   VariantDifficulty,
   { label: string; short: string; receiptLabel: string; desc: string }
 > = {
+  numbers: {
+    label: '숫자만 바꾸기',
+    short: '숫자만',
+    receiptLabel: '숫자 바꾼 문제',
+    desc: '문장과 상황은 그대로, 숫자와 그에 맞는 그림만 바꾼 문제',
+  },
   same: {
     label: '같은 난이도',
     short: '같은 난이도',
@@ -31,16 +37,18 @@ export const DIFF_META: Record<
 };
 
 export const DIFF_OPTIONS: ReadonlyArray<{ value: VariantDifficulty; label: string }> = [
+  { value: 'numbers', label: DIFF_META.numbers.label },
   { value: 'same', label: DIFF_META.same.label },
   { value: 'similar', label: DIFF_META.similar.label },
   { value: 'harder', label: DIFF_META.harder.label },
 ];
 
+/** 수능 style: five-choice items and short answers. Essays only when the teacher picks them. */
 export const RESPONSE_KIND_LABELS: Record<VariantResponseKind | 'auto', string> = {
-  auto: '자동 선택',
-  'multiple-choice': '객관식',
-  'math-input': '수식 입력',
-  'text-input': '단답형',
+  auto: '자동(5지선다·단답형)',
+  'multiple-choice': '5지선다',
+  'math-input': '단답형(수·식)',
+  'text-input': '단답형(낱말)',
   essay: '서술형',
 };
 
@@ -50,6 +58,11 @@ export const RESPONSE_KIND_OPTIONS: ReadonlyArray<{ value: VariantResponseKind; 
   { value: 'text-input', label: RESPONSE_KIND_LABELS['text-input'] },
   { value: 'essay', label: RESPONSE_KIND_LABELS.essay },
 ];
+
+/** 배점 when the item does not say: [4점] for the harder kind, [3점] otherwise. */
+export function defaultPoints(difficulty: VariantDifficulty): 2 | 3 | 4 {
+  return difficulty === 'harder' ? 4 : 3;
+}
 
 export function emptyAttempt(): VariantAttemptState {
   return {

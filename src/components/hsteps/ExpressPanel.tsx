@@ -32,6 +32,14 @@ import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
+import { StageProblemCard } from './StageProblemCard.tsx';
+import {
+  applyReadProblem,
+  copyScanProblemToExpress,
+  hasCoreProblem,
+  resolveCoreProblem,
+  withTeacherProblemText,
+} from '../../lib/coreProblem.ts';
 
 export function ExpressPanel({
   core,
@@ -148,14 +156,15 @@ export function ExpressPanel({
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         unitId: curUnit.id,
         standardsText: cat.standardsText,
-        problem: ex.problem.trim() || studentCase.scan.problem.trim(),
+        problem: resolveCoreProblem(studentCase, 'express').text,
         memo: ex.memo.trim(),
         fixedTranscript: fixed || undefined,
         scanSummary: summarizeScanSignals() || undefined,
         prereqCatalog: cat.prereqCatalog,
         image: !fromFixedText && photo ? { base64: photo.base64, mimeType: photo.mimeType } : null,
       });
-      onUpdateCase((prev) => ({
+      // No problem yet anywhere: the one AI read from the solution photo becomes E's (src/lib/coreProblem.ts).
+      onUpdateCase((prev) => applyReadProblem({
         ...prev,
         sourceConfirmed: fromFixedText ? true : prev.sourceConfirmed,
         staleStages: prev.feedback.result
@@ -168,8 +177,9 @@ export function ExpressPanel({
           selectedIds: result.questions.slice(0, 3).map((q) => q.id),
           includeBasicItem: false,
         },
-      }), targetCaseId);
+      }, 'express', result.sourceProblem), targetCaseId);
       onToast(`풀이 진단 완료 (Tier ${meta.tier} · ${meta.model})`);
+      if (result.sourceProblem?.figureNote) onToast(result.sourceProblem.figureNote);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -324,13 +334,12 @@ export function ExpressPanel({
             id="express-problem-input"
             label="학생이 푼 문제"
             value={ex.problem}
-            onChange={(next) =>
-              onUpdateCase((prev) => ({ ...prev, express: { ...prev.express, problem: next } }))
-            }
-            placeholder="학생이 푼 문제를 적거나 Scan 단계에서 가져오세요."
+            onChange={(next) => onUpdateCase((prev) => withTeacherProblemText(prev, 'express', next))}
+            placeholder="학생이 푼 문제를 적거나 Scan 단계에서 가져오세요. 비워 두면 풀이 사진에서 문제도 읽어요."
             rows={3}
             editLabel={ex.problem.trim() ? '수정' : '입력'}
           />
+          <StageProblemCard slot="express" studentCase={studentCase} onUpdateCase={onUpdateCase} onToast={onToast} />
           <div className="row" style={{ marginTop: 10 }}>
             <Button
               label="Scan 핵심 문제 가져오기"
@@ -338,15 +347,12 @@ export function ExpressPanel({
               size="lg"
               icon={<ArrowDown size={15} />}
               onClick={() => {
-                if (!studentCase.scan.problem.trim()) {
-                  onToast('Scan 단계에 적힌 핵심 문제가 없습니다.');
+                if (!hasCoreProblem(resolveCoreProblem(studentCase, 'scan'))) {
+                  onToast('Scan 단계에 핵심 문제가 없습니다.');
                   return;
                 }
-                onUpdateCase((prev) => ({
-                  ...prev,
-                  express: { ...prev.express, problem: prev.scan.problem },
-                }));
-                onToast('Scan의 핵심 문제를 가져왔습니다.');
+                onUpdateCase((prev) => copyScanProblemToExpress(prev));
+                onToast('Scan의 핵심 문제(그림 포함)를 가져왔습니다.');
               }}
             />
           </div>

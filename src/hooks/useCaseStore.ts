@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HStepsStage, StudentCase } from '../types/domain.ts';
-import { deleteCaseRecord, loadCases, saveCaseRecord } from '../lib/api.ts';
+import { deleteCaseRecord, fetchShortTermPhoto, loadCases, saveCaseRecord } from '../lib/api.ts';
 import { createBlankCase } from '../lib/offlineHsteps.ts';
 import type { CroppedImageResult } from '../components/ImageCropModal.tsx';
 
@@ -36,7 +36,10 @@ export function useCaseStore(onToast: (msg: string) => void) {
   activeRef.current = activeCase;
   casesRef.current = cases;
 
+  /** The last restore started (case + photo ids), so a render does not start it twice. */
+  const restoringRef = useRef('');
   const clearPhotos = useCallback(() => {
+    restoringRef.current = ''; // the same case opened again restores again
     setScanPhoto(null);
     setExpressPhoto(null);
     setExpressPhotoExpiresAt(null);
@@ -233,6 +236,59 @@ export function useCaseStore(onToast: (msg: string) => void) {
     setCases([]);
     clearPhotos();
   }, [clearPhotos]);
+
+  /*
+   * Photos come back when a case is opened again. The browser only ever held them in memory, so a reload, another
+   * case in between, or the home screen made every stage after S lose the problem photo and the teacher had to
+   * upload it again. The server keeps it for the teacher's retention days (`photoId` in the case); here it is
+   * fetched back for the open case. A photo that is gone (deleted or expired) is dropped from the case once, with a
+   * note: what AI read from it stays in the case (src/lib/coreProblem.ts).
+   */
+  const scanPhotoId = activeCase.scan.photoId || null;
+  const expressPhotoId = activeCase.express.photoId || null;
+  const caseId = activeCase.id;
+  const haveScanPhoto = Boolean(scanPhoto);
+  const haveExpressPhoto = Boolean(expressPhoto);
+  useEffect(() => {
+    const wanted = [
+      ['scan', !haveScanPhoto ? scanPhotoId : null],
+      ['express', !haveExpressPhoto ? expressPhotoId : null],
+    ].filter((entry): entry is ['scan' | 'express', string] => Boolean(entry[1]));
+    if (!wanted.length) return;
+    const key = `${caseId}|${wanted.map(([slot, id]) => `${slot}:${id}`).join('|')}`;
+    if (restoringRef.current === key) return;
+    restoringRef.current = key;
+    let gone = 0;
+    void (async () => {
+      for (const [slot, photoId] of wanted) {
+        try {
+          const photo = await fetchShortTermPhoto(photoId);
+          if (activeRef.current.id !== caseId || activeRef.current[slot].photoId !== photoId) return;
+          if (photo) {
+            if (photo.mimeType !== 'image/jpeg') continue; // crops are always JPEG; anything else is left alone
+            const restored: CroppedImageResult = { url: photo.dataUrl, base64: photo.base64, mimeType: 'image/jpeg', originalUrl: photo.dataUrl };
+            if (slot === 'scan') setScanPhoto((cur) => cur ?? restored);
+            else {
+              setExpressPhoto((cur) => cur ?? restored);
+              setExpressPhotoExpiresAt(photo.expiresAt);
+            }
+          } else {
+            gone += 1;
+            const prev = activeRef.current;
+            const next = { ...prev, [slot]: { ...prev[slot], photoId: null } } as StudentCase;
+            activeRef.current = next;
+            setActiveCaseState(next);
+            setCases((list) => list.map((x) => (x.id === next.id ? next : x)));
+            schedulePersist(next, false);
+          }
+        } catch {
+          // Offline or signed out: keep the photoId and try again next time the case is opened.
+          restoringRef.current = '';
+        }
+      }
+      if (gone) onToast('보관 기간이 지난 사진은 다시 올려야 해요. 사진에서 읽어 둔 문제는 그대로 남아 있어요.');
+    })();
+  }, [caseId, scanPhotoId, expressPhotoId, haveScanPhoto, haveExpressPhoto, onToast, schedulePersist]);
 
   return {
     cases,

@@ -19,6 +19,8 @@ import type { LiveItemKey } from '../../lib/live/protocol.ts';
 import type { LiveSolutionApi } from '../../lib/live/useLiveSolution.ts';
 import { AtiApiError, openAtiForReceipt } from '../../lib/atiApi.ts';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
+import { ExamChoices, ExamItem } from '../exam/ExamItem.tsx';
+import type { ExamBox, ExamPoints } from '../../types/domain.ts';
 import { AtiButton } from '../AtiButton.tsx';
 import { VariantScratchpadCanvas } from '../hsteps/VariantScratchpadCanvas.tsx';
 import { MathText } from '../MathText.tsx';
@@ -37,6 +39,12 @@ export interface StudentSolutionPadProps {
   problemFigure?: FigureSpec | null;
   /** Optional plain-text figure fallback displayed when expanded. */
   problemFigureText?: string;
+  /** Label positions from the figure editor (FigureView `presentation`). */
+  problemFigurePresentation?: unknown;
+  /** (가)(나) conditions or a <보기>, part of the exam item. */
+  problemBox?: ExamBox | null;
+  /** 배점, shown as [3점]. */
+  problemPoints?: ExamPoints | null;
   /** Optional hint displayed inside the expanded problem header. */
   problemHint?: string;
   /** Whether this note is shared with other stages of the same student case. */
@@ -111,6 +119,9 @@ export function StudentSolutionPad({
   problemHeading,
   problemFigure,
   problemFigureText,
+  problemFigurePresentation,
+  problemBox,
+  problemPoints,
   problemHint,
   sharedNote = false,
   docked = false,
@@ -474,21 +485,19 @@ export function StudentSolutionPad({
               className="sr-problem-body"
               data-problem-body={item}
             >
-              <div className="sr-problem-full">
-                <MathText text={trimmedProblem} />
-              </div>
-              {problemFigure && (
-                <div className="sr-problem-figure">
-                  <FigureView
-                    figure={problemFigure}
-                    fallbackUrl=""
-                    caption={problemFigure.caption || ''}
-                  />
-                </div>
-              )}
-              {!problemFigure && problemFigureText && (
-                <pre className="sr-problem-figure-text">{problemFigureText}</pre>
-              )}
+              {/* The problem as one exam item (수능 style): stem, box and figure together. */}
+              <ExamItem
+                compact
+                className="sr-problem-exam"
+                stem={trimmedProblem}
+                points={problemPoints}
+                box={problemBox}
+                figure={problemFigure}
+                figurePresentation={problemFigurePresentation}
+                figureText={problemFigureText}
+                choiceMode="none"
+                label={problemHeading || liveItemLabel(item)}
+              />
               {problemHint && (
                 <div className="sr-problem-hint">
                   <strong>실마리:</strong> <MathText text={problemHint} />
@@ -571,31 +580,8 @@ export function StudentSolutionPad({
           </div>
 
           {hasChoices && choices ? (
-            <div className="live-choices sr-choices" role="radiogroup" aria-label="정답 선택">
-              <div className="live-choice-grid sr-choice-grid">
-                {choices.map((ch) => {
-                  const picked = selectedChoiceId === ch.id;
-                  return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={picked}
-                      data-choice-id={ch.id}
-                      className={`live-choice-btn sr-choice-btn${picked ? ' is-selected' : ''}`}
-                      disabled={isClosed}
-                      onClick={() => handleSelectChoice(ch.id)}
-                    >
-                      <span className="live-choice-num" aria-hidden="true">
-                        {picked ? <Check size={14} /> : ch.id}
-                      </span>
-                      <span className="live-choice-text">
-                        <MathText text={ch.text} />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="live-choices sr-choices exam-item is-compact">
+              <ExamChoices label="정답 선택" choices={choices} selectedId={selectedChoiceId} disabled={isClosed} onSelect={handleSelectChoice} />
             </div>
           ) : (
             <div className="sr-answer-input-row">

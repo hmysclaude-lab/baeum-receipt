@@ -223,7 +223,13 @@ export function assertStudentSafeSnapshot(
       .filter((entry) => Boolean(entry.form));
     if (!normalizedAnswers.length) return null;
 
-    const givenSource = [promptText, snapshot.problemText || '', snapshot.reconstructedItem?.prompt || ''].join(' ');
+    // The problem itself (stem and its (가)(나) / <보기> box) is given, not leaked.
+    const givenSource = [
+      promptText,
+      snapshot.problemText || '',
+      snapshot.reconstructedItem?.prompt || '',
+      ...(snapshot.reconstructedItem?.box?.items ?? []),
+    ].join(' ');
     const givenPlain = plainMath(givenSource);
     const givenNumbers = numericValuesIn(givenSource, { ignoreScripts: true });
 

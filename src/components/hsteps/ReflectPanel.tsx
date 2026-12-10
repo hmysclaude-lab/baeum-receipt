@@ -29,12 +29,18 @@ import type {
   VariantResponseKind,
   VariantStroke,
 } from '../../types/domain.ts';
-import { callReconstructAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { callReconstructAi, callRedrawFigureAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { checkedFigure, hasCoreProblem, photoForProblem, pullOriginalIntoReflect, resolveCoreProblem } from '../../lib/coreProblem.ts';
+import { ExamChoices, ExamItem } from '../exam/ExamItem.tsx';
+import { FigureEditDialog } from '../figure/FigureEditDialog.tsx';
+import { OriginalProblemPreview, VariantFigureTools } from './VariantFigureTools.tsx';
+import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { getCurriculumIndex } from '../../lib/curriculum.ts';
 import { createDelayedFollowup } from '../../lib/reviewQueue.ts';
 import { SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import {
   DIFF_META,
+  defaultPoints,
   emptyAttempt,
   gradeAttempt,
   isCommitEnter,
@@ -152,16 +158,13 @@ export function ReflectPanel({
   }, [activeItem?.id]);
 
   const pullOriginal = () => {
-    const p = studentCase.express.problem.trim() || studentCase.scan.problem.trim();
-    if (!p) {
-      onToast('E 또는 S 단계에 적힌 문제가 없습니다.');
+    const earlier = resolveCoreProblem({ ...studentCase, reflect: { ...rf, originalProblem: '', originalFigure: null } }, 'reflect');
+    if (!hasCoreProblem(earlier)) {
+      onToast('E 또는 S 단계에 문제가 없습니다. 문제를 적거나 사진을 넣고 AI 분석을 해 주세요.');
       return;
     }
-    onUpdateCase((prev) => ({
-      ...prev,
-      reflect: { ...prev.reflect, originalProblem: p },
-    }));
-    onToast('이전 단계의 처음 문제를 가져왔습니다.');
+    onUpdateCase((prev) => pullOriginalIntoReflect(prev));
+    onToast(earlier.figure ? '이전 단계의 처음 문제를 그림과 함께 가져왔습니다.' : '이전 단계의 처음 문제를 가져왔습니다.');
   };
 
   const selectItem = (id: string) => {
@@ -233,7 +236,7 @@ export function ReflectPanel({
   };
 
   const createManualVariant = () => {
-    const orig = rf.originalProblem.trim() || studentCase.express.problem.trim() || studentCase.scan.problem.trim();
+    const orig = resolveCoreProblem(studentCase, 'reflect').text;
     const chosenKind: VariantResponseKind = responseKindPref === 'auto' ? 'math-input' : responseKindPref;
     const blank: ReconstructedItem = {
       id: crypto.randomUUID(),
@@ -250,8 +253,10 @@ export function ReflectPanel({
               { id: '2', text: '' },
               { id: '3', text: '' },
               { id: '4', text: '' },
+              { id: '5', text: '' },
             ]
           : [],
+      points: defaultPoints(rf.difficulty),
       answer: { choiceId: chosenKind === 'multiple-choice' ? '1' : '', canonical: '', acceptable: [] },
       hint: '',
       explanation: '',
@@ -281,8 +286,11 @@ export function ReflectPanel({
       onOpenUnitPicker();
       return;
     }
-    const orig = rf.originalProblem.trim() || studentCase.express.problem.trim() || studentCase.scan.problem.trim();
-    if (!orig && !fallbackPhoto) {
+    // The problem as every stage sees it (words and figure), and the photo only when the words are missing.
+    const core = resolveCoreProblem(studentCase, 'reflect');
+    const orig = core.text;
+    const sourcePhoto = photoForProblem(core, fallbackPhoto, null);
+    if (!hasCoreProblem(core) && !fallbackPhoto) {
       onToast('처음 문제를 적거나 E·S 단계에 문제·풀이 사진을 넣어 주세요.');
       return;
     }
@@ -303,7 +311,9 @@ export function ReflectPanel({
         responseKind: responseKindPref,
         count: rf.batchCount,
         existingSummaries,
-        image: !orig && fallbackPhoto ? { base64: fallbackPhoto.base64, mimeType: fallbackPhoto.mimeType } : null,
+        image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType } : null,
+        originalFigure: core.figure,
+        originalFigureText: core.figureText,
       });
       const initialized = items.map((it) => ({ ...it, attempt: emptyAttempt() }));
       onUpdateCase((prev) => {
@@ -313,6 +323,7 @@ export function ReflectPanel({
           reflect: {
             ...prev.reflect,
             originalProblem: orig || original,
+            ...(prev.reflect.originalProblem.trim() ? {} : { originalFigure: core.figure, originalFigureText: core.figureText }),
             items: merged,
             selectedItemId: initialized[0]?.id || merged[0]?.id || null,
           },
@@ -342,8 +353,11 @@ export function ReflectPanel({
       onOpenUnitPicker();
       return;
     }
-    const orig = rf.originalProblem.trim() || studentCase.express.problem.trim() || studentCase.scan.problem.trim();
-    if (!orig && !fallbackPhoto) {
+    // The problem as every stage sees it (words and figure), and the photo only when the words are missing.
+    const core = resolveCoreProblem(studentCase, 'reflect');
+    const orig = core.text;
+    const sourcePhoto = photoForProblem(core, fallbackPhoto, null);
+    if (!hasCoreProblem(core) && !fallbackPhoto) {
       onToast('처음 문제를 적거나 E·S 단계에 문제·풀이 사진을 넣어 주세요.');
       return;
     }
@@ -384,7 +398,9 @@ export function ReflectPanel({
           responseKind: responseKindPref,
           count: 1,
           existingSummaries: runningSummaries,
-          image: !orig && fallbackPhoto ? { base64: fallbackPhoto.base64, mimeType: fallbackPhoto.mimeType } : null,
+          image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType } : null,
+          originalFigure: core.figure,
+          originalFigureText: core.figureText,
         });
         if (!mountedRef.current) break;
         const created = items[0] ? { ...items[0], attempt: emptyAttempt() } : null;
@@ -397,6 +413,7 @@ export function ReflectPanel({
               reflect: {
                 ...prev.reflect,
                 originalProblem: orig || original,
+                ...(prev.reflect.originalProblem.trim() ? {} : { originalFigure: core.figure, originalFigureText: core.figureText }),
                 items: merged,
                 selectedItemId: prev.reflect.selectedItemId || created.id,
               },
@@ -434,7 +451,7 @@ export function ReflectPanel({
   };
 
   const startThreeTierBatch = () => {
-    const initial: BatchSlot[] = (['same', 'similar', 'harder'] as VariantDifficulty[]).map((diff) => ({
+    const initial: BatchSlot[] = (['numbers', 'same', 'similar', 'harder'] as VariantDifficulty[]).map((diff) => ({
       id: `batch_${diff}_${Date.now()}`,
       difficulty: diff,
       title: `${DIFF_META[diff].label} 동형문항`,
@@ -593,6 +610,7 @@ export function ReflectPanel({
           rows={2}
           placeholder="예: (-2/3) ÷ (4/9) 를 계산하시오. 또는 일차함수 y = -2x + 4의 그래프와 두 축으로 둘러싸인 넓이를 구하시오."
         />
+        <OriginalProblemPreview studentCase={studentCase} onUpdateCase={onUpdateCase} onToast={onToast} />
 
         <div className="variant-toolbar-grid">
           <div>
@@ -609,7 +627,7 @@ export function ReflectPanel({
                 }))
               }
             >
-              {(['same', 'similar', 'harder'] as VariantDifficulty[]).map((d) => (
+              {(['numbers', 'same', 'similar', 'harder'] as VariantDifficulty[]).map((d) => (
                 <SegmentedControlItem key={d} value={d} label={DIFF_META[d].short} />
               ))}
             </SegmentedControl>
@@ -663,7 +681,7 @@ export function ReflectPanel({
             onClick={runReconstruct}
           />
           <Button
-            label={batchRunning ? '3단계 배치 생성 중' : '배치 미리 만들기 (3난이도)'}
+            label={batchRunning ? '4종 배치 생성 중' : '배치 미리 만들기 (4종)'}
             variant="secondary"
             size="lg"
             icon={<RefreshCw size={15} />}
@@ -700,18 +718,18 @@ export function ReflectPanel({
           feature="reconstruct"
           title={
             batchRunning
-              ? 'AI가 3난이도 동형문항 배치를 생성·검산 중입니다...'
+              ? 'AI가 4종(숫자만·같은 난이도·유사·심화) 동형문항을 생성·검산 중입니다...'
               : 'AI가 동형문항을 생성·검산 중입니다...'
           }
           stageHint="수식·정답 BigInt 검산과 SVG 도형 좌표 검증까지 자동으로 처리하고 있습니다. (보통 25~60초, 최대 약 3분 30초)"
         />
 
-        {/* Atimath VariantBatchPanel: 3난이도 순차 배치 진행 상태판 */}
+        {/* Atimath VariantBatchPanel: 4종 순차 배치 진행 상태판 */}
         {batchSlots.length > 0 && (
           <section className="variant-batch-panel" aria-label="AI 동형문제 미리 만들기 진행 현황">
             <div className="variant-batch-head">
               <div>
-                <strong>AI 동형문제 미리 만들기 (같은 난이도 · 유사 변형 · 조금 어렵게)</strong>
+                <strong>AI 동형문제 미리 만들기 (숫자만 · 같은 난이도 · 유사 변형 · 조금 어렵게)</strong>
                 <div className="hint" role="status">
                   {batchDone}/{batchSlots.length} 완료
                   {batchFailed > 0 ? ` · 실패 ${batchFailed}개` : ''}
@@ -814,7 +832,7 @@ export function ReflectPanel({
           {rf.items.length === 0 ? (
             <EmptyState
               title="아직 저작·재구성된 동형문항이 없습니다"
-              description="AI 동형문항 만들기, 3난이도 배치 미리 만들기, 또는 새 문항 직접 저작으로 시작해 보세요."
+              description="AI 동형문항 만들기, 4종 배치 미리 만들기, 또는 새 문항 직접 저작으로 시작해 보세요."
               isCompact
               actions={<Button label="동형·SVG 예시 보기" variant="secondary" size="lg" onClick={loadSample} />}
             />
@@ -878,59 +896,51 @@ export function ReflectPanel({
                       onChange={(patch) => updateItem(activeItem.id, patch)}
                       onDone={() => setCardMode('solve')}
                       onDelete={() => deleteItem(activeItem.id)}
+                      originalFigure={resolveCoreProblem(studentCase, 'reflect').figure}
+                      unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
+                      caseId={studentCase.id}
+                      onToast={onToast}
                     />
                   ) : (
                     <>
-                      {/* 문제 본문 (렌더링된 수식만 깔끔하게 표시) */}
-                      <div className="variant-prompt-box">
-                        <MathText text={activeItem.prompt} />
-                      </div>
-
-                      {activeItem.figure && (
-                        <FigureView
-                          figure={activeItem.figure}
-                          fallbackUrl=""
-                          caption={activeItem.figure.caption || '자동 검증된 수학 도형·그래프'}
-                        />
-                      )}
-                      {activeItem.figureGuardWarning && (
-                        <div style={{ marginTop: 10 }}>
-                          <Banner status="warning" title="도형 정답 노출 차단" description={activeItem.figureGuardWarning} />
-                        </div>
-                      )}
-                      {!activeItem.figure && activeItem.figureText && (
-                        <pre className="variant-figure-text">{activeItem.figureText}</pre>
-                      )}
+                      {/* 수능형 문항: 번호·발문·[배점]·조건/보기 상자·그림이 한 문항 (src/components/exam/ExamItem.tsx) */}
+                      <ExamItem
+                        className="variant-exam-item"
+                        number={rf.items.findIndex((it) => it.id === activeItem.id) + 1}
+                        points={activeItem.points ?? defaultPoints(activeItem.difficulty)}
+                        stem={activeItem.prompt}
+                        box={activeItem.box}
+                        figure={activeItem.figure}
+                        figurePresentation={activeItem.figurePresentation}
+                        figureText={activeItem.figureText}
+                        choiceMode="none"
+                        label="재구성 문항"
+                      />
+                      <VariantFigureTools
+                        item={activeItem}
+                        originalFigure={resolveCoreProblem(studentCase, 'reflect').figure}
+                        unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
+                        caseId={studentCase.id}
+                        onChange={(patch) => updateItem(activeItem.id, patch)}
+                        onToast={onToast}
+                      />
 
                       {/* Atimath 방식 즉석 풀이 및 자동 채점 / 자가 판정 */}
                       <div className="variant-solve-box">
                         {activeItem.responseKind === 'multiple-choice' && activeItem.choices && activeItem.choices.length > 0 ? (
-                          <div className="variant-choices-grid" role="group" aria-label="객관식 보기">
-                            {activeItem.choices.map((ch) => {
-                              const picked = activeAttempt.selectedId === ch.id;
-                              const correctChoice = activeAttempt.checked && isCorrectChoice(activeItem, ch.id);
-                              const isWrongPicked = activeAttempt.checked && picked && !correctChoice;
-                              return (
-                                <button
-                                  key={ch.id}
-                                  type="button"
-                                  aria-pressed={picked}
-                                  className={`variant-choice-btn ${picked ? 'picked' : ''} ${
-                                    correctChoice ? 'is-correct' : isWrongPicked ? 'is-wrong' : ''
-                                  }`}
-                                  onClick={() =>
-                                    updateAttempt(activeItem.id, {
-                                      selectedId: ch.id,
-                                      checked: false,
-                                      correct: null,
-                                    })
-                                  }
-                                >
-                                  <span className="variant-choice-num">{ch.id}</span>
-                                  <span><MathText text={ch.text} /></span>
-                                </button>
-                              );
-                            })}
+                          <div className="exam-item variant-exam-choices">
+                            <ExamChoices
+                              label="객관식 보기"
+                              choices={activeItem.choices}
+                              selectedId={activeAttempt.selectedId}
+                              correctId={activeAttempt.checked ? (activeItem.choices.find((ch) => isCorrectChoice(activeItem, ch.id))?.id ?? null) : null}
+                              wrongId={
+                                activeAttempt.checked && activeAttempt.selectedId && !isCorrectChoice(activeItem, activeAttempt.selectedId)
+                                  ? activeAttempt.selectedId
+                                  : null
+                              }
+                              onSelect={(id) => updateAttempt(activeItem.id, { selectedId: id, checked: false, correct: null })}
+                            />
                           </div>
                         ) : activeItem.responseKind === 'essay' ? (
                           <div>

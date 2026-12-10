@@ -10,6 +10,7 @@ import './styles/workspace.css';
 import './themes/baeum/hsteps.css';
 import './styles/lineage.css';
 import './styles/receipt.css';
+import './styles/exam-item.css';
 // Phone layouts load last so they override the desktop/tablet rules (docs/agy/TASK-MOBILE-UX.md).
 import './styles/mobile-workspace.css';
 import './styles/mobile-shell.css';

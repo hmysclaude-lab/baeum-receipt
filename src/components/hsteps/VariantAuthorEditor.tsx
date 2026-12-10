@@ -14,6 +14,10 @@ import { verifyCalculationDetailed, verifyCalculationExpr } from '../../lib/math
 import { DIFF_OPTIONS, RESPONSE_KIND_OPTIONS } from '../../lib/variant.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
+import type { FigureSpec } from '../../lib/figure/spec.ts';
+import type { ExamBox, ExamPoints } from '../../types/domain.ts';
+import { defaultPoints } from '../../lib/variant.ts';
+import { VariantFigureTools } from './VariantFigureTools.tsx';
 import { MathText } from '../MathText.tsx';
 
 export interface VariantAuthorEditorProps {
@@ -21,7 +25,15 @@ export interface VariantAuthorEditorProps {
   onChange: (patch: Partial<ReconstructedItem>) => void;
   onDone: () => void;
   onDelete: () => void;
+  /** For the figure tools: the original problem's figure to start from, and what the redraw call needs. */
+  originalFigure?: FigureSpec | null;
+  unitLabel?: string;
+  caseId?: string;
+  onToast?: (msg: string) => void;
 }
+
+const BOX_MARKS = { conditions: ['(가)', '(나)', '(다)', '(라)', '(마)'], statements: ['ㄱ.', 'ㄴ.', 'ㄷ.', 'ㄹ.', 'ㅁ.'] } as const;
+const MAX_BOX_ITEMS = 5;
 
 const MIN_CHOICES = 2;
 const MAX_CHOICES = 5;
@@ -57,6 +69,10 @@ export function VariantAuthorEditor({
   onChange,
   onDone,
   onDelete,
+  originalFigure,
+  unitLabel,
+  caseId,
+  onToast,
 }: VariantAuthorEditorProps) {
   const [acceptableDraft, setAcceptableDraft] = useState<string>((item.answer.acceptable || []).join(', '));
 
@@ -112,6 +128,7 @@ export function VariantAuthorEditor({
               { id: '2', text: choices[1]?.text || '' },
               { id: '3', text: '' },
               { id: '4', text: '' },
+              { id: '5', text: '' },
             ];
       const validChoiceId = nextChoices.some((c) => c.id === item.answer.choiceId)
         ? item.answer.choiceId
@@ -271,6 +288,23 @@ export function VariantAuthorEditor({
               ))}
             </select>
           </div>
+
+          <div className="variant-author-kind-wrap">
+            <label htmlFor={`author-points-${item.id}`} className="field-label">
+              배점
+            </label>
+            <select
+              id={`author-points-${item.id}`}
+              value={String(item.points ?? defaultPoints(item.difficulty))}
+              onChange={(e) => onChange({ points: Number(e.target.value) as ExamPoints })}
+            >
+              {[2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  {n}점
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </section>
 
@@ -287,6 +321,76 @@ export function VariantAuthorEditor({
           onChange={(e) => emitWithGuards({ prompt: e.target.value }, true)}
         />
         <MathPreviewBox text={item.prompt} label="본문 수식 미리보기" />
+      </section>
+
+      {/* 2-a. 조건 상자 / <보기> (수능형 문항의 상자) */}
+      <section className="variant-author-section">
+        <div className="row" style={{ gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+          <label htmlFor={`author-box-kind-${item.id}`} className="field-label" style={{ marginBottom: 0 }}>
+            조건·보기 상자
+          </label>
+          <select
+            id={`author-box-kind-${item.id}`}
+            value={item.box?.kind ?? 'none'}
+            onChange={(e) => {
+              const kind = e.target.value;
+              if (kind === 'none') emitWithGuards({ box: null });
+              else emitWithGuards({ box: { kind: kind as ExamBox['kind'], items: item.box?.items.length ? item.box.items : [''] } });
+            }}
+          >
+            <option value="none">없음</option>
+            <option value="conditions">조건 (가)(나)(다)</option>
+            <option value="statements">&lt;보기&gt; ㄱ·ㄴ·ㄷ</option>
+          </select>
+          {item.box && item.box.items.length < MAX_BOX_ITEMS && (
+            <Button
+              label="항목 추가"
+              variant="secondary"
+              size="lg"
+              onClick={() => item.box && emitWithGuards({ box: { ...item.box, items: [...item.box.items, ''] } })}
+            />
+          )}
+        </div>
+        {item.box && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+            {item.box.items.map((text, i) => (
+              <div key={i} className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <span style={{ minWidth: 32, fontWeight: 600 }}>{BOX_MARKS[item.box!.kind][i]}</span>
+                <input
+                  aria-label={`상자 항목 ${BOX_MARKS[item.box!.kind][i]}`}
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={text}
+                  maxLength={500}
+                  placeholder="수식은 $...$ 로 입력"
+                  onChange={(e) =>
+                    item.box && emitWithGuards({ box: { ...item.box, items: item.box.items.map((t, j) => (j === i ? e.target.value : t)) } })
+                  }
+                />
+                <Button
+                  label="삭제"
+                  variant="ghost"
+                  size="lg"
+                  isDisabled={item.box!.items.length <= 1}
+                  onClick={() => item.box && emitWithGuards({ box: { ...item.box, items: item.box.items.filter((_, j) => j !== i) } })}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* 2-a'. 그림: 편집 · 다시 그리기 · 원본 그림에서 시작 */}
+      <section className="variant-author-section">
+        <div className="field-label">그림</div>
+        <VariantFigureTools
+          item={item}
+          originalFigure={originalFigure ?? null}
+          unitLabel={unitLabel ?? ''}
+          caseId={caseId ?? ''}
+          onChange={onChange}
+          onToast={onToast ?? (() => undefined)}
+        />
+        {!item.figure && !item.figureRepair && !originalFigure && <p className="hint">이 문항에는 그림이 없습니다.</p>}
       </section>
 
       {/* 2-b. 도형 정답 노출 자동 가드 */}
@@ -306,11 +410,7 @@ export function VariantAuthorEditor({
             />
           )}
           <div style={{ marginTop: 10 }}>
-            <FigureView
-              figure={item.figure}
-              fallbackUrl=""
-              caption={item.figure.caption || '자동 검증된 수학 도형·그래프'}
-            />
+            <FigureView figure={item.figure} presentation={item.figurePresentation} fallbackUrl="" caption="" />
           </div>
         </section>
       )}

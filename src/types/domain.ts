@@ -5,7 +5,8 @@ export type HStepsStage = 'scan' | 'express' | 'feedback' | 'reflect';
 export type SupportLevel = 'unselected' | 'independent' | 'hint' | 'worked_example' | 'not_attempted';
 export type ObservationStatus = 'demonstrated' | 'partial' | 'needs_check' | 'insufficient_evidence';
 export type ScanMark = '' | 'o' | 's' | 'x';
-export type VariantDifficulty = 'same' | 'similar' | 'harder';
+/** `numbers`: the same sentences and situation with only the numbers changed (figures redrawn for the new numbers). */
+export type VariantDifficulty = 'numbers' | 'same' | 'similar' | 'harder';
 export type VariantResponseKind = 'multiple-choice' | 'math-input' | 'text-input' | 'essay';
 export type AiFeature = 'scan' | 'express' | 'feedback' | 'simpler_question' | 'reconstruct';
 export type PreferredAiProvider = 'auto' | 'anthropic' | 'gemini';
@@ -204,8 +205,19 @@ export interface ScanPrereqItem {
   grade?: 'direct' | 'background';
 }
 
+/** The problem as AI read it from a photo (figure already checked by the server). */
+export interface ReadProblemResult {
+  text: string;
+  figure: FigureSpec | null;
+  figureText: string;
+  /** Why the figure could not be kept as a drawing (the gate's reason), when AI saw one. */
+  figureNote?: string;
+}
+
 export interface ScanResult {
   __sample?: boolean;
+  /** What AI read from the attached photo; written into the case by src/lib/coreProblem.ts. */
+  sourceProblem?: ReadProblemResult | null;
   problemSummary: string;
   steps: string[];
   prereq: ScanPrereqItem[];
@@ -214,7 +226,33 @@ export interface ScanResult {
   limitations?: string[];
 }
 
-export interface ScanState {
+/**
+ * A box inside an exam item (수능 style): (가)(나)(다) conditions, or a <보기> with ㄱ·ㄴ·ㄷ statements.
+ * Items are written without their marks; the renderer adds (가)… or ㄱ.… in order.
+ */
+export interface ExamBox {
+  kind: 'conditions' | 'statements';
+  items: string[];
+}
+export type ExamPoints = 2 | 3 | 4;
+
+/**
+ * The problem a stage works on, beyond its text (`problem`). AI fills these when it reads a photo
+ * (see src/lib/coreProblem.ts); the teacher can change any of them at any time.
+ */
+export interface StageProblemExtras {
+  /** The problem's figure as a checked ati-figure/1 spec (read from the photo, or drawn by the teacher). */
+  problemFigure?: FigureSpec | null;
+  /** Label positions and added labels from the figure editor (FigureView `presentation`). */
+  problemFigurePresentation?: unknown;
+  /** Words for a figure that cannot be drawn (solids, tables). */
+  problemFigureText?: string;
+  /** Who wrote `problem`: the teacher, or AI reading a photo ("AI가 읽음 · 확인 전" until confirmed). */
+  problemOrigin?: 'teacher' | 'ai';
+  problemConfirmed?: boolean;
+}
+
+export interface ScanState extends StageProblemExtras {
   problem: string;
   photoId?: string | null;
   result: ScanResult | null;
@@ -226,6 +264,8 @@ export interface ScanState {
 
 export interface ExpressResult {
   __sample?: boolean;
+  /** The problem as AI read it from the solution photo (used when S has no problem). */
+  sourceProblem?: ReadProblemResult | null;
   problemUnitId: string | null;
   transcript: string;
   transcriptConfirmed?: boolean;
@@ -249,7 +289,7 @@ export interface ExpressResult {
   basicItem?: { text: string; answer: string } | null;
 }
 
-export interface ExpressState {
+export interface ExpressState extends StageProblemExtras {
   problem: string;
   memo: string;
   photoId?: string | null;
@@ -316,10 +356,25 @@ export interface ReconstructedItem {
   providerTier?: 1 | 2 | 3 | 0;
   modelUsed?: string;
   createdAt?: string;
+  /** (가)(나) conditions or a <보기>, shown in a box between the stem and the figure. */
+  box?: ExamBox | null;
+  /** 배점 shown as [3점]. */
+  points?: ExamPoints;
+  /** Label positions and added labels from the figure editor. */
+  figurePresentation?: unknown;
+  /**
+   * Set by the server when a figure was expected but did not pass the check (errors in Korean). The client asks
+   * for the figure again once (src/lib/api.ts) and clears this when it succeeds.
+   */
+  figureRepair?: { errors: string[]; failed?: unknown } | null;
 }
 
 export interface ReflectState {
   originalProblem: string;
+  /** The original problem's figure (copied from the core problem), sent along so variants keep its structure. */
+  originalFigure?: FigureSpec | null;
+  originalFigurePresentation?: unknown;
+  originalFigureText?: string;
   difficulty: VariantDifficulty;
   responseKind?: VariantResponseKind | 'auto';
   batchCount: number;
@@ -392,6 +447,10 @@ export interface ReceiptSnapshot {
   badgeText: string;
   badgeColor: string;
   problemText?: string;
+  /** The core problem's figure (checked again by the server). */
+  problemFigure?: FigureSpec | null;
+  problemFigurePresentation?: unknown;
+  problemFigureText?: string;
   prereqs?: Array<{ grade: string; concept: string; detail: string }>;
   resultBadge?: { label: string; color: string; bg: string };
   lookHere?: { heading: string; text: string; color: string; bg: string };
@@ -407,7 +466,10 @@ export interface ReceiptSnapshot {
     choices?: ReconstructedChoice[];
     hint?: string;
     figure?: FigureSpec | null;
+    figurePresentation?: unknown;
     figureText?: string;
+    box?: ExamBox;
+    points?: ExamPoints;
   };
   totalCount: number;
   totalLabel: string;

@@ -12,6 +12,8 @@ import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
 import { issueShareableReceipt, revokeShareableReceipt } from '../lib/api.ts';
 import { MathText } from './MathText.tsx';
 import { FigureView } from '../lib/figure/FigureView.tsx';
+import { ExamItem } from './exam/ExamItem.tsx';
+import type { CoreProblem } from '../lib/coreProblem.ts';
 
 function describeIssuedAtiStatus(ati: NonNullable<StoredReceipt['ati']>): {
   tone: 'ok' | 'warn' | 'info';
@@ -90,7 +92,15 @@ export function ReceiptPaperContent({
       {snapshot.problemText && (
         <>
           <div className="receipt-sec">핵심 문제</div>
-          <div className="receipt-problem"><MathText text={snapshot.problemText} /></div>
+          <ExamItem
+            compact
+            className="receipt-exam"
+            stem={snapshot.problemText}
+            figure={snapshot.problemFigure}
+            figurePresentation={snapshot.problemFigurePresentation}
+            figureText={snapshot.problemFigureText}
+            label="핵심 문제"
+          />
           {problemPad}
         </>
       )}
@@ -203,28 +213,19 @@ export function ReceiptPaperContent({
               처음 문제: <MathText text={snapshot.reconstructedItem.originalProblem} />
             </div>
           )}
-          <div className="receipt-problem" style={{ fontWeight: 700, fontSize: 15 }}>
-            <MathText text={snapshot.reconstructedItem.prompt} />
-          </div>
-          {snapshot.reconstructedItem.figure && (
-            <FigureView
-              figure={snapshot.reconstructedItem.figure}
-              fallbackUrl=""
-              caption={snapshot.reconstructedItem.figure.caption || ''}
-            />
-          )}
-          {!snapshot.reconstructedItem.figure && snapshot.reconstructedItem.figureText && (
-            <pre style={{ fontSize: 12.5, background: '#f6f8fb', padding: 10, borderRadius: 8 }}>
-              {snapshot.reconstructedItem.figureText}
-            </pre>
-          )}
-          {!reconstructedPad && snapshot.reconstructedItem.choices && snapshot.reconstructedItem.choices.length > 0 && (
-            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 13.5 }}>
-              {snapshot.reconstructedItem.choices.map((ch) => (
-                <div key={ch.id}>({ch.id}) <MathText text={ch.text} /></div>
-              ))}
-            </div>
-          )}
+          <ExamItem
+            compact
+            className="receipt-exam"
+            points={snapshot.reconstructedItem.points}
+            stem={snapshot.reconstructedItem.prompt}
+            box={snapshot.reconstructedItem.box}
+            figure={snapshot.reconstructedItem.figure}
+            figurePresentation={snapshot.reconstructedItem.figurePresentation}
+            figureText={snapshot.reconstructedItem.figureText}
+            choices={snapshot.reconstructedItem.choices}
+            choiceMode={reconstructedPad ? 'none' : 'print'}
+            label="재구성 문항"
+          />
           {snapshot.reconstructedItem.hint && (
             <div style={{ marginTop: 8, fontSize: 12.5, color: '#1d56b8', background: '#edf3fc', padding: '8px 10px', borderRadius: 8 }}>
               <strong>실마리:</strong> <MathText text={snapshot.reconstructedItem.hint} />
@@ -286,6 +287,7 @@ export function ReceiptModal({
   snapshot,
   caseId,
   caseProblemText = null,
+  caseProblem = null,
   answerKey = null,
   revealAnswersDefault = false,
   atiSettings = null,
@@ -299,6 +301,8 @@ export function ReceiptModal({
   snapshot: ReceiptSnapshot | null;
   caseId: string | null;
   caseProblemText?: string | null;
+  /** The case's core problem with its figure (src/lib/coreProblem.ts), added to E·F receipts with the words. */
+  caseProblem?: CoreProblem | null;
   answerKey?: ReceiptAnswerKey | null;
   revealAnswersDefault?: boolean;
   atiSettings?: AtiSettings | null;
@@ -318,11 +322,22 @@ export function ReceiptModal({
   const [revealAnswers, setRevealAnswers] = useState(Boolean(revealAnswersDefault));
   const [atiEnabled, setAtiEnabled] = useState(false);
 
+  /** E·F receipts borrow the case's core problem: its words and, with them, its figure. */
+  const withCaseProblem = (snap: ReceiptSnapshot, text: string): ReceiptSnapshot => {
+    const sameWords = caseProblem && caseProblem.text.trim() === text.trim();
+    return {
+      ...snap,
+      problemText: text,
+      ...(sameWords && caseProblem.figure ? { problemFigure: caseProblem.figure } : {}),
+      ...(sameWords && caseProblem.figure && caseProblem.figurePresentation !== undefined ? { problemFigurePresentation: caseProblem.figurePresentation } : {}),
+      ...(sameWords && !caseProblem.figure && caseProblem.figureText ? { problemFigureText: caseProblem.figureText } : {}),
+    };
+  };
   const snapshotIsEf = snapshot?.stage === 'express' || snapshot?.stage === 'feedback';
   const snapshotCoreProblem = (snapshot?.problemText || caseProblemText || '').trim();
   const snapshotPotential: ReceiptSnapshot | null = snapshot
     ? snapshotIsEf && snapshotCoreProblem && !snapshot.problemText
-      ? { ...snapshot, problemText: snapshotCoreProblem }
+      ? withCaseProblem(snapshot, snapshotCoreProblem)
       : snapshot
     : null;
   const hasSolvableItems = snapshotPotential ? liveItemsForSnapshot(snapshotPotential).length > 0 : false;
@@ -386,7 +401,7 @@ export function ReceiptModal({
       : memoEnabled;
   const effectiveSnapshot: ReceiptSnapshot =
     isExpressOrFeedback && effectiveMemoEnabled && !snapshot.problemText
-      ? { ...snapshot, problemText: availableCoreProblem }
+      ? withCaseProblem(snapshot, availableCoreProblem)
       : snapshot;
   const liveItems = liveItemsForSnapshot(effectiveSnapshot);
 

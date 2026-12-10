@@ -1,0 +1,295 @@
+/*
+ * 수능-style exam item (src/components/exam/ExamItem.tsx).
+ * Serif text, black on white, number and [배점] in the stem, a ruled box for (가)(나) / <보기>, a monochrome
+ * figure, and ①~⑤ in a row, 3 + 2, or one per line. No web font is loaded (strict CSP): the system's
+ * Myeongjo-style serif is used.
+ */
+:root {
+  --exam-font: "Noto Serif KR", "Nanum Myeongjo", "NanumMyeongjo", "AppleMyungjo", "Batang", "바탕", "Times New Roman", serif;
+  --exam-ink: #111;
+  --exam-rule: #222;
+  --exam-paper: #fff;
+  --exam-pick: #1d56b8;
+  --exam-ok: #157347;
+  --exam-bad: #b42318;
+}
+
+.exam-item {
+  font-family: var(--exam-font);
+  color: var(--exam-ink);
+  background: var(--exam-paper);
+  font-size: 1.0625rem;
+  line-height: 1.75;
+  letter-spacing: -0.005em;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+.exam-item.is-compact {
+  font-size: 1rem;
+  line-height: 1.7;
+  gap: 0.6rem;
+}
+
+.exam-stem {
+  display: flex;
+  gap: 0.35em;
+  align-items: baseline;
+}
+.exam-number {
+  font-weight: 700;
+  flex: none;
+}
+.exam-stem-body {
+  min-width: 0;
+}
+.exam-points {
+  white-space: nowrap;
+}
+
+/* (가)(나) conditions: a plain ruled box. <보기>: the same box with 「<보 기>」 on the top rule. */
+.exam-box {
+  position: relative;
+  border: 1px solid var(--exam-rule);
+  padding: 0.7rem 0.9rem 0.6rem;
+  margin: 0.15rem 0.1rem 0;
+}
+.exam-box--statements {
+  margin-top: 0.7rem;
+  padding-top: 0.95rem;
+}
+.exam-box-title {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translate(-50%, -55%);
+  background: var(--exam-paper);
+  padding: 0 0.5em;
+  font-size: 0.95em;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+.exam-box-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.exam-box-list li {
+  display: flex;
+  gap: 0.45em;
+  align-items: baseline;
+}
+.exam-box-mark {
+  flex: none;
+}
+
+/* The figure: centred, black and white, never wider than the item. */
+.exam-figure {
+  display: flex;
+  justify-content: center;
+}
+.exam-figure .ac-figure {
+  margin: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  max-width: min(100%, 420px);
+}
+.exam-item.is-compact .exam-figure .ac-figure {
+  max-width: min(100%, 320px);
+}
+.exam-figure .ac-figure img {
+  filter: grayscale(1) contrast(1.05);
+  max-width: 100%;
+  height: auto;
+}
+.exam-figure .ac-figure figcaption:empty {
+  display: none;
+}
+.exam-figure-text {
+  font-family: var(--exam-font);
+  white-space: pre-wrap;
+  border: 1px dashed #888;
+  padding: 0.5rem 0.75rem;
+  margin: 0;
+  font-size: 0.95em;
+}
+
+/* ①~⑤ */
+.exam-choices {
+  list-style: none;
+  margin: 0.1rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.35rem 0.9rem;
+}
+.exam-choices--row {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.exam-choices--split {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.exam-choices--list {
+  grid-template-columns: minmax(0, 1fr);
+}
+.exam-item.is-compact .exam-choices--row {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.exam-item.is-compact .exam-choices--split {
+  grid-template-columns: minmax(0, 1fr);
+}
+.exam-choice {
+  display: flex;
+  gap: 0.35em;
+  align-items: baseline;
+  min-width: 0;
+}
+.exam-choice-mark {
+  flex: none;
+}
+
+/* Interactive choices keep the printed look and add a quiet frame for touch (44px). */
+.exam-choices.is-interactive .exam-choice {
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0.45rem 0.55rem;
+  min-height: 44px;
+  cursor: pointer;
+}
+.exam-choices.is-interactive .exam-choice:hover:not(:disabled) {
+  border-color: #c8ced8;
+}
+.exam-choices.is-interactive .exam-choice:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--exam-pick) 45%, transparent);
+  outline-offset: 1px;
+}
+.exam-choices.is-interactive .exam-choice.is-picked {
+  border-color: var(--exam-pick);
+  background: color-mix(in srgb, var(--exam-pick) 8%, transparent);
+}
+.exam-choices.is-interactive .exam-choice.is-picked .exam-choice-mark {
+  color: var(--exam-pick);
+  font-weight: 700;
+}
+.exam-choices.is-interactive .exam-choice.is-correct {
+  border-color: var(--exam-ok);
+  background: color-mix(in srgb, var(--exam-ok) 9%, transparent);
+}
+.exam-choices.is-interactive .exam-choice.is-wrong {
+  border-color: var(--exam-bad);
+  background: color-mix(in srgb, var(--exam-bad) 8%, transparent);
+}
+.exam-choices.is-interactive .exam-choice:disabled {
+  cursor: default;
+}
+
+@media (max-width: 599px) {
+  .exam-item {
+    font-size: 1rem;
+  }
+  .exam-choices--row {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .exam-choices--split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media print {
+  .exam-item {
+    font-size: 11pt;
+    break-inside: avoid;
+  }
+  .exam-choices.is-interactive .exam-choice {
+    border-color: transparent !important;
+    background: transparent !important;
+    min-height: 0;
+    padding: 0;
+  }
+}
+
+/* ---- Where the item sits on teacher screens (S·E problem card, R original and active variant) ---- */
+.stage-problem-card {
+  margin-top: 0.75rem;
+  border: 1px solid #d9dee6;
+  border-radius: 12px;
+  background: #fff;
+  padding: 0.75rem 0.9rem 0.9rem;
+  min-width: 0;
+}
+.stage-problem-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.6rem;
+  margin-bottom: 0.6rem;
+}
+.stage-problem-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: #3b4350;
+}
+.stage-problem-badge {
+  font-size: 0.8rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: #eef1f5;
+  color: #3b4350;
+  white-space: nowrap;
+}
+.stage-problem-badge.is-ai {
+  background: #fff4d6;
+  color: #7a4b00;
+}
+.stage-problem-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+/* The active variant in R: a sheet of exam paper. */
+.variant-exam-item {
+  border: 1px solid #cfd5de;
+  border-radius: 10px;
+  padding: 1rem 1.1rem;
+}
+.variant-exam-choices {
+  border: 1px solid #cfd5de;
+  border-radius: 10px;
+  padding: 0.6rem 0.8rem;
+  margin-bottom: 0.75rem;
+}
+.variant-figure-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0.6rem 0 0.9rem;
+}
+.variant-figure-actions {
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+.variant-figure-tools[data-figure-state='none'] .variant-figure-actions:empty {
+  display: none;
+}
+
+@media (max-width: 599px) {
+  .stage-problem-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+  .variant-exam-item {
+    padding: 0.8rem 0.75rem;
+  }
+}

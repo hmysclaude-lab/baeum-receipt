@@ -27,6 +27,8 @@ import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
+import { StageProblemCard } from './StageProblemCard.tsx';
+import { applyReadProblem, withTeacherProblemText } from '../../lib/coreProblem.ts';
 
 const SUPPORT_OPTIONS: Array<{ value: SupportLevel; label: string }> = [
   { value: 'unselected', label: '도움 조건 선택' },
@@ -104,7 +106,8 @@ export function ScanPanel({
         bankReference: cat.bankReference,
         image: photo ? { base64: photo.base64, mimeType: photo.mimeType } : null,
       });
-      onUpdateCase((prev) => ({
+      // What AI read from the photo is kept in the case for every later stage (src/lib/coreProblem.ts).
+      onUpdateCase((prev) => applyReadProblem({
         ...prev,
         scan: {
           ...prev.scan,
@@ -113,8 +116,9 @@ export function ScanPanel({
           selectedIds: result.questions.map((q) => q.id),
           marks: {},
         },
-      }), targetCaseId);
+      }, 'scan', result.sourceProblem), targetCaseId);
       onToast(`선수 진단 질문 완성 (Tier ${meta.tier} · ${meta.model})`);
+      if (result.sourceProblem?.figureNote) onToast(result.sourceProblem.figureNote);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -325,13 +329,12 @@ export function ScanPanel({
           id="scan-problem-input"
           label="핵심 문제"
           value={scan.problem}
-          onChange={(next) =>
-            onUpdateCase((prev) => ({ ...prev, scan: { ...prev.scan, problem: next } }))
-          }
+          onChange={(next) => onUpdateCase((prev) => withTeacherProblemText(prev, 'scan', next))}
           placeholder="예: (-2/3) ÷ (4/9) 를 계산하시오."
           rows={3}
           editLabel={scan.problem.trim() ? '수정' : '입력'}
         />
+        <StageProblemCard slot="scan" studentCase={studentCase} onUpdateCase={onUpdateCase} onToast={onToast} />
         {photo && (
           <div className="photo-thumb">
             <img src={photo.url} alt="첨부한 핵심 문제" />

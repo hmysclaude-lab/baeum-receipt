@@ -4,7 +4,10 @@ import type {
   AiResponseMeta,
   MemberSummary,
   DiagnosticQuestion,
+  ExamBox,
+  ExamPoints,
   ExpressResult,
+  ReadProblemResult,
   FeedbackResult,
   ReceiptSnapshot,
   ReconstructedItem,
@@ -23,12 +26,61 @@ import { computeReviewReasons } from './reviewQueue.ts';
 import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
 import type { LiveItemKey, ReceiptAnswerKey, ReceiptSibling } from './live/protocol.ts';
 import type { PublicAtiInfo } from './atiApi.ts';
+import type { FigureSpec } from './figure/spec.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
 const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
 const LOCAL_RECEIPTS_KEY = 'baeum_receipt_receipts_v1';
 const LOCAL_SERIAL_KEY = 'baeum_receipt_serial_v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A figure is kept only when it passes the gate here too (the server checked it already). */
+function gatedFigureOrNull(raw: unknown): FigureSpec | null {
+  if (!raw || typeof raw !== 'object') return null;
+  try {
+    const gated = gateFigure(raw);
+    return gated.ok ? gated.spec : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What AI read from a photo, as the server sends it (`sourceProblem`). Null when it read nothing. */
+export function parseSourceProblem(raw: unknown): ReadProblemResult | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const text = typeof r.text === 'string' ? r.text.trim().slice(0, 6_000) : '';
+  const figure = gatedFigureOrNull(r.figure);
+  const figureText = typeof r.figureText === 'string' ? r.figureText.trim().slice(0, 1_000) : '';
+  if (!text && !figure && !figureText) return null;
+  const note = typeof r.figureNote === 'string' && r.figureNote.trim() ? r.figureNote.trim().slice(0, 300) : '';
+  return { text, figure, figureText, ...(note ? { figureNote: note } : {}) };
+}
+
+/** (가)(나) conditions or a <보기>: 1~5 non-empty entries, or nothing. */
+export function parseExamBox(raw: unknown): ExamBox | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const kind = r.kind === 'statements' ? 'statements' : r.kind === 'conditions' ? 'conditions' : null;
+  const items = Array.isArray(r.items)
+    ? r.items.map((x) => (typeof x === 'string' ? x.trim().slice(0, 500) : '')).filter(Boolean).slice(0, 5)
+    : [];
+  return kind && items.length ? { kind, items } : null;
+}
+
+/** The server's note that a figure was expected but did not pass the check. Gone once a figure is kept. */
+function parseFigureRepair(raw: unknown, figure: FigureSpec | null): ReconstructedItem['figureRepair'] {
+  if (figure || !raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const errors = Array.isArray(r.errors) ? r.errors.map((e) => String(e).slice(0, 300)).filter(Boolean).slice(0, 8) : [];
+  return { errors, ...(r.failed && typeof r.failed === 'object' ? { failed: r.failed } : {}) };
+}
+
+function parsePoints(raw: unknown, difficulty: VariantDifficulty): ExamPoints {
+  const n = Number(raw);
+  if (n === 2 || n === 3 || n === 4) return n;
+  return difficulty === 'harder' ? 4 : 3;
+}
 const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const SHORT_CODE_RE = /^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/i;
 const LEGACY_RECEIPT_TOKEN_RE = /^[a-f0-9]{32}$/i;
@@ -267,6 +319,7 @@ export async function callScanAi(payload: {
       supportLevel: 'unselected',
     })),
     scopeNote: raw.scopeNote ? String(raw.scopeNote) : undefined,
+    sourceProblem: parseSourceProblem(raw.sourceProblem),
   };
   return { result: normalized, meta: res.meta };
 }
@@ -351,6 +404,7 @@ export async function callExpressAi(payload: {
           }
         : null,
   };
+  normalized.sourceProblem = parseSourceProblem(r.sourceProblem);
   return { result: normalized, meta: res.meta };
 }
 
@@ -432,6 +486,9 @@ export async function callReconstructAi(payload: {
   count: number;
   existingSummaries: string[];
   image?: { base64: string; mimeType: string } | null;
+  /** The original problem's figure: variants keep its structure, numbers-only variants redraw it. */
+  originalFigure?: FigureSpec | null;
+  originalFigureText?: string;
 }): Promise<{ original: string; items: ReconstructedItem[]; meta: AiResponseMeta }> {
   const res = await apiFetch<{
     result: { original?: string; items?: Array<Record<string, unknown>> };
@@ -450,13 +507,15 @@ export async function callReconstructAi(payload: {
         count: payload.count,
         existingSummaries: payload.existingSummaries,
         image: payload.image,
+        originalFigure: gatedFigureOrNull(payload.originalFigure),
+        originalFigureText: payload.originalFigureText || undefined,
       }),
     },
     { timeoutMs: clientAiTimeoutMs('reconstruct') },
   );
 
   const rawItems = Array.isArray(res.result.items) ? res.result.items : [];
-  const items: ReconstructedItem[] = rawItems.map((raw, idx) => {
+  const drafted: ReconstructedItem[] = rawItems.map((raw, idx) => {
     const ansObj = (raw.answer || {}) as Record<string, unknown>;
     const canonical = String(ansObj.canonical || '');
     const choices = Array.isArray(raw.choices)
@@ -501,7 +560,9 @@ export async function callReconstructAi(payload: {
       title: String(raw.title || `재구성 문항 ${idx + 1}`),
       conceptTag: String(raw.conceptTag || payload.unitLabel),
       difficulty:
-        raw.difficulty === 'similar' || raw.difficulty === 'harder' ? raw.difficulty : payload.difficulty,
+        raw.difficulty === 'numbers' || raw.difficulty === 'same' || raw.difficulty === 'similar' || raw.difficulty === 'harder'
+          ? raw.difficulty
+          : payload.difficulty,
       responseKind:
         raw.responseKind === 'multiple-choice' ||
         raw.responseKind === 'text-input' ||
@@ -529,10 +590,21 @@ export async function callReconstructAi(payload: {
       figureText: raw.figureText ? String(raw.figureText) : '',
       figure: checkedFigure,
       figureGuardWarning,
+      box: parseExamBox(raw.box),
+      points: parsePoints(raw.points, payload.difficulty),
+      figureRepair: parseFigureRepair(raw.figureRepair, checkedFigure),
       providerTier: res.meta.tier,
       modelUsed: res.meta.model,
       createdAt: new Date().toISOString(),
     };
+  });
+
+  // A figure that was expected but did not pass the check is asked for once more, with the checker's reasons
+  // (two at a time). What still fails keeps `figureRepair` so the teacher can try again or draw it.
+  const items = await redrawMissingFigures(drafted, {
+    caseId: payload.caseId ?? null,
+    unitLabel: payload.unitLabel,
+    originalFigure: gatedFigureOrNull(payload.originalFigure),
   });
 
   // Persist reconstructed items to Supabase Postgres when authenticated
@@ -548,7 +620,8 @@ export async function callReconstructAi(payload: {
         teacher_id: uid,
         unit_id: payload.unitId || null,
         standard_ids: payload.standardIds || [],
-        difficulty: it.difficulty,
+        // The log table predates 'numbers' (its check allows same/similar/harder); the item itself keeps the kind.
+        difficulty: it.difficulty === 'numbers' ? 'same' : it.difficulty,
         response_kind: it.responseKind,
         original_problem: it.originalProblem,
         item_payload: it,
@@ -573,6 +646,90 @@ export async function callReconstructAi(payload: {
     items,
     meta: res.meta,
   };
+}
+
+/** The parts of a variant the figure is drawn for (the answer only goes to the server's leak check). */
+type RedrawSource = Pick<ReconstructedItem, 'prompt' | 'box' | 'choices' | 'answer' | 'figureText' | 'difficulty' | 'responseKind'> & {
+  figureRepair?: ReconstructedItem['figureRepair'];
+};
+
+/**
+ * Asks AI to draw a variant's figure again (「그림 다시 그리기」): with the original figure to follow, the figure
+ * that failed and the checker's reasons. The result passed the gate and the answer-leak guard on the server.
+ */
+export async function callRedrawFigureAi(params: {
+  caseId?: string | null;
+  unitLabel: string;
+  item: RedrawSource;
+  originalFigure?: FigureSpec | null;
+}): Promise<{ figure: FigureSpec | null; note: string; meta?: AiResponseMeta }> {
+  const { item } = params;
+  const res = await apiFetch<{ result: { figure?: unknown; note?: unknown }; meta: AiResponseMeta }>(
+    '/api/ai/redraw-figure',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        unitLabel: params.unitLabel,
+        difficulty: item.difficulty,
+        prompt: item.prompt,
+        box: item.box ?? null,
+        choices: item.responseKind === 'multiple-choice' ? (item.choices ?? []) : [],
+        answer: item.answer,
+        figureText: item.figureText || '',
+        originalFigure: gatedFigureOrNull(params.originalFigure),
+        failed: item.figureRepair?.failed ?? null,
+        errors: item.figureRepair?.errors ?? [],
+      }),
+    },
+    { timeoutMs: clientAiTimeoutMs('reconstruct') },
+  );
+  const figure = gatedFigureOrNull(res.result?.figure);
+  const note = typeof res.result?.note === 'string' ? res.result.note.slice(0, 300) : '';
+  return { figure, note: figure ? '' : note || '그림을 그리지 못했어요. 그림 편집으로 직접 고쳐 주세요.', meta: res.meta };
+}
+
+async function redrawMissingFigures(
+  items: ReconstructedItem[],
+  ctx: { caseId: string | null; unitLabel: string; originalFigure: FigureSpec | null },
+): Promise<ReconstructedItem[]> {
+  const out = [...items];
+  const todo = out.map((it, i) => (it.figureRepair && !it.figure ? i : -1)).filter((i) => i >= 0);
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const i = todo[next++];
+      try {
+        const { figure, note } = await callRedrawFigureAi({ caseId: ctx.caseId, unitLabel: ctx.unitLabel, item: out[i], originalFigure: ctx.originalFigure });
+        out[i] = figure
+          ? { ...out[i], figure, figureRepair: null, figureGuardWarning: null }
+          : { ...out[i], figureRepair: { errors: [note, ...(out[i].figureRepair?.errors ?? [])].slice(0, 8), failed: out[i].figureRepair?.failed } };
+      } catch {
+        // AI busy or out of quota: the item stays with its note; the teacher can press 「그림 다시 그리기」.
+      }
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  return out;
+}
+
+/**
+ * A photo kept on the server (POST /api/photos), for a case opened again: the browser only held it in memory.
+ * Null when it is gone (deleted, or past its retention days). Throws when it cannot tell (offline, signed out).
+ */
+export async function fetchShortTermPhoto(photoId: string): Promise<{ base64: string; mimeType: string; dataUrl: string; expiresAt: string | null } | null> {
+  if (!UUID_RE.test(photoId)) return null;
+  const token = await getAccessToken();
+  if (!token) throw new Error('signed out');
+  const res = await fetch(`/api/photos/${encodeURIComponent(photoId)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+  if (res.status === 404 || res.status === 410) return null;
+  if (!res.ok) throw new Error(`photo ${res.status}`);
+  const mimeType = (res.headers.get('Content-Type') || 'image/jpeg').split(';')[0].trim();
+  if (!/^image\/(jpeg|png|webp)$/.test(mimeType)) return null;
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const base64 = btoa(binary);
+  return { base64, mimeType, dataUrl: `data:${mimeType};base64,${base64}`, expiresAt: res.headers.get('X-Photo-Expires-At') };
 }
 
 // ============================================================================

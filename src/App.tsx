@@ -41,7 +41,8 @@ import {
   sanitizeTeachingLinkUrl,
 } from './lib/modelCatalog.ts';
 import { getCurriculumIndex, loadCurriculumCore } from './lib/curriculum.ts';
-import { DIFF_META } from './lib/variant.ts';
+import { DIFF_META, defaultPoints } from './lib/variant.ts';
+import { resolveCoreProblem } from './lib/coreProblem.ts';
 import { accessStateMessage, accessStateTitle } from './lib/access.ts';
 import {
   clearLocalStudentCache,
@@ -847,7 +848,16 @@ function TeacherWorkspaceApp() {
         title: '질문 영수증',
         badgeText: 'S · 출발점 진단',
         badgeColor: '#1d56b8',
-        problemText: activeCase.scan.problem || undefined,
+        ...(() => {
+          // The core problem as S has it: words, and the figure read from the photo or drawn by the teacher.
+          const core = resolveCoreProblem(activeCase, 'scan');
+          return {
+            problemText: core.text || undefined,
+            ...(core.figure ? { problemFigure: core.figure } : {}),
+            ...(core.figure && core.figurePresentation !== undefined ? { problemFigurePresentation: core.figurePresentation } : {}),
+            ...(!core.figure && core.figureText ? { problemFigureText: core.figureText } : {}),
+          };
+        })(),
         prereqs: r.prereq.slice(0, 3).map((p) => {
           const pu = p.unitId ? unitMap.get(p.unitId) : null;
           return {
@@ -982,7 +992,10 @@ function TeacherWorkspaceApp() {
             : undefined,
         hint: item.hint,
         figure: item.figure,
+        ...(item.figure && item.figurePresentation !== undefined ? { figurePresentation: item.figurePresentation } : {}),
         figureText: item.figureText,
+        ...(item.box && item.box.items.length ? { box: item.box } : {}),
+        points: item.points ?? defaultPoints(item.difficulty),
       },
       teacherMessage: '혼자 끝까지 풀 수 있다면, 이 개념을 정말 이해한 거예요.',
       totalCount: 1,
@@ -1669,6 +1682,11 @@ function TeacherWorkspaceApp() {
               activeCase.reflect.originalProblem.trim() ||
               null
         }
+        caseProblem={(() => {
+          // The same problem with its figure: attached to an E·F receipt only when the words are the same.
+          const first = resolveCoreProblem(activeCase, receiptModal?.snapshot.stage === 'express' ? 'express' : 'scan');
+          return first.text ? first : resolveCoreProblem(activeCase, 'reflect');
+        })()}
         answerKey={receiptModal?.answerKey ?? null}
         revealAnswersDefault={Boolean(effectivePreferences.revealAnswersDefault)}
         atiSettings={atiSettings}

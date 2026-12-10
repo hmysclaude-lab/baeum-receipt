@@ -9,6 +9,7 @@ import {
 } from '../auth.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
+import { readFigurePresentation } from '../../src/lib/figure/presentation.ts';
 import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
 import {
   callRoom,
@@ -101,6 +102,19 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
     totalLabel: safeStr(r.totalLabel, 24) || '항목',
   };
 
+  // The core problem's figure: drawn only from a spec that passes the gate, its layout re-read against it.
+  if (r.problemFigure && typeof r.problemFigure === 'object') {
+    const gated = gateFigure(r.problemFigure);
+    if (gated.ok) {
+      out.problemFigure = gated.spec;
+      if (r.problemFigurePresentation !== undefined) {
+        out.problemFigurePresentation = readFigurePresentation(r.problemFigurePresentation, gated.spec, gated.scene);
+      }
+    }
+  }
+  if (!out.problemFigure && typeof r.problemFigureText === 'string' && r.problemFigureText.trim()) {
+    out.problemFigureText = r.problemFigureText.slice(0, 1_000);
+  }
   if (typeof r.problemText === 'string' && r.problemText.trim()) {
     out.problemText = r.problemText.slice(0, 3_000);
   }
@@ -189,10 +203,18 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
           ? F
           : never
         : never = null;
+      let safePresentation: unknown;
       if (ri.figure && typeof ri.figure === 'object') {
         const gated = gateFigure(ri.figure);
-        if (gated.ok) safeFigure = gated.spec;
+        if (gated.ok) {
+          safeFigure = gated.spec;
+          if (ri.figurePresentation !== undefined) safePresentation = readFigurePresentation(ri.figurePresentation, gated.spec, gated.scene);
+        }
       }
+      const rawBox = ri.box && typeof ri.box === 'object' ? (ri.box as Record<string, unknown>) : null;
+      const boxKind = rawBox?.kind === 'statements' ? 'statements' : rawBox?.kind === 'conditions' ? 'conditions' : null;
+      const boxItems = rawBox && Array.isArray(rawBox.items) ? rawBox.items.map((x) => safeStr(x, 500)).filter(Boolean).slice(0, 5) : [];
+      const points = ri.points === 2 || ri.points === 3 || ri.points === 4 ? ri.points : undefined;
       const choices = Array.isArray(ri.choices)
         ? ri.choices
             .slice(0, 8)
@@ -214,9 +236,12 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
         ...(choices && choices.length ? { choices } : {}),
         ...(typeof ri.hint === 'string' && ri.hint.trim() ? { hint: ri.hint.slice(0, 500) } : {}),
         figure: safeFigure,
+        ...(safePresentation !== undefined ? { figurePresentation: safePresentation } : {}),
         ...(typeof ri.figureText === 'string' && ri.figureText.trim()
           ? { figureText: ri.figureText.slice(0, 1_000) }
           : {}),
+        ...(boxKind && boxItems.length ? { box: { kind: boxKind, items: boxItems } } : {}),
+        ...(points ? { points } : {}),
       };
     }
   }

@@ -47,10 +47,34 @@ function responseBlocks(item: Record<string, unknown>, key: ReceiptAnswerKey | n
   return [{ kind: 'answer', format, prompt: format === 'essay' ? '풀이와 답' : '답' }];
 }
 
+/** A figure goes out only in the form both apps parse (our gate), and one bad figure never blocks the link. */
+function figureBlock(raw: unknown, alt: string): AtiSlideBlock | null {
+  const gated = raw && typeof raw === 'object' ? gateFigure(raw) : null;
+  return gated?.ok ? { kind: 'figure', spec: gated.spec, alt } : null;
+}
+
+/** (가)(나) conditions or <보기> ㄱ·ㄴ·ㄷ as the lines an exam paper prints (ATIMATH has no box block). */
+function boxText(raw: unknown): string {
+  const box = raw && typeof raw === 'object' ? (raw as { kind?: unknown; items?: unknown }) : null;
+  const items = Array.isArray(box?.items) ? box.items.map((x) => clip(x, 500)).filter(Boolean).slice(0, 5) : [];
+  if (!items.length) return '';
+  const statements = box?.kind === 'statements';
+  const marks = statements ? ['ㄱ.', 'ㄴ.', 'ㄷ.', 'ㄹ.', 'ㅁ.'] : ['(가)', '(나)', '(다)', '(라)', '(마)'];
+  return atiText([...(statements ? ['<보기>'] : []), ...items.map((t, i) => `${marks[i]} ${t}`)].join('\n'), ATI_LIMITS.text);
+}
+
 function problemSlide(noteKey: string, snapshot: Record<string, unknown>): AtiSlide | null {
   const text = clip(snapshot.problemText, ATI_LIMITS.text);
   if (!text) return null;
-  return { noteKey, title: '핵심 문제', blocks: [{ kind: 'text', content: text }, { kind: 'answer', format: 'text', prompt: '답' }] };
+  const blocks: AtiSlideBlock[] = [{ kind: 'text', content: text }];
+  const figure = figureBlock(snapshot.problemFigure, '문제 그림');
+  if (figure) blocks.push(figure);
+  else {
+    const words = clip(snapshot.problemFigureText, 1_000);
+    if (words) blocks.push({ kind: 'text', content: words });
+  }
+  blocks.push({ kind: 'answer', format: 'text', prompt: '답' });
+  return { noteKey, title: '핵심 문제', blocks };
 }
 
 function reconstructedSlide(noteKey: string, snapshot: Record<string, unknown>, key: ReceiptAnswerKey | null): AtiSlide | null {
@@ -58,11 +82,13 @@ function reconstructedSlide(noteKey: string, snapshot: Record<string, unknown>, 
   const prompt = clip(item?.prompt, ATI_LIMITS.text);
   if (!item || !prompt) return null;
   const blocks: AtiSlideBlock[] = [{ kind: 'text', content: prompt }];
+  const box = boxText(item.box);
+  if (box) blocks.push({ kind: 'text', content: box });
   // ATIMATH parses the figure with the same spec file and refuses the whole request on an unknown key, so only a
   // figure that passes our own gate goes out, in its canonical form. One bad figure must not block the link.
-  const gated = item.figure && typeof item.figure === 'object' ? gateFigure(item.figure) : null;
-  if (gated?.ok) {
-    blocks.push({ kind: 'figure', spec: gated.spec, alt: '문제 그림' });
+  const figure = figureBlock(item.figure, '문제 그림');
+  if (figure) {
+    blocks.push(figure);
   } else {
     const figureText = clip(item.figureText, 1_000);
     if (figureText) blocks.push({ kind: 'text', content: figureText });
