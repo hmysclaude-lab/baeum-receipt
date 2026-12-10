@@ -1,6 +1,6 @@
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import type { LiveItemKey, ReceiptAnswerKey } from '../../src/lib/live/protocol.ts';
-import { ATI_CHOICE_ID_RE, ATI_LIMITS, ATI_NOTE_KEY_RE } from './config.ts';
+import { ATI_CHOICE_ID_RE, ATI_LIMITS, ATI_NOTE_KEY_RE, atiText } from './config.ts';
 import type { AtiSlide, AtiSlideBlock } from './client.ts';
 
 /**
@@ -19,7 +19,8 @@ export interface AtiSourceReceipt {
   notes: Partial<Record<LiveItemKey, string>>;
 }
 
-const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+/** Every text that leaves goes through `atiText` (no control characters, no broken pairs, length capped). */
+const clip = atiText;
 const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
 
 function responseBlocks(item: Record<string, unknown>, key: ReceiptAnswerKey | null): AtiSlideBlock[] {
@@ -40,7 +41,7 @@ function responseBlocks(item: Record<string, unknown>, key: ReceiptAnswerKey | n
     if (fits) return [{ kind: 'choices', choices }];
     // ATIMATH cannot take these choices as buttons: show them in the text and ask for the answer in words.
     const listed = choices.map((c, i) => `${CIRCLED[i] ?? `(${i + 1})`} ${c.text}`).join('\n');
-    return [{ kind: 'text', content: listed.slice(0, ATI_LIMITS.text) }, { kind: 'answer', format: 'text', prompt: '답' }];
+    return [{ kind: 'text', content: atiText(listed, ATI_LIMITS.text) }, { kind: 'answer', format: 'text', prompt: '답' }];
   }
   const format = kind === 'math-input' ? 'math' : kind === 'essay' ? 'essay' : 'text';
   return [{ kind: 'answer', format, prompt: format === 'essay' ? '풀이와 답' : '답' }];

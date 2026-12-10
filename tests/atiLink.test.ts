@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveStroke } from '../src/lib/live/protocol.ts';
 import { buildReplay } from '../src/lib/live/replay.ts';
 import { ATI_SIGNATURE_HEADER, ATI_TIMESTAMP_HEADER, sha256Hex, signAtiRequest, verifyAtiRequest } from '../worker/ati/signature.ts';
-import { exchangeable, knownFrom, nearSame, parseExStroke, parseExStrokes, planInkMerge, strokeHash, toExStroke, type ExStroke } from '../worker/ati/inkMerge.ts';
+import { exchangeable, knownFrom, nearSame, normalizeExColor, parseExStroke, parseExStrokes, planInkMerge, strokeHash, toExStroke, type ExStroke } from '../worker/ati/inkMerge.ts';
 import { buildRoomMeta, type LiveReceiptRow } from '../worker/routes/live.ts';
 import { FakeStorage, callRoom, makeRoom, postRoom, sendTo } from './helpers/fakeRoom.ts';
 
@@ -94,6 +94,38 @@ describe('exchanged strokes', () => {
     const fat = Array.from({ length: 21 }, (_, i) => ex(`s${i}`, Array.from({ length: 4000 }, () => [1, 1] as [number, number])));
     expect(parseExStrokes(fat)).toBeNull(); // 84,000 points
     expect(parseExStrokes([])).toEqual([]);
+  });
+
+  it('gives ATIMATH back exactly the width and text size it sent (found by running both apps’ code together)', () => {
+    // ATIMATH pens of 1 px and 2 px arrive as 1.667 and 3.333; our own pads would round them to 1.7 and 3.3, and
+    // ATIMATH would then see its untouched strokes as edited at every reopen.
+    const base = { id: 'pen-ab12cd3-ef45gh6', tool: 'pen', color: '#111827', points: [{ x: 100, y: 100 }, { x: 200, y: 150 }], author: 'student' };
+    expect(parseExStroke({ ...base, width: 1.667 })?.width).toBe(1.667);
+    expect(parseExStroke({ ...base, width: 3.333 })?.width).toBe(3.333);
+    expect(parseExStroke({ ...base, width: 0.0001 })?.width).toBe(0.001); // never rounds down to nothing
+    expect(parseExStroke({ ...base, width: 121 })).toBeNull();
+    const text = { ...base, id: 'text-1', tool: 'text', width: 3.333, text: 'x=3', points: [{ x: 100, y: 100 }, { x: 200, y: 135 }] };
+    expect(parseExStroke({ ...text, fontSize: 26.22 })?.fontSize).toBe(26.22);
+    expect(parseExStroke({ ...text, fontSize: 500 })?.fontSize).toBe(120);
+    expect(parseExStroke({ ...text, fontSize: 2 })?.fontSize).toBe(8);
+    // The room stores and answers the same numbers.
+    expect(toExStroke({ ...(parseExStroke({ ...text, fontSize: 26.22 }) as ExStroke), t0: 1, t1: 2 })).toMatchObject({ width: 3.333, fontSize: 26.22 });
+  });
+
+  it('reads the colour spellings ATIMATH may send as the same colour in ours', () => {
+    expect(normalizeExColor('rgb(10%, 20%, 30%)')).toBe('rgb(26, 51, 77)');
+    expect(normalizeExColor('rgba(10.5, 20, 30, 50%)')).toBe('rgba(11, 20, 30, 0.5)');
+    expect(normalizeExColor('rgba(300, 0, 0, 1)')).toBe('rgba(255, 0, 0, 1)');
+    expect(normalizeExColor(' #ABCDEF ')).toBe('#ABCDEF');
+    expect(normalizeExColor('rgb(37, 99, 235)')).toBe('rgb(37, 99, 235)');
+    expect(normalizeExColor('red; background:url(x)')).toBe('red; background:url(x)'); // not a colour we know: left for the validator
+    const stroke = (color: string) => ({ id: 'a', tool: 'pen', color, width: 3, points: [{ x: 1, y: 2 }], author: 'student' });
+    expect(parseExStroke(stroke('rgb(10%, 20%, 30%)'))?.color).toBe('rgb(26, 51, 77)');
+    expect(parseExStroke(stroke('rgba(10.5, 20, 30, 50%)'))?.color).toBe('rgba(11, 20, 30, 0.5)');
+    expect(parseExStroke(stroke('red; background:url(x)'))).toBeNull();
+    expect(parseExStroke(stroke('rgb(1,2,3); x'))).toBeNull();
+    // One odd colour no longer fails a whole push.
+    expect(parseExStrokes([stroke('#111827'), { ...stroke('rgb(10%, 20%, 30%)'), id: 'b' }])).toHaveLength(2);
   });
 
   it('hashes on a half-unit grid and compares with a small tolerance', () => {

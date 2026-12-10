@@ -40,11 +40,37 @@ export function exchangeable(s: Pick<VariantStroke, 'id' | 'points'>): boolean {
   return true;
 }
 
-/** Clean copy of one exchanged stroke, or null when malformed or not exchangeable. Unknown fields are dropped. */
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/**
+ * ATIMATH also writes colours as `rgb(10%, 20%, 30%)` or `rgba(10.5, 20, 30, 50%)`; our pads only store whole
+ * channel numbers and a 0–1 alpha. Same colour, our spelling. Anything else is returned as it came (and refused
+ * by the stroke validator if it is not a colour we store).
+ */
+export function normalizeExColor(color: unknown): unknown {
+  if (typeof color !== 'string') return color;
+  const c = color.trim();
+  const m = /^rgba?\(\s*(\d{1,3}(?:\.\d+)?%?)\s*,\s*(\d{1,3}(?:\.\d+)?%?)\s*,\s*(\d{1,3}(?:\.\d+)?%?)\s*(?:,\s*(0|1|0?\.\d+|\d{1,3}%)\s*)?\)$/i.exec(c);
+  if (!m) return c;
+  const channel = (v: string) => Math.max(0, Math.min(255, Math.round(v.endsWith('%') ? Number.parseFloat(v) * 2.55 : Number.parseFloat(v))));
+  const [r, g, b] = [channel(m[1]), channel(m[2]), channel(m[3])];
+  if (m[4] === undefined) return `rgb(${r}, ${g}, ${b})`;
+  const alpha = Math.max(0, Math.min(1, m[4].endsWith('%') ? Number.parseFloat(m[4]) / 100 : Number.parseFloat(m[4])));
+  return `rgba(${r}, ${g}, ${b}, ${round3(alpha)})`;
+}
+
+/**
+ * Clean copy of one exchanged stroke, or null when malformed or not exchangeable. Unknown fields are dropped.
+ * Width and text size keep three decimals (our own pads round to 0.1 and whole numbers): what ATIMATH sent is
+ * what it gets back, so a stroke it did not touch never looks edited to it.
+ */
 export function parseExStroke(raw: unknown): ExStroke | null {
-  const clean = sanitizeStrokeInput(raw);
+  const input = raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>), color: normalizeExColor((raw as { color?: unknown }).color) } : raw;
+  const clean = sanitizeStrokeInput(input);
   if (!clean || !exchangeable(clean)) return null;
-  const r = raw as { author?: unknown; t0?: unknown; t1?: unknown };
+  const r = input as { author?: unknown; t0?: unknown; t1?: unknown; width?: unknown; fontSize?: unknown };
+  if (finite(r.width)) clean.width = Math.max(0.001, round3(r.width)); // already checked to be in (0, 120]
+  if (clean.tool === 'text' && finite(r.fontSize)) clean.fontSize = Math.max(8, Math.min(120, round3(r.fontSize)));
   const out: ExStroke = { ...clean, author: r.author === 'teacher' ? 'teacher' : 'student' };
   if (finite(r.t0) && finite(r.t1) && r.t0 > 0 && r.t1 >= r.t0) {
     out.t0 = Math.round(r.t0);

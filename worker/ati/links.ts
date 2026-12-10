@@ -1,7 +1,7 @@
 import { sbAdminFetch } from '../auth.ts';
 import { buildRoomMeta, isCaseScoped, type LiveReceiptRow } from '../routes/live.ts';
 import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
-import { ATI_LIMITS, ATI_RECEIPT_CODE_RE, atiEnabled, type AtiWorkerEnv } from './config.ts';
+import { ATI_LIMITS, ATI_RECEIPT_CODE_RE, atiEnabled, atiText, type AtiWorkerEnv } from './config.ts';
 import { AtiError, atiLinkClose, atiLinkUpsert, type AtiTeacherIdent } from './client.ts';
 import { newStudentToken, openAtiSecret, sealAtiSecret } from './secretBox.ts';
 import { buildAtiSlides, type AtiSourceReceipt } from './slides.ts';
@@ -208,7 +208,8 @@ function failureOf(err: unknown): AtiEnsureResult {
   return fail('unavailable');
 }
 
-const clip = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+/** Title and alias leave through `atiText` too (see config.ts). */
+const clip = atiText;
 
 /**
  * Makes sure ATIMATH has a run for this unit with a slide for every note its receipts show. Calls ATIMATH only
@@ -250,15 +251,24 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
   const first = receipts[0];
   const snap = (first.snapshot || {}) as { unitLabel?: unknown; title?: unknown; studentLabel?: unknown };
   const expiresAt = receipts.map((r) => r.expires_at).sort().at(-1) as string;
+  const input = {
+    id: link.id,
+    title: clip(first.unit_label, ATI_LIMITS.title) || clip(snap.unitLabel, ATI_LIMITS.title) || clip(snap.title, ATI_LIMITS.title) || '질문 영수증',
+    student: { alias: clip(first.student_label, ATI_LIMITS.alias) || clip(snap.studentLabel, ATI_LIMITS.alias) || '학생', number: '' },
+    studentToken: token,
+    expiresAt,
+    slides: plan.slides,
+  };
   try {
-    const made = await atiLinkUpsert(env, ident, consent, {
-      id: link.id,
-      title: clip(first.unit_label, ATI_LIMITS.title) || clip(snap.unitLabel, ATI_LIMITS.title) || clip(snap.title, ATI_LIMITS.title) || '질문 영수증',
-      student: { alias: clip(first.student_label, ATI_LIMITS.alias) || clip(snap.studentLabel, ATI_LIMITS.alias) || '학생', number: '' },
-      studentToken: token,
-      expiresAt,
-      slides: plan.slides,
-    });
+    let made;
+    try {
+      made = await atiLinkUpsert(env, ident, consent, input);
+    } catch (err) {
+      // A link key carries its own, current confirmation in ATIMATH. An older confirmation stored here (from
+      // the time before the key) must not stand in its way: ask again without ours.
+      if (!(err instanceof AtiError && err.code === 'BAEUM_CONSENT_STALE' && ident.mode === 'key' && consent)) throw err;
+      made = await atiLinkUpsert(env, ident, null, input);
+    }
     const slides: Record<string, AtiLinkSlide> = { ...(link.slides ?? {}) };
     for (const [noteKey, s] of Object.entries(made.slides)) slides[noteKey] = { screenId: s.screenId, dashboardUrl: s.dashboardUrl };
     const saved = await patchLink(env, link.id, {

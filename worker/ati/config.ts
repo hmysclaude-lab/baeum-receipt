@@ -40,6 +40,18 @@ export const ATI_CHOICE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 export const ATI_NOTE_KEY_RE = /^[a-z]+(:[0-9a-f]{16})?$/;
 export const ATI_RECEIPT_CODE_RE = /^[2-9A-HJ-NP-Z]{6}$/i;
 
+/**
+ * Text as ATIMATH accepts it: no control characters (tab, newline and carriage return stay), no half of a
+ * surrogate pair, trimmed, at most `max` UTF-16 units. ATIMATH refuses a whole request over one such character,
+ * so they are removed here and never block a link. Emoji and mathematical letters are complete pairs and stay.
+ */
+export function atiText(value: unknown, max: number): string {
+  if (typeof value !== 'string') return '';
+  const clean = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim();
+  // Cutting at `max` may split a pair in two: drop the orphan.
+  return clean.slice(0, max).replace(/\p{Cs}/gu, '').trim();
+}
+
 export function atiEnabled(env: AtiWorkerEnv): boolean {
   return env.ATI_LINK_ENABLED === '1' && usableAtiSecret(env.ATI_BAEUM_LINK_SECRET);
 }

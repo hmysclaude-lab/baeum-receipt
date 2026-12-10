@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuthUser } from '../worker/auth.ts';
-import { ATI_DEFAULT_ENDPOINT, atiEnabled, atiEndpoint, type AtiWorkerEnv } from '../worker/ati/config.ts';
+import { ATI_DEFAULT_ENDPOINT, atiEnabled, atiEndpoint, atiText, type AtiWorkerEnv } from '../worker/ati/config.ts';
 import { AtiError, atiLinkStatus } from '../worker/ati/client.ts';
 import { atiEntryUrl, ensureAtiLink, closeAtiLinkIfUnused, type AtiReceiptRow } from '../worker/ati/links.ts';
 import { maskLinkKey, newStudentToken, openAtiSecret, sealAtiSecret } from '../worker/ati/secretBox.ts';
@@ -186,6 +186,19 @@ describe('receipt problems → slides', () => {
   it('skips receipts with nothing to solve', () => {
     expect(buildAtiSlides([source(receipt('feedback', { strategies: [] }))]).slides).toEqual([]);
   });
+
+  it('cleans every text before it leaves: no control characters or broken pairs, emoji and math letters kept', () => {
+    expect(atiText('다음을\u0007 구하\u0000시오\u007F', 100)).toBe('다음을 구하시오');
+    expect(atiText('줄\n바꿈\t탭', 100)).toBe('줄\n바꿈\t탭');
+    expect(atiText('😀 𝑥 + 2 = 5', 100)).toBe('😀 𝑥 + 2 = 5');
+    expect(atiText('반쪽\uD83D 문자', 100)).toBe('반쪽 문자'); // half of a pair
+    expect(atiText('ab😀', 3)).toBe('ab'); // the cut fell inside the emoji: no orphan half is sent
+    expect(atiText('ab😀', 4)).toBe('ab😀');
+    expect(atiText(42, 10)).toBe('');
+    // ATIMATH refuses a whole link over one such character, so slides are built from cleaned text.
+    const r = receipt('scan', { problemText: '😀 다음을\u0007 구하시오: 𝑥 + 2 = 5' });
+    expect(buildAtiSlides([source(r)]).slides[0].blocks[0]).toEqual({ kind: 'text', content: '😀 다음을 구하시오: 𝑥 + 2 = 5' });
+  });
 });
 
 describe('calls to ATIMATH', () => {
@@ -284,6 +297,24 @@ describe('one ATIMATH run per student case', () => {
     const sent = upserts(be)[0].body as Record<string, unknown>;
     expect(sent.teacher).toEqual({ mode: 'key', key: KEY });
     expect('consent' in sent).toBe(false);
+  });
+
+  it('does not let an older confirmation stored here stand in the way of a link key', async () => {
+    // The teacher confirmed an old text by Google once, ATIMATH has since raised its version, and the teacher
+    // now uses a key issued (and confirmed) there.
+    const be = setup({ google: false, settings: { link_key_sealed: await sealAtiSecret(KEY, 'unit-test-key-encryption-secret', 'link-key', TEACHER), consent_version: '2026-01-01', consent_at: '2026-01-02T00:00:00.000Z' } });
+    be.tables.receipts.push(receipt('scan', { problemText: 'P' }));
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert' && call.body.consent ? { status: 409, body: { error: { code: 'BAEUM_CONSENT_STALE', message: 'stale' } } } : undefined;
+    const res = await ensureAtiLink(env(be), TEACHER, { caseId: CASE });
+    expect(res.ok).toBe(true);
+    expect(upserts(be).map((c) => 'consent' in c.body)).toEqual([true, false]);
+    // A Google-matched teacher has no such way round: they must confirm again.
+    const google = setup({ settings: { consent_version: '2026-01-01' } });
+    google.tables.receipts.push(receipt('scan', { problemText: 'P' }));
+    google.atimath.respond = (call) => (call.action === 'baeumLinkUpsert' ? { status: 409, body: { error: { code: 'BAEUM_CONSENT_STALE', message: 'stale' } } } : undefined);
+    expect(await ensureAtiLink(env(google), TEACHER, { caseId: CASE })).toMatchObject({ ok: false, reason: 'consent' });
+    expect(upserts(google)).toHaveLength(1);
   });
 
   it('says why it cannot: off, nothing to solve, no account, consent, ATIMATH not ready or unreachable', async () => {
