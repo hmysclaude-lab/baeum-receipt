@@ -94,7 +94,7 @@ export async function fetchAiStatus(): Promise<AiProviderStatus> {
     },
     tier3PersonalKey: { anthropicSaved: false, anthropicMask: null, geminiSaved: false, geminiMask: null },
     teacherDailyUsed: 0,
-    teacherDailyLimit: 40,
+    teacherDailyLimit: 0,
     activeTier: 0,
     photoRetentionDays: 14,
   };

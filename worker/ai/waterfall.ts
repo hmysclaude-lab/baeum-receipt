@@ -303,6 +303,30 @@ async function loadTeacherProfileConfig(
 }
 
 /**
+ * Resolves effective daily call caps.
+ * `0` means unlimited within upstream Claude API / Vertex AI SA credit limits
+ * (default for all master-approved teachers and masters).
+ * Positive values still enforce atomic caps via `reserve_ai_slot` if configured.
+ */
+function resolveDailyLimits(
+  env: WorkerEnv,
+  userRole: 'master' | 'teacher',
+): { claudeLimit: number; vertexLimit: number; teacherLimit: number } {
+  const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 0);
+  const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 0);
+  const baseTeacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 0);
+  const teacherLimit =
+    baseTeacherLimit <= 0
+      ? 0
+      : userRole === 'master'
+        ? claudeLimit <= 0
+          ? 0
+          : Math.max(baseTeacherLimit, claudeLimit)
+        : baseTeacherLimit;
+  return { claudeLimit, vertexLimit, teacherLimit };
+}
+
+/**
  * Returns caller-safe AI provider status for an authenticated teacher.
  * Never discloses operator daily totals, global ceilings, or internal credit cutoff dates.
  */
@@ -312,10 +336,7 @@ export async function getAiProviderStatus(
   userRole: 'master' | 'teacher' = 'teacher',
   userEmail?: string,
 ): Promise<AiProviderStatus> {
-  const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
-  const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
-  const baseTeacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
-  const teacherLimit = userRole === 'master' ? Math.max(baseTeacherLimit, claudeLimit) : baseTeacherLimit;
+  const { claudeLimit, vertexLimit, teacherLimit } = resolveDailyLimits(env, userRole);
   const defaultRetention = intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30);
 
   let teacherDailyUsed = 0;
@@ -376,7 +397,7 @@ export async function getAiProviderStatus(
   );
 
   const vertexNotExpired = vertexConfig ? Date.now() < vertexConfig.creditCutoffMs : false;
-  const teacherFreeLeft = teacherDailyUsed < teacherLimit;
+  const teacherFreeLeft = teacherLimit <= 0 || teacherDailyUsed < teacherLimit;
   const tier1Avail = claudeConfigured && tier1HasHeadroom && teacherFreeLeft && !isTierInCooldown(1);
   const tier2Avail = Boolean(
     vertexConfig && vertexNotExpired && tier2HasHeadroom && teacherFreeLeft && !isTierInCooldown(2),
@@ -454,13 +475,10 @@ export async function runWaterfallJson<T = Record<string, unknown>>(params: {
   maxTokens?: number;
 }): Promise<{ data: T; meta: AiResponseMeta }> {
   const { env, teacherId, userRole, feature, system, userPrompt, image, maxTokens } = params;
-  const claudeLimit = intEnv(env.OPERATOR_DAILY_CLAUDE_LIMIT, 200);
-  const vertexLimit = intEnv(env.OPERATOR_DAILY_VERTEX_LIMIT, 400);
-  const baseTeacherLimit = intEnv(env.TEACHER_DAILY_FREE_LIMIT, 40);
-  const teacherLimit = userRole === 'master' ? Math.max(baseTeacherLimit, claudeLimit) : baseTeacherLimit;
+  const effectiveRole: 'master' | 'teacher' = userRole === 'master' ? 'master' : 'teacher';
+  const { claudeLimit, vertexLimit, teacherLimit } = resolveDailyLimits(env, effectiveRole);
   const fallbackFrom: string[] = [];
   const deadlineMs = Date.now() + 90_000;
-  const effectiveRole: 'master' | 'teacher' = userRole === 'master' ? 'master' : 'teacher';
   const supabaseReady = hasSupabaseConfig(env);
 
   // Fail closed when teacher profile cannot be loaded so pinned provider/allow_fallback settings are never silently bypassed

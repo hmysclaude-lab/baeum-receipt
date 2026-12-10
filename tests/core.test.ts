@@ -4,6 +4,7 @@ import path from 'node:path';
 import { extractAndParseJson } from '../worker/ai/jsonRepair.ts';
 import { parseServiceAccountJson, parseVertexEnvConfig } from '../worker/ai/vertex.ts';
 import {
+  getAiProviderStatus,
   PersonalKeyFailedError,
   PersonalKeyRequiredError,
   resetTierCooldownsForTest,
@@ -1138,5 +1139,104 @@ describe('Phase 2 Security Audit Hardening & Variant Grading (claude-meta)', () 
     };
     expect(isCorrectChoice(blankMcItem, '1')).toBe(false);
     expect(gradeAttempt(blankMcItem, { ...emptyAttempt(), selectedId: '1' })).toBe(false);
+  });
+
+  it('allows approved teachers unlimited calls within Claude API & Vertex AI SA credits (limit=0) and still falls back on real credit exhaustion', async () => {
+    resetTierCooldownsForTest();
+    let reserveArgs: Record<string, unknown> | null = null;
+    let settledStatus = '';
+    const validSa = JSON.stringify({
+      client_email: 'hmys-vertex@hmysclaude-prod.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n',
+      project_id: 'hmysclaude-prod',
+    });
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-credit-ok',
+      GOOGLE_VERTEX_SA_KEY: validSa,
+      GOOGLE_VERTEX_PROJECT: 'hmysclaude-prod',
+      OPERATOR_DAILY_CLAUDE_LIMIT: '0',
+      OPERATOR_DAILY_VERTEX_LIMIT: '0',
+      TEACHER_DAILY_FREE_LIMIT: '0',
+    } as WorkerEnv;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/rpc/get_ai_quota_summary')) {
+        const body = JSON.parse(String(init?.body || '{}'));
+        expect(body.p_tier1_limit).toBe(0);
+        expect(body.p_tier2_limit).toBe(0);
+        return new Response(
+          JSON.stringify([{ teacher_daily: 500, tier1_has_headroom: true, tier2_has_headroom: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/teacher_api_keys') || url.includes('/rest/v1/teacher_profiles')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        reserveArgs = JSON.parse(String(init?.body || '{}'));
+        return new Response(JSON.stringify('ffffffff-ffff-4fff-8fff-ffffffffffff'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        // Real upstream Claude credit exhaustion triggers automatic fallback (not BadAiRequestError)
+        return new Response(
+          JSON.stringify({
+            error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' },
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        settledStatus = JSON.parse(String(init?.body || '{}')).status || '';
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    // 1) Status reports unlimited (teacherDailyLimit=0) & both Claude + Vertex available even at 500 calls today
+    const st = await getAiProviderStatus(env, '55555555-5555-4555-8555-555555555555', 'teacher', 'approved@school.kr');
+    expect(st.teacherDailyUsed).toBe(500);
+    expect(st.teacherDailyLimit).toBe(0);
+    expect(st.tier1Claude.available).toBe(true);
+    expect(st.tier2Vertex.available).toBe(true);
+    expect(st.activeTier).toBe(1);
+
+    // 2) Run passes 0/0 limits to reserve_ai_slot, catches real Claude credit exhaustion, settles as 'exhausted', and attempts Tier 2
+    const envClaudeOnly = { ...env, GOOGLE_VERTEX_SA_KEY: undefined };
+    await expect(
+      runWaterfallJson({
+        env: envClaudeOnly,
+        teacherId: '55555555-5555-4555-8555-555555555555',
+        userRole: 'teacher',
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(PersonalKeyRequiredError);
+    expect(reserveArgs).toMatchObject({ p_tier_limit: 0, p_teacher_limit: 0 });
+    expect(settledStatus).toBe('exhausted');
+
+    // 3) Positive explicit limits still cap status when configured
+    resetTierCooldownsForTest();
+    const cappedEnv = { ...env, OPERATOR_DAILY_CLAUDE_LIMIT: '10', TEACHER_DAILY_FREE_LIMIT: '5' };
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/rpc/get_ai_quota_summary')) {
+        return new Response(
+          JSON.stringify([{ teacher_daily: 5, tier1_has_headroom: true, tier2_has_headroom: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const cappedStatus = await getAiProviderStatus(cappedEnv, '55555555-5555-4555-8555-555555555555', 'teacher');
+    expect(cappedStatus.teacherDailyLimit).toBe(5);
+    expect(cappedStatus.tier1Claude.available).toBe(false);
+    expect(cappedStatus.tier2Vertex.available).toBe(false);
   });
 });

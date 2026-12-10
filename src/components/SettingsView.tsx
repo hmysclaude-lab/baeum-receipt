@@ -312,12 +312,22 @@ export function SettingsView({
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <strong>Tier 1 · Claude 공용</strong>
               <Badge
-                label={aiStatus.activeTier === 1 ? '현재 활성' : aiStatus.tier1Claude.configured ? '한도/소진' : '미설정'}
-                variant={aiStatus.activeTier === 1 ? 'success' : 'neutral'}
+                label={
+                  aiStatus.activeTier === 1
+                    ? '현재 활성'
+                    : aiStatus.tier1Claude.available
+                      ? '대기 중'
+                      : aiStatus.tier1Claude.configured
+                        ? '크레딧 소진'
+                        : '미설정'
+                }
+                variant={aiStatus.activeTier === 1 ? 'success' : aiStatus.tier1Claude.available ? 'info' : 'neutral'}
               />
             </div>
             <div className="hint">모델: {aiStatus.tier1Claude.model}</div>
-            <div className="hint">상태: {aiStatus.tier1Claude.available ? '자동 우선 사용 가능' : '대기 또는 미설정'}</div>
+            <div className="hint">
+              상태: {aiStatus.tier1Claude.available ? '크레딧 한도 내 무제한 사용 가능' : '크레딧 소진 또는 미설정'}
+            </div>
           </div>
 
           <div
@@ -331,7 +341,15 @@ export function SettingsView({
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <strong>Tier 2 · Vertex Gemini Neon</strong>
               <Badge
-                label={aiStatus.activeTier === 2 ? '현재 활성' : aiStatus.tier2Vertex.configured ? '대기/소진' : '미설정'}
+                label={
+                  aiStatus.activeTier === 2
+                    ? '현재 활성'
+                    : aiStatus.tier2Vertex.available
+                      ? '대기 중'
+                      : aiStatus.tier2Vertex.configured
+                        ? '크레딧 소진'
+                        : '미설정'
+                }
                 variant={aiStatus.tier2Vertex.available ? 'info' : 'neutral'}
               />
             </div>
@@ -339,7 +357,7 @@ export function SettingsView({
               모델: {aiStatus.tier2Vertex.model} ({aiStatus.tier2Vertex.thinkingLevel})
             </div>
             <div className="hint">
-              자동 전환 풀: {aiStatus.tier2Vertex.available ? '대기 중' : '대기 또는 미설정'}
+              상태: {aiStatus.tier2Vertex.available ? '크레딧 한도 내 무제한 사용 가능' : '크레딧 소진 또는 미설정'}
             </div>
           </div>
 
@@ -373,8 +391,17 @@ export function SettingsView({
           </div>
         </div>
         <div className="hint" style={{ marginTop: 12 }}>
-          오늘 공용 풀 사용량: <strong>{aiStatus.teacherDailyUsed} / {aiStatus.teacherDailyLimit}</strong>회
-          {userEmail && aiStatus.userRole === 'master' ? ' · 마스터 승인 계정' : ''}
+          오늘 공용 풀 사용량:{' '}
+          <strong>
+            {aiStatus.teacherDailyLimit > 0
+              ? `${aiStatus.teacherDailyUsed} / ${aiStatus.teacherDailyLimit}회`
+              : `${aiStatus.teacherDailyUsed}회 · 크레딧 한도 내 무제한`}
+          </strong>
+          {userEmail && aiStatus.userRole === 'master'
+            ? ' · 마스터 승인 계정'
+            : userEmail && aiStatus.authState === 'authorized'
+              ? ' · 승인 교사 계정'
+              : ''}
         </div>
       </div>
 

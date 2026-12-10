@@ -97,8 +97,8 @@ export async function handleAiRoute(
     return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405);
   }
 
-  // Per-teacher & per-IP burst rate limit
-  if (!checkRateLimit(`ai:t:${teacherId}`, 20, 60_000) || !checkRateLimit(`ai:ip:${ip}`, 40, 60_000)) {
+  // Per-teacher & per-IP burst anti-abuse guard (school NAT-friendly for approved teachers)
+  if (!checkRateLimit(`ai:t:${teacherId}`, 30, 60_000) || !checkRateLimit(`ai:ip:${ip}`, 120, 60_000)) {
     return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429);
   }
 

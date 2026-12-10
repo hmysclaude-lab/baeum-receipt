@@ -174,7 +174,8 @@ function buildVertexEndpoint(project: string, location: string, model: string): 
   return `https://${host}/v1/projects/${project}/locations/${location}/publishers/google/models/${model}:generateContent`;
 }
 
-const VERTEX_BILLING_OR_QUOTA = /RESOURCE_EXHAUSTED|BILLING_DISABLED|QUOTA_EXCEEDED|limit exceeded/i;
+const VERTEX_BILLING_OR_QUOTA =
+  /RESOURCE_EXHAUSTED|BILLING_DISABLED|QUOTA_EXCEEDED|limit exceeded|billing account|free trial|insufficient.*credit/i;
 const BAD_FINISH_REASONS = new Set(['MAX_TOKENS', 'SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 
 async function callSingleVertexModel(params: {
