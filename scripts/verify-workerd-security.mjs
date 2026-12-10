@@ -154,6 +154,12 @@ async function runChecks() {
     assert(icon.status === 200, `expected 200 for hsteps icon, got ${icon.status}`);
     assert((icon.headers.get('cache-control') || '').includes('max-age=86400'), `bad icon cache-control: ${icon.headers.get('cache-control')}`);
     assert(icon.headers.get('x-content-type-options') === 'nosniff', 'icon missing nosniff');
+
+    // Shared caches (the re.atimath.app Vercel rewrite) must not serve one compressed body to every browser.
+    for (const res of [r, icon]) {
+      assert((res.headers.get('vary') || '').toLowerCase().includes('accept-encoding'), `missing Vary: Accept-Encoding on ${res.url}`);
+      assert(res.headers.get('vercel-cdn-cache-control') === 'no-store', `missing Vercel-CDN-Cache-Control on ${res.url}`);
+    }
   });
 
   console.log(`\nALL ${results.length} WORKERD SECURITY CHECKS PASSED!`);

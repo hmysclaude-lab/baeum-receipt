@@ -166,6 +166,11 @@ export default {
         } else if (pathname.startsWith('/icons/')) {
           headers.set('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
         }
+        // Cloudflare negotiates zstd/br/gzip per browser. re.atimath.app is a Vercel rewrite whose CDN stored one
+        // compressed body per URL and served it to every browser (Safari has no zstd → blank page). Keep shared
+        // caches out of it: browsers still cache per Cache-Control, Vercel's CDN does not cache these at all.
+        headers.append('Vary', 'Accept-Encoding');
+        headers.set('Vercel-CDN-Cache-Control', 'no-store');
         return new Response(assetRes.body, { status: assetRes.status, headers });
       }
 
