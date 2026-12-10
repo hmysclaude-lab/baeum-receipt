@@ -18,6 +18,8 @@ import {
   type ServerMsg,
 } from '../../src/lib/live/protocol.ts';
 import { applyLiveOp, gradeStudentAnswer, itemViewForRole } from '../../src/lib/live/reducer.ts';
+import { sanitizeAnswer } from '../../src/lib/live/protocol.ts';
+import { exchangeable, parseExStrokes, planInkMerge, toExStroke } from '../ati/inkMerge.ts';
 import { loadActiveCaseMetas } from '../routes/live.ts';
 
 /**
@@ -35,6 +37,8 @@ import { loadActiveCaseMetas } from '../routes/live.ts';
  *   s:<note>:<strokeId>        one stroke each
  *   ln:<note>                  log length;  l:<note>:<chunk6>  up to 200 entries (op.item = note key)
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
+ *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
+ *   xe:<note>                  last ATIMATH submission event ids (idempotency)
  * Retention: a note lives while any active receipt maps it; when the last one is revoked or expires the note is
  * deleted, and an empty room deletes everything. Case receipts register at issuance; before deleting a note a
  * case room re-reads the case's active receipts from the DB (and keeps everything if it cannot). Supabase
@@ -48,6 +52,16 @@ interface SocketTag {
 }
 
 type ReceiptRef = LiveRoomMeta;
+
+/** What ATIMATH last had for one note, and the last push we accepted (docs/integration/ATI-BAEUM-LINK-v1.md). */
+interface ExtInkState {
+  seq: number;
+  known: Record<string, string>;
+}
+
+const EXT_EVENT_RE = /^[A-Za-z0-9:_-]{1,128}$/;
+const EXT_EVENTS_KEPT = 50;
+const EXT_SENDER = 'atimath';
 
 const LOG_CHUNK = 200;
 const FLUSH_DEBOUNCE_MS = 5_000;
@@ -128,6 +142,10 @@ export class ReceiptRoom {
         // Worker already saved the new flags to Supabase (PATCH /api/receipts/:id); tell that receipt's sockets.
         this.broadcastReveal(meta.receiptId);
         return Response.json({ ok: true });
+      case '/ext/ink':
+        return this.externalInk(request, meta.receiptId);
+      case '/ext/submit':
+        return this.externalSubmit(request, meta.receiptId);
       default:
         return new Response('not found', { status: 404 });
     }
@@ -334,6 +352,161 @@ export class ReceiptRoom {
       if (ref && slot) reply({ t: 'item', item: slot, state: itemViewForRole(next, tag.role, ref.revealAnswers) });
     }
     await this.scheduleAlarm();
+  }
+
+  /* ------------------------------------------------------------ ATIMATH exchange (from the Worker only) */
+
+  /**
+   * ATIMATH sent the whole notes layer of one slide. Merge it into the note (see worker/ati/inkMerge.ts), tell
+   * the sockets, and for `open` answer with the merged ink so ATIMATH starts from the same strokes.
+   */
+  private async externalInk(request: Request, receiptId: string): Promise<Response> {
+    const ref = this.receipts.get(receiptId);
+    const body = (await request.json().catch(() => null)) as
+      | { note?: unknown; mode?: unknown; seq?: unknown; strokes?: unknown; keepIds?: unknown }
+      | null;
+    const note = typeof body?.note === 'string' ? body.note : '';
+    const slot = ref && ref.memoEnabled ? slotOf(ref, note) : null;
+    if (!ref || !slot) return Response.json({ error: 'unknown_note' }, { status: 404 });
+    const incoming = parseExStrokes(body?.strokes);
+    const seq = typeof body?.seq === 'number' && Number.isSafeInteger(body.seq) && body.seq >= 0 ? body.seq : null;
+    if (!incoming || seq === null) return Response.json({ error: 'bad_request' }, { status: 400 });
+    const open = body?.mode === 'open';
+    const keepIds = new Set(Array.isArray(body?.keepIds) ? body.keepIds.filter((id): id is string => typeof id === 'string').slice(0, 4_000) : []);
+
+    const ext = (await this.state.storage.get<ExtInkState>(`x:${note}`)) ?? { seq: -1, known: {} };
+    if (!open && seq <= ext.seq) return Response.json({ error: 'stale', rev: this.logCount[note] ?? 0 }, { status: 409 });
+
+    const before = this.notes[note] ?? emptyItemState();
+    const plan = planInkMerge({ current: before.strokes, known: ext.known, incoming, keepIds });
+    const now = Date.now();
+    let state = before;
+    let lastStudentTs = 0;
+    const entries: LiveLogEntry[] = [];
+    const apply = (op: LiveOp, role: LiveRole, ts: number): void => {
+      const res = applyLiveOp(state, op, role, ts);
+      if (!res.ok) return; // over a room limit: leave this stroke out, the rest still applies
+      state = res.state;
+      if (role === 'student') lastStudentTs = Math.max(lastStudentTs, ts);
+      entries.push({ ts, by: role, op: { ...res.op, item: note } as LiveOp });
+    };
+
+    // A stroke is changed in the name of whoever owns it, so the room's own permission rules still hold.
+    const ownerOf = (id: string): LiveRole => (state.strokes.find((s) => s.id === id)?.author === 'teacher' ? 'teacher' : 'student');
+    for (const role of ['student', 'teacher'] as const) {
+      const ids = plan.erases.filter((id) => ownerOf(id) === role);
+      if (ids.length) apply({ kind: 'erase', item: slot, ids }, role, now);
+      const changed = plan.updates.filter((s) => ownerOf(s.id) === role);
+      if (changed.length) apply({ kind: 'update', item: slot, strokes: changed as LiveStroke[] }, role, now);
+    }
+    // Adds keep their real pen times when ATIMATH sent them (replay order); otherwise they land just before now.
+    let spread = now - plan.adds.length;
+    for (const s of plan.adds) {
+      spread += 1;
+      const timed = s.t0 !== undefined && s.t1 !== undefined && s.t1 <= now && s.t1 > now - 30 * 86_400_000;
+      const t1 = timed ? (s.t1 as number) : spread;
+      const t0 = timed ? (s.t0 as number) : t1;
+      apply({ kind: 'add', item: slot, stroke: { ...s, t0, t1 } }, s.author, t1);
+    }
+    if (entries.length) {
+      const lastStudentAt = lastStudentTs ? Math.max(before.lastStudentAt ?? 0, lastStudentTs) : before.lastStudentAt;
+      state = { ...state, lastStudentAt };
+    }
+
+    // `known` comes from what ATIMATH sent, even for `open`: our answer may never arrive there (3 s limit), and
+    // a stroke ATIMATH never received must not look erased on its next push. ATIMATH confirms with a `save`.
+    await this.persistExternal(note, before, state, entries, { seq: Math.max(ext.seq, seq), known: plan.known });
+    for (const entry of entries) {
+      this.forEachSocket((ws, t) => {
+        const s = this.slotFor(t, note);
+        if (s) this.safeSend(ws, { t: 'op', ts: entry.ts, by: entry.by, from: EXT_SENDER, op: { ...entry.op, item: s } as LiveOp });
+      });
+    }
+    return Response.json({
+      rev: this.logCount[note] ?? 0,
+      pending: plan.pending,
+      // Strokes that cannot cross (below page 9, off the paper, ids ATIMATH would refuse) stay here only.
+      ...(open ? { strokes: state.strokes.filter(exchangeable).map(toExStroke) } : {}),
+    });
+  }
+
+  /** One storage round for a whole exchange: strokes, note fields, replay log and the exchange state. */
+  private async persistExternal(
+    note: string,
+    before: LiveItemState,
+    after: LiveItemState,
+    entries: LiveLogEntry[],
+    ext: ExtInkState,
+  ): Promise<void> {
+    const puts: Record<string, unknown> = { [`x:${note}`]: ext };
+    const deletes = new Set<string>();
+    if (entries.length) {
+      this.notes[note] = after;
+      const afterById = new Map(after.strokes.map((s) => [s.id, s] as const));
+      for (const s of before.strokes) if (!afterById.has(s.id)) deletes.add(`s:${note}:${s.id}`);
+      const beforeById = new Map(before.strokes.map((s) => [s.id, s] as const));
+      for (const s of after.strokes) if (beforeById.get(s.id) !== s) puts[`s:${note}:${s.id}`] = s;
+      const { strokes: _s, ...fields } = after;
+      puts[`i:${note}`] = fields satisfies ItemFields;
+      for (const entry of entries) {
+        const count = this.logCount[note] ?? 0;
+        if (count >= LIVE_MAX_LOG_ENTRIES) break;
+        if (count % LOG_CHUNK === 0) this.logTail[note] = [];
+        (this.logTail[note] ??= []).push(entry);
+        this.logCount[note] = count + 1;
+        // Copy: a later entry in this same batch may start the next chunk and must not empty this one.
+        puts[chunkKey(note, Math.floor(count / LOG_CHUNK))] = [...this.logTail[note]];
+      }
+      puts[`ln:${note}`] = this.logCount[note] ?? 0;
+    }
+    const gone = [...deletes];
+    for (let i = 0; i < gone.length; i += 128) await this.state.storage.delete(gone.slice(i, i + 128));
+    const keys = Object.keys(puts);
+    for (let i = 0; i < keys.length; i += 128) {
+      await this.state.storage.put(Object.fromEntries(keys.slice(i, i + 128).map((k) => [k, puts[k]])));
+    }
+    if (entries.length) {
+      this.markDirty(note);
+      await this.scheduleAlarm();
+    }
+  }
+
+  /** A slide was submitted in ATIMATH: that is this note's submission (graded here, with our own key). */
+  private async externalSubmit(request: Request, receiptId: string): Promise<Response> {
+    const ref = this.receipts.get(receiptId);
+    const body = (await request.json().catch(() => null)) as
+      | { note?: unknown; eventId?: unknown; submittedAt?: unknown; answer?: unknown }
+      | null;
+    const note = typeof body?.note === 'string' ? body.note : '';
+    const slot = ref && ref.memoEnabled ? slotOf(ref, note) : null;
+    if (!ref || !slot) return Response.json({ error: 'unknown_note' }, { status: 404 });
+    const eventId = typeof body?.eventId === 'string' && EXT_EVENT_RE.test(body.eventId) ? body.eventId : null;
+    if (!eventId) return Response.json({ error: 'bad_request' }, { status: 400 });
+
+    const cur = this.notes[note] ?? emptyItemState();
+    const seen = (await this.state.storage.get<string[]>(`xe:${note}`)) ?? [];
+    if (seen.includes(eventId)) return Response.json({ ok: true, submitCount: cur.submitCount, duplicate: true });
+
+    const now = Date.now();
+    const at = typeof body?.submittedAt === 'string' ? Date.parse(body.submittedAt) : Number.NaN;
+    const submittedAt = new Date(Number.isFinite(at) && at > now - 30 * 86_400_000 ? Math.min(at, now) : now).toISOString();
+    let answer = body?.answer === null || body?.answer === undefined ? null : sanitizeAnswer(body.answer);
+    // A math answer arrives as bare LaTeX; our screens render math between dollar signs (grading ignores them).
+    if (answer?.text && (body?.answer as { format?: unknown }).format === 'math' && !answer.text.includes('$')) {
+      answer = { ...answer, text: '$' + answer.text + '$' };
+    }
+    const next: LiveItemState = {
+      ...cur,
+      answer,
+      result: gradeStudentAnswer(ref.answerKey, slot, answer),
+      submittedAt,
+      submitCount: cur.submitCount + 1,
+      lastStudentAt: now,
+    };
+    await this.state.storage.put(`xe:${note}`, [...seen, eventId].slice(-EXT_EVENTS_KEPT));
+    await this.updateNote(note, next, { role: 'student', clientId: EXT_SENDER, receiptId }, () => undefined, false);
+    await this.flushNow();
+    return Response.json({ ok: true, submitCount: next.submitCount });
   }
 
   /* ------------------------------------------------------------ state, storage, log */
@@ -661,7 +834,7 @@ export class ReceiptRoom {
     const known = new Set([...Object.keys(this.notes), ...Object.keys(this.logCount)]);
     for (const note of known) {
       if (used.has(note)) continue;
-      const keys = [`i:${note}`, `ln:${note}`];
+      const keys = [`i:${note}`, `ln:${note}`, `x:${note}`, `xe:${note}`];
       for (const prefix of [`s:${note}:`, `l:${note}:`]) {
         for (const k of (await this.state.storage.list({ prefix })).keys()) keys.push(k);
       }

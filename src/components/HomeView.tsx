@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, ExternalLink, LogIn, PenLine, Upload } from 'lucide-react';
+import { BookOpen, ChevronRight, ExternalLink, LogIn, PenLine, Sparkles, Upload } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, HStepsStage, StudentCase } from '../types/domain.ts';
 import { getCurriculumIndex } from '../lib/curriculum.ts';
 import { computeReviewReasons } from '../lib/reviewQueue.ts';
+import { CURRENT_VERSION } from '../lib/releaseNotes.ts';
 import {
   DEFAULT_TEACHING_LINK_URL,
   sanitizeTeachingLinkLabel,
   sanitizeTeachingLinkUrl,
 } from '../lib/modelCatalog.ts';
 import { HStepsIcon } from './HStepsIcon.tsx';
+import '../styles/updates.css';
 
 export function HomeView({
   core,
@@ -26,6 +28,7 @@ export function HomeView({
   onStartSample,
   onOpenCase,
   onGoCases,
+  onOpenUpdates,
 }: {
   core: CurriculumCoreData;
   cases: StudentCase[];
@@ -39,6 +42,7 @@ export function HomeView({
   onStartSample: () => void;
   onOpenCase: (c: StudentCase, stage?: HStepsStage) => void;
   onGoCases: () => void;
+  onOpenUpdates?: () => void;
 }) {
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -74,6 +78,31 @@ export function HomeView({
           <strong>{core.counts.typesTotal.toLocaleString()}개 검증 세부유형</strong>을 바탕으로,
           교사 주도(H) 아래 출발점 진단(S), 수업 실행(T), 사고 드러내기(E), 맞춤 피드백(P), 성찰·문항 재구성(S)을 한 흐름으로 잇습니다.
         </p>
+        <div className="home-updates-row">
+          <a
+            href="/updates"
+            className="home-updates-link"
+            onClick={(e) => {
+              if (
+                onOpenUpdates &&
+                !e.metaKey &&
+                !e.ctrlKey &&
+                !e.shiftKey &&
+                !e.altKey &&
+                e.button === 0
+              ) {
+                e.preventDefault();
+                onOpenUpdates();
+              }
+            }}
+          >
+            <Sparkles size={15} aria-hidden="true" />
+            <span>업데이트 내역</span>
+            <span aria-hidden="true">·</span>
+            <span className="home-updates-link-ver">v{CURRENT_VERSION}</span>
+            <ChevronRight size={15} aria-hidden="true" />
+          </a>
+        </div>
       </div>
 
       {!userEmail && onGoogleLogin && (

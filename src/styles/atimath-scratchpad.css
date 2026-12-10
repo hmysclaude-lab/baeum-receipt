@@ -170,9 +170,18 @@
 .atx-pad-canvas[data-tool="hand"] { cursor: grab; }
 .atx-pad-canvas[data-tool="hand"][data-panning] { cursor: grabbing; }
 .atx-pad-canvas[data-tool="select"] { cursor: default; }
+.atx-pad-canvas[data-tool="select"][data-select-cursor="nwse"] { cursor: nwse-resize; }
+.atx-pad-canvas[data-tool="select"][data-select-cursor="nesw"] { cursor: nesw-resize; }
+.atx-pad-canvas[data-tool="select"][data-select-cursor="move"] { cursor: move; }
 .atx-pad-canvas[data-tool="eraser"] { cursor: none; }
 .atx-pad-canvas[data-tool="text"] { cursor: text; }
 .atx-pad-canvas[data-tool="disabled"] { cursor: not-allowed; }
+.atx-pad[data-gesturing] .atx-pad-toolbar,
+.atx-pad[data-gesturing] .atx-pad-more,
+.atx-pad[data-gesturing] .atx-pad-bottom,
+.atx-pad[data-gesturing] .atx-pad-controls-toggle {
+  pointer-events: none;
+}
 
 .atx-pad button {
   font: inherit;

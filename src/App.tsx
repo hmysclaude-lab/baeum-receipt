@@ -12,6 +12,7 @@ import {
   LogOut,
   Settings,
   ShieldAlert,
+  Sparkles,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -73,6 +74,7 @@ import { ImageCropModal, readFileAsDataUrl, type CroppedImageResult } from './co
 import { ReceiptModal } from './components/ReceiptModal.tsx';
 import { PublicReceiptPage } from './components/PublicReceiptPage.tsx';
 import { PublicPrivacyPage } from './components/PublicPrivacyPage.tsx';
+import { UpdatesPage } from './components/UpdatesPage.tsx';
 import { SubmissionsView } from './components/live/SubmissionsView.tsx';
 import { TeacherLiveView } from './components/live/TeacherLiveView.tsx';
 import { CaseSolutionsView, computeSharedNoteLabel } from './components/live/CaseSolutionsView.tsx';
@@ -80,7 +82,15 @@ import { buildReceiptAnswerKey } from './lib/live/answerKey.ts';
 import type { ReceiptAnswerKey } from './lib/live/protocol.ts';
 import { fetchSubmissions, type SubmissionSummary } from './lib/liveApi.ts';
 
-type NavTab = 'home' | 'workspace' | 'submissions' | 'cases' | 'curriculum' | 'approvals' | 'settings';
+type NavTab =
+  | 'home'
+  | 'workspace'
+  | 'submissions'
+  | 'cases'
+  | 'curriculum'
+  | 'approvals'
+  | 'updates'
+  | 'settings';
 
 const LOCAL_TEACHING_LINK_KEY = 'baeum_receipt_teaching_link_v1';
 const LOCAL_REVEAL_DEFAULT_KEY = 'baeum_receipt_reveal_default_v1';
@@ -166,6 +176,11 @@ export function App() {
     return <PublicPrivacyPage />;
   }
 
+  // Public release notes page (accessible without login or API calls)
+  if (pathname === '/updates') {
+    return <UpdatesPage standalone />;
+  }
+
   // Public student receipt route: `/<6-char-code>`, `/r/<6-char-code>`, or legacy `/r/<32hex>`
   const publicMatch =
     /^\/(?:r\/([a-f0-9]{32}|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})|((?=.*[2-9])[23456789A-HJ-NP-Z]{6}))$/i.exec(
@@ -193,6 +208,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: 'cases', full: '기록 · 검토큐', short: '기록', icon: FolderClock },
   { id: 'curriculum', full: '교육과정 계통도', short: '계통도', icon: Compass },
   { id: 'approvals', full: '회원 승인', short: '승인', icon: UserCheck, masterOnly: true },
+  { id: 'updates', full: '업데이트 내역', short: '업데이트', icon: Sparkles },
   { id: 'settings', full: '설정 · AI 키', short: '설정', icon: Settings },
 ];
 
@@ -999,11 +1015,13 @@ function TeacherWorkspaceApp() {
 
         <nav
           className={`main-nav${
-            visibleNavItems.length === 7
-              ? ' has-7-tabs'
-              : visibleNavItems.length === 6
-                ? ' has-6-tabs'
-                : ''
+            visibleNavItems.length >= 8
+              ? ' has-8-tabs'
+              : visibleNavItems.length === 7
+                ? ' has-7-tabs'
+                : visibleNavItems.length === 6
+                  ? ' has-6-tabs'
+                  : ''
           }`}
           aria-label="주 메뉴"
         >
@@ -1352,7 +1370,9 @@ function TeacherWorkspaceApp() {
               )}
             </div>
           )}
-          {!core ? (
+          {nav === 'updates' ? (
+            <UpdatesPage />
+          ) : !core ? (
             <div className="card" style={{ textAlign: 'center', padding: 44 }} role="status">
               초·중·고 교육과정과 검증 세부유형 데이터를 불러오는 중입니다.
             </div>
@@ -1378,6 +1398,7 @@ function TeacherWorkspaceApp() {
                     setNav('workspace');
                   }}
                   onGoCases={() => setNav('cases')}
+                  onOpenUpdates={() => setNav('updates')}
                 />
               )}
 

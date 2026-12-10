@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
@@ -80,6 +81,25 @@ import {
   undoLiveHistoryOp,
   type LiveHistoryOp,
 } from '../../lib/scratchpad/liveHistory.ts';
+import {
+  CORNERS,
+  LEGACY_HIGHLIGHTER_MAX_WIDTH,
+  cornerAt,
+  cornerPoint,
+  oppositeCorner,
+  pinchSelection,
+  pointInBounds,
+  requiresUniformScale,
+  scaleFactorsFromDrag,
+  scaleLimits,
+  scaleStrokesAbout,
+  selectionBox,
+  type Bounds,
+  type Corner,
+  type Paper,
+  type ScaleFactors,
+  type ScaleLimits,
+} from '../../lib/scratchpad/selectionTransform.ts';
 import '../../styles/atimath-scratchpad.css';
 
 export interface RemoteCursorPoint {
@@ -128,20 +148,63 @@ const MAX_UNDO_DEPTH = 80;
 const MIN_POINT_STEP = 1.6;
 const PASTE_OFFSET = 20;
 const TEXT_FONT_SIZE = 27;
-const LEGACY_HIGHLIGHTER_MAX_WIDTH = 10;
+const HANDLE_HIT_PX = 13;
+const HANDLE_HIT_TOUCH_PX = 22;
+const PINCH_SELECT_MARGIN_PX = 12;
+const DOUBLE_TAP_MS = 350;
+const DOUBLE_TAP_RADIUS_PX = 24;
+const TAP_MOVE_SLOP_PX = 4;
 
 type Pt = VariantStrokePoint;
-type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
 type View = { zoom: number; panX: number; panY: number };
 type DrawTool = VariantStroke['tool'];
+type SelectCursor = null | 'nwse' | 'nesw' | 'move';
 
 type Gesture =
   | { kind: 'pan'; id: number; cx0: number; cy0: number; panX0: number; panY0: number }
   | { kind: 'draw'; id: number; stroke: VariantStroke; origin: Pt }
   | { kind: 'erase'; id: number; last: Pt; hits: Set<string> }
-  | { kind: 'move'; id: number; start: Pt; dx: number; dy: number; bounds: Bounds; moved: boolean }
+  | {
+      kind: 'move';
+      id: number;
+      start: Pt;
+      cx0: number;
+      cy0: number;
+      dx: number;
+      dy: number;
+      bounds: Bounds;
+      moved: boolean;
+      tapTextId?: string;
+    }
+  | {
+      kind: 'resize';
+      id: number;
+      corner: Corner;
+      fixed: Pt;
+      dragged: Pt;
+      offset: Pt;
+      lastRaw: Pt;
+      shift: boolean;
+      before: VariantStroke[];
+      bounds: Bounds;
+      limits: ScaleLimits;
+      forceUniform: boolean;
+      factors: ScaleFactors;
+      preview: VariantStroke[];
+    }
   | { kind: 'marquee'; id: number; start: Pt; current: Pt; additive: boolean; base: string[] }
-  | { kind: 'pinch'; ids: [number, number]; z0: number; px: number; py: number; dist0: number };
+  | { kind: 'pinch'; ids: [number, number]; z0: number; px: number; py: number; dist0: number }
+  | {
+      kind: 'pinch-select';
+      ids: [number, number];
+      before: VariantStroke[];
+      bounds: Bounds;
+      mid0: Pt;
+      dist0: number;
+      paper: Paper;
+      factor: number;
+      preview: VariantStroke[];
+    };
 
 interface TextEditorState {
   x: number;
@@ -532,31 +595,98 @@ function drawStroke(
   ctx.restore();
 }
 
-function drawSelectionBox(ctx: CanvasRenderingContext2D, b: Bounds, sx: number, sy: number, zoom: number) {
-  const pad = 8 / zoom;
-  const x = b.minX * sx - pad;
-  const y = b.minY * sy - pad;
-  const w = Math.max(18 / zoom, (b.maxX - b.minX) * sx + pad * 2);
-  const h = Math.max(18 / zoom, (b.maxY - b.minY) * sy + pad * 2);
+/**
+ * Selection box in normalized units using `selectionBox`, clamped inside the paper rim only when a handle would
+ * otherwise sit off-canvas (e.g. a stroke scaled to the edge) so all 4 handles stay visible and grabbable.
+ */
+function visibleSelectionBox(
+  b: Bounds,
+  unitX: number,
+  unitY: number,
+  paper: Paper,
+  largeHandles: boolean,
+): Bounds {
+  const raw = selectionBox(b, unitX, unitY);
+  const insetX = (largeHandles ? 10 : 7) / unitX;
+  const insetY = (largeHandles ? 10 : 7) / unitY;
+  const loX = Math.min(insetX, paper.width / 2);
+  const hiX = Math.max(loX, paper.width - insetX);
+  const loY = Math.min(insetY, paper.height / 2);
+  const hiY = Math.max(loY, paper.height - insetY);
+  let minX = clamp(raw.minX, loX, hiX);
+  let maxX = clamp(raw.maxX, minX, hiX);
+  let minY = clamp(raw.minY, loY, hiY);
+  let maxY = clamp(raw.maxY, minY, hiY);
+  const minW = Math.min(18 / unitX, Math.max(0, hiX - loX));
+  const minH = Math.min(18 / unitY, Math.max(0, hiY - loY));
+  if (maxX - minX < minW) {
+    if (minX + minW <= hiX) maxX = minX + minW;
+    else minX = Math.max(loX, maxX - minW);
+  }
+  if (maxY - minY < minH) {
+    if (minY + minH <= hiY) maxY = minY + minH;
+    else minY = Math.max(loY, maxY - minH);
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+function strokesChanged(before: readonly VariantStroke[], after: readonly VariantStroke[]): boolean {
+  if (before.length !== after.length) return true;
+  for (let i = 0; i < before.length; i++) {
+    const a = before[i];
+    const b = after[i];
+    if (a.width !== b.width || a.fontSize !== b.fontSize || a.points.length !== b.points.length) return true;
+    for (let j = 0; j < a.points.length; j++) {
+      if (a.points[j].x !== b.points[j].x || a.points[j].y !== b.points[j].y) return true;
+    }
+  }
+  return false;
+}
+
+function cornerCursor(corner: Corner): 'nwse' | 'nesw' {
+  return corner === 'nw' || corner === 'se' ? 'nwse' : 'nesw';
+}
+
+function drawSelectionBox(
+  ctx: CanvasRenderingContext2D,
+  b: Bounds,
+  sx: number,
+  sy: number,
+  zoom: number,
+  paper: Paper,
+  largeHandles: boolean,
+  activeCorner: Corner | null = null,
+) {
+  const box = visibleSelectionBox(b, sx * zoom, sy * zoom, paper, largeHandles);
+  const x = box.minX * sx;
+  const y = box.minY * sy;
+  const w = (box.maxX - box.minX) * sx;
+  const h = (box.maxY - box.minY) * sy;
+  const outerR = (largeHandles ? 9 : 6.5) / zoom;
+  const innerR = (largeHandles ? 7 : 5) / zoom;
   ctx.save();
   ctx.strokeStyle = '#2f65d8';
   ctx.lineWidth = 1.5 / zoom;
   ctx.setLineDash([5 / zoom, 4 / zoom]);
   ctx.strokeRect(x, y, w, h);
   ctx.setLineDash([]);
-  for (const [hx, hy] of [
-    [x, y],
-    [x + w, y],
-    [x, y + h],
-    [x + w, y + h],
-  ]) {
+  for (const corner of CORNERS) {
+    const pt = cornerPoint(box, corner);
+    const hx = pt.x * sx;
+    const hy = pt.y * sy;
+    const isHot = activeCorner === corner;
+    const oR = isHot ? outerR * 1.15 : outerR;
+    const iR = isHot ? innerR * 1.15 : innerR;
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(hx, hy, 6.5 / zoom, 0, Math.PI * 2);
+    ctx.arc(hx, hy, oR, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#2f65d8';
+    ctx.strokeStyle = '#2f65d8';
+    ctx.lineWidth = 1.5 / zoom;
+    ctx.stroke();
+    ctx.fillStyle = isHot ? '#1d4ed8' : '#2f65d8';
     ctx.beginPath();
-    ctx.arc(hx, hy, 5 / zoom, 0, Math.PI * 2);
+    ctx.arc(hx, hy, iR, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
@@ -606,6 +736,8 @@ export function VariantScratchpadCanvas({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
+  const [gesturing, setGesturing] = useState(false);
+  const [selectCursor, setSelectCursor] = useState<SelectCursor>(null);
   const [textEditor, setTextEditorState] = useState<TextEditorState | null>(null);
   const [fullscreen, setFullscreen] = useState<'off' | 'native' | 'fallback'>('off');
   const [stageSize, setStageSize] = useState({ w: 640, h: 400 });
@@ -632,6 +764,13 @@ export function VariantScratchpadCanvas({
   const penOnlyActiveRef = useRef(penOnlyActive);
   penOnlyActiveRef.current = penOnlyActive;
   const eraserCursorRef = useRef<Pt | null>(null);
+  const hoverCornerRef = useRef<Corner | null>(null);
+  const lastTextTapRef = useRef<{ id: string; x: number; y: number; at: number } | null>(null);
+  const largeHandlesRef = useRef<boolean>(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : false,
+  );
   const textEditorRef = useRef<TextEditorState | null>(null);
   const fontFamilyRef = useRef('"Pretendard", "Noto Sans KR", sans-serif');
   const frameRef = useRef(0);
@@ -731,6 +870,17 @@ export function VariantScratchpadCanvas({
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
+  const updateSelectCursor = useCallback((next: SelectCursor) => {
+    setSelectCursor((prev) => (prev === next ? prev : next));
+  }, []);
+
+  useEffect(() => {
+    if (effectiveTool !== 'select' || !selection.length) {
+      hoverCornerRef.current = null;
+      updateSelectCursor(null);
+    }
+  }, [effectiveTool, selection.length, updateSelectCursor]);
+
   /* ── Rendering ─────────────────────────────────────────────────────────────── */
 
   const renderNow = () => {
@@ -745,6 +895,7 @@ export function VariantScratchpadCanvas({
       canvas.height = th;
     }
     const v = viewRef.current;
+    const paperSize: Paper = { width: NORM_W, height: totalNormH };
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
     ctx.fillStyle = '#e9eef5';
@@ -755,24 +906,42 @@ export function VariantScratchpadCanvas({
     const g = gestureRef.current;
     const erased = g?.kind === 'erase' ? g.hits : null;
     const moving = g?.kind === 'move' ? g : null;
+    const previewById =
+      g?.kind === 'resize' || g?.kind === 'pinch-select'
+        ? new Map(g.preview.map((s) => [s.id, s] as const))
+        : null;
     const selected = new Set(selectionRef.current);
     const editingId = textEditorRef.current?.editingId;
     const minPx = 1 / (dpr * v.zoom);
     const font = fontFamilyRef.current;
     for (const s of strokesRef.current) {
       if (erased?.has(s.id) || s.id === editingId) continue;
-      const shown = moving && selected.has(s.id) ? translateStroke(s, moving.dx, moving.dy) : s;
+      const shown =
+        previewById?.get(s.id) ??
+        (moving && selected.has(s.id) ? translateStroke(s, moving.dx, moving.dy) : s);
       drawStroke(ctx, shown, sx, sy, minPx, font);
     }
     if (g?.kind === 'draw') drawStroke(ctx, g.stroke, sx, sy, minPx, font);
 
     if (selected.size && tool === 'select') {
-      const picked = strokesRef.current.filter((s) => selected.has(s.id));
+      const picked = strokesRef.current
+        .filter((s) => selected.has(s.id))
+        .map((s) => previewById?.get(s.id) ?? s);
       const b = groupBounds(picked);
       if (b) {
         const dx = moving?.dx ?? 0;
         const dy = moving?.dy ?? 0;
-        drawSelectionBox(ctx, { minX: b.minX + dx, maxX: b.maxX + dx, minY: b.minY + dy, maxY: b.maxY + dy }, sx, sy, v.zoom);
+        const activeCorner = g?.kind === 'resize' ? g.corner : hoverCornerRef.current;
+        drawSelectionBox(
+          ctx,
+          { minX: b.minX + dx, maxX: b.maxX + dx, minY: b.minY + dy, maxY: b.maxY + dy },
+          sx,
+          sy,
+          v.zoom,
+          paperSize,
+          largeHandlesRef.current,
+          activeCorner,
+        );
       }
     }
     if (g?.kind === 'marquee') {
@@ -930,6 +1099,7 @@ export function VariantScratchpadCanvas({
   };
 
   const chooseTool = (next: PadTool) => {
+    lastTextTapRef.current = null;
     if (next !== 'select') setSelectedIds([]);
     if (next !== tool && (next === 'eraser' || tool === 'eraser' || !STYLED_TOOLS.includes(next))) setPanel(null);
     setMoreOpen(false);
@@ -1092,12 +1262,66 @@ export function VariantScratchpadCanvas({
     }
     return undefined;
   };
-  const insideSelection = (p: Pt) => {
+  const currentEditableSelection = (): { strokes: VariantStroke[]; bounds: Bounds; box: Bounds } | null => {
+    if (!selectionRef.current.length) return null;
     const ids = new Set(selectionRef.current);
-    const b = groupBounds(strokesRef.current.filter((s) => ids.has(s.id)));
-    if (!b) return false;
-    const pad = 8 / (ws * viewRef.current.zoom);
-    return p.x >= b.minX - pad && p.x <= b.maxX + pad && p.y >= b.minY - pad && p.y <= b.maxY + pad;
+    const picked = strokesRef.current.filter((s) => ids.has(s.id) && canEditStrokeRef.current(s));
+    const bounds = groupBounds(picked);
+    if (!bounds) return null;
+    const v = viewRef.current;
+    const box = visibleSelectionBox(
+      bounds,
+      sx * v.zoom,
+      sy * v.zoom,
+      { width: NORM_W, height: totalNormH },
+      largeHandlesRef.current,
+    );
+    return { strokes: picked, bounds, box };
+  };
+
+  const insideSelection = (p: Pt) => {
+    const sel = currentEditableSelection();
+    if (!sel) return false;
+    return pointInBounds(p, sel.box);
+  };
+
+  const updateResizePreview = (g: Extract<Gesture, { kind: 'resize' }>, rawP: Pt, shift: boolean) => {
+    g.lastRaw = rawP;
+    g.shift = shift;
+    const point = { x: rawP.x - g.offset.x, y: rawP.y - g.offset.y };
+    const uniform = g.forceUniform || !shift;
+    const factors = scaleFactorsFromDrag({
+      fixed: g.fixed,
+      dragged: g.dragged,
+      point,
+      uniform,
+      limits: g.limits,
+    });
+    g.factors = factors;
+    g.preview = scaleStrokesAbout(g.before, g.fixed, factors);
+  };
+
+  const commitSelectionTransform = (beforeSnapshot: readonly VariantStroke[], preview: readonly VariantStroke[]) => {
+    const currentById = new Map(strokesRef.current.map((s) => [s.id, s] as const));
+    const liveBefore: VariantStroke[] = [];
+    const liveAfter: VariantStroke[] = [];
+    const previewById = new Map(preview.map((s) => [s.id, s] as const));
+    for (const orig of beforeSnapshot) {
+      const cur = currentById.get(orig.id);
+      const next = previewById.get(orig.id);
+      if (!cur || !next || !canEditStrokeRef.current(cur)) continue;
+      liveBefore.push(cur);
+      liveAfter.push(next);
+    }
+    if (liveBefore.length && strokesChanged(liveBefore, liveAfter)) {
+      const afterById = new Map(liveAfter.map((s) => [s.id, s] as const));
+      commit(
+        strokesRef.current.map((s) => afterById.get(s.id) ?? s),
+        { kind: 'update', before: liveBefore, after: liveAfter },
+      );
+    } else {
+      scheduleRender();
+    }
   };
 
   const constrainShape = (toolId: DrawTool, origin: Pt, p: Pt, shift: boolean): Pt => {
@@ -1119,10 +1343,38 @@ export function VariantScratchpadCanvas({
     };
   };
 
-  /** Drop an unfinished gesture without committing it (a second finger turned it into a pinch). */
+  /** Drop an unfinished gesture without committing it (Esc, pointercancel, or a second finger turning into a pinch). */
+  const openTextEditorForStroke = (hit: VariantStroke) => {
+    const b = strokeBounds(hit);
+    setTextEditor({
+      x: b.minX,
+      y: b.minY,
+      value: hit.text ?? '',
+      color: hit.color,
+      fontSize: hit.fontSize ?? TEXT_FONT_SIZE,
+      editingId: hit.id,
+      openedAt: Date.now(),
+    });
+  };
+
   const abortGesture = () => {
+    const prev = gestureRef.current;
     gestureRef.current = null;
+    lastTextTapRef.current = null;
+    if (prev && 'id' in prev) {
+      const canvas = canvasRef.current;
+      if (canvas?.hasPointerCapture(prev.id)) {
+        try {
+          canvas.releasePointerCapture(prev.id);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     setPanning(false);
+    setGesturing(false);
+    hoverCornerRef.current = null;
+    updateSelectCursor(null);
     scheduleRender();
   };
 
@@ -1133,22 +1385,68 @@ export function VariantScratchpadCanvas({
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     lastActivePad = padId;
     const canvas = canvasRef.current;
+    const wantsLargeHandles =
+      e.pointerType === 'touch' ||
+      e.pointerType === 'pen' ||
+      (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+    if (largeHandlesRef.current !== wantsLargeHandles) {
+      largeHandlesRef.current = wantsLargeHandles;
+      scheduleRender();
+    }
+
     if (e.pointerType === 'touch') {
       touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (penDownRef.current) return; // palm resting while the stylus writes
       if (touchesRef.current.size === 2) {
-        const [a, b] = [...touchesRef.current.entries()];
+        const [tA, tB] = [...touchesRef.current.entries()];
         abortGesture();
         e.preventDefault();
         const v = viewRef.current;
-        const mid = screenPoint((a[1].x + b[1].x) / 2, (a[1].y + b[1].y) / 2);
+        // If select tool has an active selection and BOTH fingers land inside the selection box (+12px margin),
+        // pinch scales/translates the selected strokes instead of zooming the canvas (also applies in pen-only mode).
+        if (!nonEditable && effectiveTool === 'select' && selectionRef.current.length > 0) {
+          const sel = currentEditableSelection();
+          if (sel) {
+            const unitX = sx * v.zoom;
+            const unitY = sy * v.zoom;
+            const marginX = PINCH_SELECT_MARGIN_PX / unitX;
+            const marginY = PINCH_SELECT_MARGIN_PX / unitY;
+            const hitBox: Bounds = {
+              minX: sel.box.minX - marginX,
+              minY: sel.box.minY - marginY,
+              maxX: sel.box.maxX + marginX,
+              maxY: sel.box.maxY + marginY,
+            };
+            const pA = toNorm(tA[1].x, tA[1].y, false);
+            const pB = toNorm(tB[1].x, tB[1].y, false);
+            if (pointInBounds(pA, hitBox) && pointInBounds(pB, hitBox)) {
+              const mid0 = { x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 };
+              const dist0 = Math.max(1, Math.hypot(tA[1].x - tB[1].x, tA[1].y - tB[1].y));
+              gestureRef.current = {
+                kind: 'pinch-select',
+                ids: [tA[0], tB[0]],
+                before: sel.strokes,
+                bounds: sel.bounds,
+                mid0,
+                dist0,
+                paper: { width: NORM_W, height: totalNormH },
+                factor: 1,
+                preview: sel.strokes,
+              };
+              setGesturing(true);
+              scheduleRender();
+              return;
+            }
+          }
+        }
+        const mid = screenPoint((tA[1].x + tB[1].x) / 2, (tA[1].y + tB[1].y) / 2);
         gestureRef.current = {
           kind: 'pinch',
-          ids: [a[0], b[0]],
+          ids: [tA[0], tB[0]],
           z0: v.zoom,
           px: (mid.x - v.panX) / v.zoom,
           py: (mid.y - v.panY) / v.zoom,
-          dist0: Math.max(1, Math.hypot(a[1].x - b[1].x, a[1].y - b[1].y)),
+          dist0: Math.max(1, Math.hypot(tA[1].x - tB[1].x, tA[1].y - tB[1].y)),
         };
         return;
       }
@@ -1215,24 +1513,78 @@ export function VariantScratchpadCanvas({
     }
 
     if (active === 'select') {
+      const rawP = toNorm(e.clientX, e.clientY, false);
+      const sel = currentEditableSelection();
+      if (sel) {
+        const v = viewRef.current;
+        const hitPx = e.pointerType === 'touch' ? HANDLE_HIT_TOUCH_PX : HANDLE_HIT_PX;
+        const hitCorner = cornerAt(sel.box, rawP, hitPx / (sx * v.zoom), hitPx / (sy * v.zoom));
+        if (hitCorner) {
+          lastTextTapRef.current = null;
+          const fixed = cornerPoint(sel.bounds, oppositeCorner(hitCorner));
+          const dragged = cornerPoint(sel.bounds, hitCorner);
+          const limits = scaleLimits(sel.strokes, sel.bounds, fixed, { width: NORM_W, height: totalNormH });
+          gestureRef.current = {
+            kind: 'resize',
+            id: e.pointerId,
+            corner: hitCorner,
+            fixed,
+            dragged,
+            offset: { x: rawP.x - dragged.x, y: rawP.y - dragged.y },
+            lastRaw: rawP,
+            shift: e.shiftKey,
+            before: sel.strokes,
+            bounds: sel.bounds,
+            limits,
+            forceUniform: requiresUniformScale(sel.strokes),
+            factors: { sx: 1, sy: 1 },
+            preview: sel.strokes,
+          };
+          hoverCornerRef.current = hitCorner;
+          setGesturing(true);
+          updateSelectCursor(cornerCursor(hitCorner));
+          scheduleRender();
+          return;
+        }
+      }
+
       const hit = strokeAt(p, true);
       const current = selectionRef.current;
       if (hit && e.shiftKey) {
+        lastTextTapRef.current = null;
         setSelectedIds(current.includes(hit.id) ? current.filter((id) => id !== hit.id) : [...current, hit.id]);
         return;
       }
       let ids = current;
       if (hit && !current.includes(hit.id)) ids = [hit.id];
-      else if (!hit && !insideSelection(p)) ids = [];
+      else if (!hit && !insideSelection(rawP)) ids = [];
       if (ids.length) {
         selectionRef.current = ids;
         setSelectedIds(ids);
         const set = new Set(ids);
         const b = groupBounds(strokesRef.current.filter((s) => set.has(s.id) && canEditStrokeRef.current(s)));
-        if (b) gestureRef.current = { kind: 'move', id: e.pointerId, start: toNorm(e.clientX, e.clientY, false), dx: 0, dy: 0, bounds: b, moved: false };
+        if (b) {
+          gestureRef.current = {
+            kind: 'move',
+            id: e.pointerId,
+            start: rawP,
+            cx0: e.clientX,
+            cy0: e.clientY,
+            dx: 0,
+            dy: 0,
+            bounds: b,
+            moved: false,
+            tapTextId: hit?.tool === 'text' ? hit.id : undefined,
+          };
+          setGesturing(true);
+          updateSelectCursor('move');
+        }
       } else {
+        lastTextTapRef.current = null;
         setSelectedIds([]);
         gestureRef.current = { kind: 'marquee', id: e.pointerId, start: p, current: p, additive: e.shiftKey, base: e.shiftKey ? current : [] };
+        setGesturing(true);
+        updateSelectCursor(null);
       }
       scheduleRender();
       return;
@@ -1285,6 +1637,7 @@ export function VariantScratchpadCanvas({
       !nonEditable &&
       onCursorMove &&
       gestureRef.current?.kind !== 'pinch' &&
+      gestureRef.current?.kind !== 'pinch-select' &&
       !(e.pointerType === 'touch' && penOnlyActiveRef.current)
     ) {
       const cp = toNorm(e.clientX, e.clientY, true);
@@ -1295,6 +1648,26 @@ export function VariantScratchpadCanvas({
       if (tool === 'eraser' && !nonEditable && e.pointerType !== 'touch') {
         eraserCursorRef.current = toNorm(e.clientX, e.clientY, false);
         scheduleRender();
+      } else if (effectiveTool === 'select' && !nonEditable && e.pointerType !== 'touch') {
+        const sel = currentEditableSelection();
+        if (sel) {
+          const v = viewRef.current;
+          const rawP = toNorm(e.clientX, e.clientY, false);
+          const hc = cornerAt(sel.box, rawP, HANDLE_HIT_PX / (sx * v.zoom), HANDLE_HIT_PX / (sy * v.zoom));
+          if (hoverCornerRef.current !== hc) {
+            hoverCornerRef.current = hc;
+            scheduleRender();
+          }
+          if (hc) updateSelectCursor(cornerCursor(hc));
+          else if (pointInBounds(rawP, sel.box)) updateSelectCursor('move');
+          else updateSelectCursor(null);
+        } else {
+          if (hoverCornerRef.current !== null) {
+            hoverCornerRef.current = null;
+            scheduleRender();
+          }
+          updateSelectCursor(null);
+        }
       }
       return;
     }
@@ -1309,6 +1682,30 @@ export function VariantScratchpadCanvas({
       applyView({ zoom: z, panX: mid.x - g.px * z, panY: mid.y - g.py * z });
       return;
     }
+    if (g.kind === 'pinch-select') {
+      if (!g.ids.includes(e.pointerId)) return;
+      const a = touchesRef.current.get(g.ids[0]);
+      const b = touchesRef.current.get(g.ids[1]);
+      if (!a || !b) return;
+      e.preventDefault();
+      const pA = toNorm(a.x, a.y, false);
+      const pB = toNorm(b.x, b.y, false);
+      const mid = { x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 };
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const res = pinchSelection({
+        strokes: g.before,
+        bounds: g.bounds,
+        mid0: g.mid0,
+        mid,
+        dist0: g.dist0,
+        dist,
+        paper: g.paper,
+      });
+      g.factor = res.factor;
+      g.preview = res.strokes;
+      scheduleRender();
+      return;
+    }
     if (g.id !== e.pointerId) return;
     e.preventDefault();
 
@@ -1317,11 +1714,21 @@ export function VariantScratchpadCanvas({
       applyView({ zoom: v.zoom, panX: g.panX0 + (e.clientX - g.cx0), panY: g.panY0 + (e.clientY - g.cy0) });
       return;
     }
+    if (g.kind === 'resize') {
+      const rawP = toNorm(e.clientX, e.clientY, false);
+      updateResizePreview(g, rawP, e.shiftKey);
+      scheduleRender();
+      return;
+    }
     if (g.kind === 'move') {
+      if (!g.moved && e.pointerType !== 'mouse' && Math.hypot(e.clientX - g.cx0, e.clientY - g.cy0) <= TAP_MOVE_SLOP_PX) {
+        return;
+      }
       const p = toNorm(e.clientX, e.clientY, false);
       g.dx = roundCoord(clamp(p.x - g.start.x, -g.bounds.minX, NORM_W - g.bounds.maxX));
       g.dy = roundCoord(clamp(p.y - g.start.y, -g.bounds.minY, totalNormH - g.bounds.maxY));
       g.moved = g.moved || g.dx !== 0 || g.dy !== 0;
+      if (g.moved) lastTextTapRef.current = null;
       scheduleRender();
       return;
     }
@@ -1371,8 +1778,20 @@ export function VariantScratchpadCanvas({
       if (g.ids.includes(e.pointerId)) gestureRef.current = null;
       return;
     }
+    if (g.kind === 'pinch-select') {
+      if (!g.ids.includes(e.pointerId)) return;
+      gestureRef.current = null;
+      setGesturing(false);
+      if (!cancelled) {
+        commitSelectionTransform(g.before, g.preview);
+      } else {
+        scheduleRender();
+      }
+      return;
+    }
     if (g.id !== e.pointerId) return;
     gestureRef.current = null;
+    setGesturing(false);
     const canvas = canvasRef.current;
     if (canvas?.hasPointerCapture(e.pointerId)) {
       try {
@@ -1386,8 +1805,19 @@ export function VariantScratchpadCanvas({
       setPanning(false);
       return;
     }
+    if (g.kind === 'resize') {
+      hoverCornerRef.current = null;
+      updateSelectCursor(null);
+      if (!cancelled && (g.factors.sx !== 1 || g.factors.sy !== 1)) {
+        commitSelectionTransform(g.before, g.preview);
+      } else {
+        scheduleRender();
+      }
+      return;
+    }
     if (g.kind === 'move') {
       if (!cancelled && g.moved) {
+        lastTextTapRef.current = null;
         const ids = new Set(selectionRef.current);
         const before = strokesRef.current.filter((s) => ids.has(s.id) && canEditStrokeRef.current(s));
         if (before.length) {
@@ -1401,6 +1831,24 @@ export function VariantScratchpadCanvas({
           scheduleRender();
         }
       } else {
+        if (!cancelled && e.pointerType !== 'mouse' && g.tapTextId) {
+          const now = Date.now();
+          const prev = lastTextTapRef.current;
+          if (
+            prev &&
+            prev.id === g.tapTextId &&
+            now - prev.at <= DOUBLE_TAP_MS &&
+            Math.hypot(e.clientX - prev.x, e.clientY - prev.y) <= DOUBLE_TAP_RADIUS_PX
+          ) {
+            lastTextTapRef.current = null;
+            const targetStroke = strokesRef.current.find((s) => s.id === g.tapTextId && s.tool === 'text' && canEditStrokeRef.current(s));
+            if (targetStroke) openTextEditorForStroke(targetStroke);
+          } else {
+            lastTextTapRef.current = { id: g.tapTextId, x: e.clientX, y: e.clientY, at: now };
+          }
+        } else {
+          lastTextTapRef.current = null;
+        }
         scheduleRender();
       }
       return;
@@ -1470,9 +1918,34 @@ export function VariantScratchpadCanvas({
 
   const onPointerLeave = () => {
     onCursorLeave?.();
-    if (eraserCursorRef.current && !gestureRef.current) {
-      eraserCursorRef.current = null;
-      scheduleRender();
+    if (!gestureRef.current) {
+      let dirty = false;
+      if (eraserCursorRef.current) {
+        eraserCursorRef.current = null;
+        dirty = true;
+      }
+      if (hoverCornerRef.current !== null) {
+        hoverCornerRef.current = null;
+        dirty = true;
+      }
+      updateSelectCursor(null);
+      if (dirty) scheduleRender();
+    }
+  };
+
+  const onCanvasDoubleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (nonEditable || effectiveTool !== 'select') return;
+    const rawP = toNorm(e.clientX, e.clientY, false);
+    const sel = currentEditableSelection();
+    if (sel) {
+      const v = viewRef.current;
+      if (cornerAt(sel.box, rawP, HANDLE_HIT_PX / (sx * v.zoom), HANDLE_HIT_PX / (sy * v.zoom))) return;
+    }
+    const hit = strokeAt(toNorm(e.clientX, e.clientY), true);
+    if (hit?.tool === 'text') {
+      if (textEditorRef.current?.editingId === hit.id) return;
+      lastTextTapRef.current = null;
+      openTextEditorForStroke(hit);
     }
   };
 
@@ -1604,6 +2077,23 @@ export function VariantScratchpadCanvas({
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
   keyRef.current = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    // Active resize / pinch-select / move gestures always answer Shift and Escape regardless of focus target.
+    const activeGesture = gestureRef.current;
+    if (activeGesture) {
+      if (e.key === 'Shift' && activeGesture.kind === 'resize') {
+        if (!activeGesture.shift) {
+          updateResizePreview(activeGesture, activeGesture.lastRaw, true);
+          scheduleRender();
+        }
+        return;
+      }
+      if (e.key === 'Escape' && (activeGesture.kind === 'resize' || activeGesture.kind === 'pinch-select' || activeGesture.kind === 'move')) {
+        e.preventDefault();
+        e.stopPropagation();
+        abortGesture();
+        return;
+      }
+    }
     const root = rootRef.current;
     const target = e.target as HTMLElement | null;
     if (!root || !target) return;
@@ -1724,11 +2214,20 @@ export function VariantScratchpadCanvas({
     e.preventDefault();
     chooseTool(next);
   };
+  const keyUpRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  keyUpRef.current = (e: KeyboardEvent) => {
+    if (e.code === 'Space') setSpaceHeld(false);
+    if (e.key === 'Shift') {
+      const activeG = gestureRef.current;
+      if (activeG?.kind === 'resize' && activeG.shift) {
+        updateResizePreview(activeG, activeG.lastRaw, false);
+        scheduleRender();
+      }
+    }
+  };
   useEffect(() => {
     const down = (e: KeyboardEvent) => keyRef.current(e);
-    const up = (e: KeyboardEvent) => {
-      if (e.code === 'Space') setSpaceHeld(false);
-    };
+    const up = (e: KeyboardEvent) => keyUpRef.current(e);
     const blur = () => setSpaceHeld(false);
     window.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up, true);
@@ -1818,6 +2317,7 @@ export function VariantScratchpadCanvas({
       data-readonly={readOnly || undefined}
       data-multipage={pageCount > 1 || undefined}
       data-pen-only={penOnlyActive ? 'true' : 'false'}
+      data-gesturing={gesturing || undefined}
       onPointerDownCapture={() => {
         lastActivePad = padId;
       }}
@@ -1834,6 +2334,7 @@ export function VariantScratchpadCanvas({
               aria-roledescription="필기 캔버스"
               data-tool={readOnly ? 'hand' : disabled ? 'disabled' : effectiveTool}
               data-panning={panning || undefined}
+              data-select-cursor={effectiveTool === 'select' ? selectCursor ?? undefined : undefined}
               data-pen-only={penOnlyActive ? 'true' : 'false'}
               data-zoomed={view.zoom > 1.01 ? 'true' : undefined}
               data-zoom={zoomPercent}
@@ -1842,8 +2343,14 @@ export function VariantScratchpadCanvas({
               onPointerMove={onPointerMove}
               onPointerUp={(e) => onPointerEnd(e, false)}
               onPointerCancel={(e) => onPointerEnd(e, true)}
-              onLostPointerCapture={(e) => onPointerEnd(e, false)}
+              onLostPointerCapture={(e) => {
+                const g = gestureRef.current;
+                if (!g || g.kind === 'pinch' || g.kind === 'pinch-select') return;
+                if (g.id !== e.pointerId) return;
+                onPointerEnd(e, false);
+              }}
               onPointerLeave={onPointerLeave}
+              onDoubleClick={onCanvasDoubleClick}
               onContextMenu={(e) => e.preventDefault()}
             />
 

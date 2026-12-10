@@ -273,6 +273,7 @@ export const SHORTCUT_SHEET: ReadonlyArray<{ group: string; rows: ReadonlyArray<
       ['Delete · Backspace', '선택 삭제'],
       ['Space 누른 채 끌기', '임시 이동'],
       ['Ctrl/⌘+휠 · 두 손가락', '확대/축소'],
+      ['모서리 끌기 · Shift', '선택 크기 조절 · 자유 비율'],
       ['Shift (도형)', '정비율 · 45° 고정'],
     ],
   },

@@ -33,8 +33,9 @@ async function withReceiptPair(browser, { baseURL, receipt, viewport, teacherSto
   }
 }
 
-function launchBrowser() {
+function launchBrowser(engine = 'Chrome') {
   const playwright = require(require.resolve('playwright', { paths: [import.meta.dirname, '/opt/homebrew/lib'] }));
+  if (engine === 'WebKit') return playwright.webkit.launch({ executablePath: process.env.PLAYWRIGHT_WEBKIT_EXECUTABLE_PATH });
   return playwright.chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome' });
 }
 
@@ -133,7 +134,35 @@ async function runLive() {
 }
 
 const mode = process.argv[2];
-if (mode === '--student-notes-plan') {
+if (mode === '--pad-updates-plan') {
+  const { padUpdatesPlan } = await import('../tests/e2e/pad-updates.mjs');
+  console.log(JSON.stringify(padUpdatesPlan(), null, 2));
+} else if (mode === '--check-pad-updates-harness') {
+  const { checkPadUpdatesHarness } = await import('../tests/e2e/pad-updates.mjs');
+  for (const engine of ['Chrome', 'WebKit']) {
+    const browser = await launchBrowser(engine);
+    try {
+      await checkPadUpdatesHarness(browser);
+      console.log(engine + ' harness OK: 8 mouse drags on an in-memory canvas.');
+    } finally {
+      await browser.close();
+    }
+  }
+} else if (mode === '--pad-updates-public') {
+  const { checkPublicUpdates } = await import('../tests/e2e/pad-updates.mjs');
+  const { RELEASE_NOTES } = await import('../src/lib/releaseNotes.ts');
+  const uiOrigin = new URL(process.env.LIVE_E2E_BASE_URL || 'http://127.0.0.1:5173').origin;
+  const workerOrigin = process.env.LIVE_E2E_WORKER_URL || uiOrigin;
+  for (const engine of ['Chrome', 'WebKit']) {
+    const browser = await launchBrowser(engine);
+    try {
+      await checkPublicUpdates(browser, { uiOrigin, workerOrigin, notes: RELEASE_NOTES, viewport: { width: 393, height: 852 } });
+      console.log(engine + ' public updates OK: ' + uiOrigin);
+    } finally {
+      await browser.close();
+    }
+  }
+} else if (mode === '--student-notes-plan') {
   const { studentNotesPlan } = await import('../tests/e2e/student-notes-plan.mjs');
   console.log(JSON.stringify(studentNotesPlan(), null, 2));
 } else if (mode === '--check-harness') {
@@ -141,6 +170,6 @@ if (mode === '--student-notes-plan') {
 } else if (mode === '--live') {
   await runLive();
 } else {
-  console.error('Usage: node scripts/verify-live-e2e.mjs --check-harness | --live | --student-notes-plan');
+  console.error('Usage: node scripts/verify-live-e2e.mjs --check-harness | --live | --student-notes-plan | --pad-updates-plan | --check-pad-updates-harness | --pad-updates-public');
   process.exitCode = 2;
 }

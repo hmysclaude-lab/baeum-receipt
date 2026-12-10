@@ -184,10 +184,11 @@ export default {
         return new Response(assetRes.body, { status: assetRes.status, headers });
       }
 
-      // 5. Explicit SPA route allowlist: `/`, `/privacy`, `/<6-char-code>`, and `/r/<token>` ONLY (unknown routes fail closed with 404)
+      // 5. Explicit SPA route allowlist: `/`, `/privacy`, `/updates`, `/<6-char-code>`, and `/r/<token>` ONLY
+      //    (unknown routes fail closed with 404). `/updates` is 7 letters, so it can never be a 6-character code.
       const isPublicReceipt = PUBLIC_RECEIPT_PAGE_RE.test(pathname);
-      const isPrivacyPage = pathname === '/privacy';
-      if (pathname !== '/' && !isPublicReceipt && !isPrivacyPage) {
+      const isStaticInfoPage = pathname === '/privacy' || pathname === '/updates';
+      if (pathname !== '/' && !isPublicReceipt && !isStaticInfoPage) {
         return new Response('Not Found', {
           status: 404,
           headers: { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
