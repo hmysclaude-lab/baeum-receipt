@@ -146,8 +146,9 @@ export async function handleAtiIntegrationRoute(request: Request, env: AtiWorker
       const res = await callRoom(env, row, '/ext/ink', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // `link`: the room keeps what ATIMATH holds per link, so a new run for the same note starts over.
-        body: JSON.stringify({ note: noteKey, link: linkId, mode: payload.mode, seq: payload.seq, strokes, keepIds: payload.keepIds }),
+        // `link`: the room keeps what ATIMATH holds per run, so a new run for the same note starts over. The run
+        // is named too, because ATIMATH can make a run again under the same link id.
+        body: JSON.stringify({ note: noteKey, link: `${linkId}:${link.am_run_id ?? ''}`, mode: payload.mode, seq: payload.seq, strokes, keepIds: payload.keepIds }),
       });
       return new Response(res.body, { status: res.status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...NO_STORE } });
     }
@@ -203,7 +204,9 @@ export async function publicAtiInfo(env: AtiWorkerEnv, row: AtiFacts): Promise<P
 export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, token: string): Promise<Response> {
   if (!atiEnabled(env) || !hasSupabaseConfig(env)) return notFound();
   if (request.method !== 'POST') return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
-  if (!checkRateLimit(`ati:open:${clientIpFromRequest(request)}`, 20, 60_000)) {
+  // A whole school can sit behind one address and press within the same minute, so the limit per address is
+  // generous; one receipt belongs to one student and is pressed a few times at most.
+  if (!checkRateLimit(`ati:open:${clientIpFromRequest(request)}`, 300, 60_000) || !checkRateLimit(`ati:open:t:${token}`, 12, 60_000)) {
     return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, NO_STORE);
   }
   const body = await readBodyCapped(request, 2_000);
@@ -222,7 +225,8 @@ export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, t
     if (!row.ati_enabled || !row.memo_enabled || !items.length) return notFound();
     const slot = items.find((i) => i === wanted) ?? items[0];
     const noteKey = atiNoteKey(row, slot);
-    const ensured = await ensureAtiLink(env, row.teacher_id, atiUnitOf(row));
+    // `verify`: the run may have ended on ATIMATH's side since the address was stored (see AtiEnsureOptions).
+    const ensured = await ensureAtiLink(env, row.teacher_id, atiUnitOf(row), { verify: true });
     if (!ensured.ok) {
       // The student cannot fix any of these; the teacher sees the reason in their settings.
       const status = ensured.reason === 'unavailable' ? 503 : 409;

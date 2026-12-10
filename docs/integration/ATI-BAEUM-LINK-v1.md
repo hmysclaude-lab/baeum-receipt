@@ -151,6 +151,18 @@ ATIMATH `createRun`이 요구하는 교사의 확인을 자동 수업에도 남�
 
 배움잇다에서 그 링크의 마지막 영수증이 꺼지거나 만료됐을 때. `{ "action": "baeumLinkClose", "linkId": "…", "reason": "expired" | "revoked" }` → `{ "data": { "closed": true } }`. ATIMATH는 수업을 닫는다(`controls.closed = true`, 학생이 더 쓰지 못함, `leave` 필기는 보내지 않는다). 기록 보관·삭제는 ATIMATH 수업의 기존 규칙을 따른다. 이미 닫혔으면 그대로 성공.
 
+### 4-4. 수업이 끝나거나 바뀐 링크 (2026-12-10 보강)
+
+수업은 배움잇다가 모르는 사이에 ATIMATH에서 끝날 수 있다(교사가 닫음, 교사의 학교 연결·약정 종료로 닫힘, 학교 보관·학년도 말 파기로 삭제). 그래서:
+
+- **배움잇다는 학생이 ati 버튼을 누를 때마다 `baeumLinkUpsert`로 한 번 확인한다**(3초 제한, 슬라이드 전체를 그대로 보냄). 제때 답이 없거나 이 수업과 무관한 거절(`BUSY`·`RATE_LIMITED`·`BAEUM_CONSENT_STALE`·`BAEUM_TEACHER_NOT_READY` 등)이면 가지고 있던 주소를 그대로 준다.
+- **닫힌 수업**: ATIMATH는 새 슬라이드가 없는 요청이어도 그 링크의 수업이 닫혀 있으면 링크를 닫고 `409 BAEUM_LINK_CLOSED`로 답한다. 한 번 닫힌 링크는 교사가 수업을 다시 열어도 닫힌 채다. 배움잇다는 새 `link.id`로 다시 만든다(새 수업).
+- **지워진 수업**: 수업과 함께 링크가 지워졌으면 ATIMATH는 같은 `link.id`로 새 수업을 만들어 200으로 답한다. 배움잇다는 응답의 `runId`·`participantId`·`entryUrl`·`dashboardUrl`·`slides`로 가진 값을 모두 바꾼다(이전 수업의 `screenId`를 남기지 않는다).
+- **다시 쓸 수 없는 링크**: `409 BAEUM_BAD_REQUEST`(다른 교사의 링크, 다른 `studentToken`)는 몇 번을 보내도 같다. 배움잇다는 `baeumLinkClose(revoked)`로 그 수업을 닫고 새 `link.id`로 다시 만든다. `400 BAEUM_BAD_REQUEST`(형식 오류)는 여기에 해당하지 않는다.
+- **새 수업의 필기**: 새 수업은(새 링크든 같은 링크든) 빈 풀이 노트와 1부터 다시 세는 `seq`로 시작한다. 배움잇다는 6-1의 '주고받은 획'과 마지막 `seq`를 **수업마다**(`linkId`+`runId`) 따로 기억한다. 그래서 새 수업의 첫 `open`은 배움잇다 노트에서 아무것도 지우지 않고, 응답으로 학생의 이전 필기를 받아 이어서 쓴다.
+
+열린 결정(사용자): 교사가 ATIMATH에서 닫은 수업을 "닫으면 끝(다시 누르면 새 수업)"으로 둘지, "다시 열면 이어서"로 바꿀지. 위 내용은 앞의 것이다.
+
 ## 5. 학생 입장 (AM 새 화면)
 
 - 배움잇다가 학생에게 주는 주소: `entryUrl + "#t=" + studentToken + "&s=" + screenId + "&c=" + receiptCode`

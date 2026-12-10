@@ -127,8 +127,9 @@ export async function atiLinkUpsert(
   teacher: AtiTeacherIdent,
   consent: { confirmed: true; version: string; at: string } | null,
   link: AtiLinkUpsertInput,
+  timeoutMs?: number,
 ): Promise<AtiLinkUpsertResult> {
-  const data = await callAtimath<Record<string, unknown>>(env, 'baeumLinkUpsert', { teacher, ...(consent ? { consent } : {}), link });
+  const data = await callAtimath<Record<string, unknown>>(env, 'baeumLinkUpsert', { teacher, ...(consent ? { consent } : {}), link }, timeoutMs);
   const slides: AtiLinkUpsertResult['slides'] = {};
   for (const [noteKey, raw] of Object.entries((data.slides ?? {}) as Record<string, unknown>)) {
     const s = (raw ?? {}) as Record<string, unknown>;

@@ -74,7 +74,8 @@ describe('with the link on', () => {
     expect(opened.status).toBe(200);
     const { url } = (await opened.json()) as { url: string };
     expect(url).toMatch(new RegExp(`^https://atimath\\.app/mini/baeum/run-${sent.id.slice(0, 8)}#t=[0-9a-f]{64}&s=screen-0&c=${receipt.shareToken}$`));
-    expect(be.atimath.calls).toHaveLength(1); // the run was already there
+    // The run was already there: the press only asked ATIMATH whether it still is.
+    expect(be.atimath.calls.map((c) => c.action)).toEqual(['baeumLinkUpsert', 'baeumLinkUpsert']);
 
     // 3. ATIMATH pushes the student's ink and then the submission; both land in the receipt's note.
     const api = `/api/integrations/ati/v1/links/${sent.id}`;
@@ -132,6 +133,43 @@ describe('with the link on', () => {
     expect(reopened.strokes.map((x) => x.id).sort()).toEqual(['pen-a', 'pen-b', 'pen-c']);
     // The closed link is answered 410, so ATIMATH stops sending for it.
     expect((await signed(be, `/api/integrations/ati/v1/links/${L1}/notes/problem/ink`, { mode: 'save', seq: 13, strokes: [] })).status).toBe(410);
+  });
+
+  it('a run ATIMATH made again under the same link starts over too: the note here is not emptied', async () => {
+    const be = setup();
+    const issued = await issue(be, { caseId: CASE, stage: 'scan', snapshot: snapshot('scan', { problemText: '핵심 문제' }), memoEnabled: true, atiEnabled: true });
+    const receipt = (await issued.json()) as { shareToken: string };
+    const L1 = be.tables.ati_links[0].id as string;
+    const api = `/api/integrations/ati/v1/links/${L1}/notes/problem/ink`;
+    const pen = (id: string, x: number) => ({ id, tool: 'pen', color: '#111111', width: 3, points: [{ x, y: 100 }, { x: x + 80, y: 160 }], author: 'student' });
+    expect((await signed(be, api, { mode: 'save', seq: 12, strokes: [pen('pen-a', 100), pen('pen-b', 300)] })).status).toBe(200);
+
+    // ATIMATH deleted the run and, at the student's next press, makes it again under the same link id.
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert'
+        ? {
+            status: 200,
+            body: {
+              data: {
+                linkId: L1,
+                runId: 'run-remade',
+                activityId: 'act-2',
+                participantId: 'part-9',
+                entryUrl: 'https://atimath.app/mini/baeum/run-remade',
+                dashboardUrl: 'https://atimath.app/mini/runs/run-remade/dashboard',
+                slides: { problem: { screenId: 'screen-new', index: 0, created: true, dashboardUrl: 'https://atimath.app/mini/runs/run-remade/dashboard?view=student&screen=screen-new&student=part-9' } },
+              },
+            },
+          }
+        : undefined;
+    const pressed = await call(be, `/api/public/receipts/${receipt.shareToken}/ati/open`, { method: 'POST', body: JSON.stringify({ item: 'problem' }) });
+    expect(((await pressed.json()) as { url: string }).url).toContain('/mini/baeum/run-remade#');
+
+    // The new run is empty and counts from 1 again, under the SAME link id.
+    const opened = await signed(be, api, { mode: 'open', seq: 1, strokes: [] });
+    const answer = (await opened.json()) as { strokes: Array<{ id: string }> };
+    expect(answer.strokes.map((x) => x.id).sort()).toEqual(['pen-a', 'pen-b']);
+    expect((await signed(be, api, { mode: 'save', seq: 2, strokes: answer.strokes })).status).toBe(200);
   });
 
   it('issues the receipt even when ATIMATH cannot be reached, and says so', async () => {

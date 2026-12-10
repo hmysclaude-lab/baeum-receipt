@@ -421,7 +421,111 @@ describe('student: the ati button', () => {
     const sUrl = ((await (await open(be, s.share_token, { item: 'problem' })).json()) as { url: string }).url;
     expect(sUrl.split('#')[0]).toBe(url.split('#')[0]);
     expect(new URLSearchParams(sUrl.split('#')[1]).get('s')).toBe('screen-0');
-    expect(upserts(be)).toHaveLength(1);
+    // The first press made the run; the second only asked ATIMATH whether it is still there, and wrote nothing.
+    expect(upserts(be)).toHaveLength(2);
+    expect(be.requests.filter((q) => q.method === 'PATCH' && q.url.includes('/ati_links')).length).toBe(1);
+  });
+
+  it('asks ATIMATH at every press: a run closed there is replaced, a run made again there is followed', async () => {
+    const be = setup();
+    const s = receipt('scan', { problemText: 'P' });
+    be.tables.receipts.push(s);
+    await ensureAtiLink(env(be), TEACHER, { caseId: CASE }); // made when the receipt was issued
+    const L1 = be.tables.ati_links[0].id as string;
+    const press = async () => {
+      const res = await open(be, s.share_token);
+      return { status: res.status, url: ((await res.json()) as { url?: string }).url ?? '' };
+    };
+    const first = await press();
+    expect(first.url).toContain(`/mini/baeum/run-${L1.slice(0, 8)}#`);
+
+    // ATIMATH deleted the run (school archived, end of the school year) and makes it again under the same link:
+    // new run, new participant, new screens. The address and every slide we hold are replaced.
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert'
+        ? {
+            status: 200,
+            body: {
+              data: {
+                linkId: L1,
+                runId: 'run-remade',
+                activityId: 'act-2',
+                participantId: 'part-9',
+                entryUrl: 'https://atimath.app/mini/baeum/run-remade',
+                dashboardUrl: 'https://atimath.app/mini/runs/run-remade/dashboard',
+                slides: { problem: { screenId: 'screen-new', index: 0, created: true, dashboardUrl: 'https://atimath.app/mini/runs/run-remade/dashboard?view=student&screen=screen-new&student=part-9' } },
+              },
+            },
+          }
+        : undefined;
+    const second = await press();
+    expect(second.url).toMatch(/^https:\/\/atimath\.app\/mini\/baeum\/run-remade#t=[0-9a-f]{64}&s=screen-new&c=/);
+    expect(be.tables.ati_links[0]).toMatchObject({ id: L1, status: 'active', am_run_id: 'run-remade', am_participant_id: 'part-9', slides: { problem: { screenId: 'screen-new' } } });
+
+    // The teacher closed the run in ATIMATH: that link is over. A new one is made at once, so the student is
+    // not sent back to a closed lesson.
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert' && (call.body.link as { id: string }).id === L1 ? { status: 409, body: { error: { code: 'BAEUM_LINK_CLOSED', message: 'closed' } } } : undefined;
+    const third = await press();
+    expect(third.status).toBe(200);
+    expect(be.tables.ati_links.map((l) => l.status)).toEqual(['closed', 'active']);
+    expect(third.url).toContain(`/mini/baeum/run-${(be.tables.ati_links[1].id as string).slice(0, 8)}#`);
+  });
+
+  it('hands out the address it has when ATIMATH cannot be asked or says something that is not about this run', async () => {
+    const be = setup();
+    const s = receipt('scan', { problemText: 'P' });
+    be.tables.receipts.push(s);
+    await ensureAtiLink(env(be), TEACHER, { caseId: CASE });
+    const before = JSON.stringify(be.tables.ati_links[0]);
+    const expected = `/mini/baeum/run-${(be.tables.ati_links[0].id as string).slice(0, 8)}#`;
+    for (const refusal of [
+      { status: 503, body: { error: { code: 'BUSY', message: 'busy' } } },
+      { status: 429, body: { error: { code: 'RATE_LIMITED', message: 'slow down' } } },
+      { status: 409, body: { error: { code: 'BAEUM_CONSENT_STALE', message: 'new text' } } },
+      { status: 403, body: { error: { code: 'BAEUM_TEACHER_NOT_READY', message: 'terms' } } },
+      { status: 400, body: { error: { code: 'BAEUM_BAD_REQUEST', message: 'format' } } },
+      { status: 200, body: { nothing: true } },
+    ]) {
+      be.atimath.respond = () => refusal;
+      const res = await open(be, s.share_token);
+      expect([refusal.status, res.status]).toEqual([refusal.status, 200]);
+      expect(((await res.json()) as { url: string }).url).toContain(expected);
+    }
+    expect(JSON.stringify(be.tables.ati_links[0])).toBe(before); // still the working link, nothing written on it
+  });
+
+  it('leaves a link ATIMATH will never take again (another account, another token) and makes a new one', async () => {
+    const be = setup();
+    const s = receipt('scan', { problemText: 'P' });
+    be.tables.receipts.push(s);
+    await ensureAtiLink(env(be), TEACHER, { caseId: CASE });
+    const L1 = be.tables.ati_links[0].id as string;
+    // The teacher has linked another ATIMATH account since: ATIMATH answers 409 for the old link, every time.
+    be.atimath.respond = (call) =>
+      call.action === 'baeumLinkUpsert' && (call.body.link as { id: string }).id === L1 ? { status: 409, body: { error: { code: 'BAEUM_BAD_REQUEST', message: '다른 교사의 링크입니다.' } } } : undefined;
+    const res = await open(be, s.share_token);
+    expect(res.status).toBe(200);
+    expect(be.tables.ati_links.map((l) => l.status)).toEqual(['closed', 'active']);
+    // The old run is closed in ATIMATH as well, so nobody keeps writing where 배움잇다 no longer looks.
+    expect(be.atimath.calls.filter((c) => c.action === 'baeumLinkClose').map((c) => c.body)).toEqual([{ action: 'baeumLinkClose', linkId: L1, reason: 'revoked' }]);
+    expect(((await res.json()) as { url: string }).url).toContain(`/mini/baeum/run-${(be.tables.ati_links[1].id as string).slice(0, 8)}#`);
+  });
+
+  it('lets a whole class press at once from one school address, and one receipt only so often', async () => {
+    const be = setup();
+    const many = Array.from({ length: 4 }, (_, i) => receipt('scan', { problemText: 'P' }, { id: `22222222-0000-4000-8000-00000000000${i}`, case_id: null, live_scope: 'receipt', share_token: `C${i}C${i}C${i}` }));
+    be.tables.receipts.push(...many);
+    const from = (token: string) =>
+      handlePublicAtiOpen(new Request(`https://re.atimath.app/api/public/receipts/${token}/ati/open`, { method: 'POST', headers: { 'CF-Connecting-IP': '203.0.113.77' } }), env(be), token);
+    const statuses: number[] = [];
+    for (let round = 0; round < 10; round += 1) for (const r of many) statuses.push((await from(r.share_token)).status);
+    expect(statuses.filter((x) => x === 200)).toHaveLength(40); // 40 presses in one minute from one address
+    // One receipt belongs to one student: more than 12 presses a minute is not a student.
+    expect((await from(many[0].share_token)).status).toBe(200);
+    expect((await from(many[0].share_token)).status).toBe(200);
+    expect((await from(many[0].share_token)).status).toBe(429);
+    expect((await from(many[1].share_token)).status).toBe(200);
   });
 
   it('shows no button and opens nothing when the receipt, the teacher or the operator has it off', async () => {

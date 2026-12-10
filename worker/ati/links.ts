@@ -211,17 +211,45 @@ function failureOf(err: unknown): AtiEnsureResult {
 /** Title and alias leave through `atiText` too (see config.ts). */
 const clip = atiText;
 
+export interface AtiEnsureOptions {
+  /**
+   * Ask ATIMATH even when nothing is missing here. Set when the student presses the ati button: a run can end
+   * on ATIMATH's side without a word to us (the teacher closes it there, or it is deleted with its school or
+   * school year), and the address we hold would then lead nowhere. ATIMATH answers with the run to use: the
+   * same one, one it made again under this link, or "closed" (then a new link is made). If it cannot be asked
+   * in time, the address we hold is given out as before.
+   */
+  verify?: boolean;
+  /** Internal: this call already replaced a link once. */
+  retried?: boolean;
+}
+
+/** A check must not keep a student waiting: ATIMATH itself gives its side of an `open` three seconds. */
+const VERIFY_TIMEOUT_MS = 3_000;
+
+type AtiLinkFacts = Pick<AtiLinkRow, 'am_run_id' | 'am_participant_id' | 'entry_url' | 'dashboard_url' | 'slides'>;
+
+/** True when ATIMATH's answer says nothing we do not already hold (the usual press: no write needed). */
+function sameLinkFacts(link: AtiLinkRow, next: AtiLinkFacts): boolean {
+  if (link.status !== 'active' || (link.last_error ?? null) !== null) return false;
+  if (link.am_run_id !== next.am_run_id || link.am_participant_id !== next.am_participant_id) return false;
+  if (link.entry_url !== next.entry_url || link.dashboard_url !== next.dashboard_url) return false;
+  const held = link.slides ?? {};
+  const keys = Object.keys(held);
+  return keys.length === Object.keys(next.slides).length && keys.every((k) => held[k].screenId === next.slides[k]?.screenId && held[k].dashboardUrl === next.slides[k]?.dashboardUrl);
+}
+
 /**
  * Makes sure ATIMATH has a run for this unit with a slide for every note its receipts show. Calls ATIMATH only
- * when something is missing; an up-to-date link costs two small reads.
+ * when something is missing (an up-to-date link costs two small reads), or when `verify` asks for it.
  */
-export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: AtiUnit, retried = false): Promise<AtiEnsureResult> {
+export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: AtiUnit, opts: AtiEnsureOptions = {}): Promise<AtiEnsureResult> {
   const settings = await loadAtiSettings(env, teacherId);
   if (!settings?.enabled) return fail('off');
   const receipts = await loadUnitReceipts(env, unit);
   if (!receipts.length) return fail('no_receipts');
 
-  let link = await findOpenLink(env, unit);
+  const existing = await findOpenLink(env, unit);
   const sources: AtiSourceReceipt[] = receipts.map((r) => ({
     id: r.id,
     createdAt: r.created_at,
@@ -229,66 +257,87 @@ export async function ensureAtiLink(env: AtiWorkerEnv, teacherId: string, unit: 
     answerKey: r.answer_key,
     notes: buildRoomMeta(r).notes ?? {},
   }));
-  const plan = buildAtiSlides(sources, Object.keys(link?.slides ?? {}));
+  const plan = buildAtiSlides(sources, Object.keys(existing?.slides ?? {}));
   if (!plan.slides.length) return fail('no_receipts');
 
-  if (!link) link = await createLink(env, teacherId, unit);
-  if (!link) return fail('unavailable');
-  const token = await openAtiSecret(link.student_token_sealed, env.KEY_ENCRYPTION_SECRET, 'student-token', link.id);
+  const current = existing ?? (await createLink(env, teacherId, unit));
+  if (!current) return fail('unavailable');
+  const token = await openAtiSecret(current.student_token_sealed, env.KEY_ENCRYPTION_SECRET, 'student-token', current.id);
   if (!token) return fail('unavailable');
-  if (link.status === 'active' && link.entry_url && plan.slides.every((s) => link?.slides?.[s.noteKey])) {
-    return { ok: true, link, token, receipts, omitted: plan.omitted };
-  }
+  const upToDate = current.status === 'active' && Boolean(current.entry_url) && plan.slides.every((s) => current.slides?.[s.noteKey]);
+  // What is given out when ATIMATH only had to be asked and could not answer, or answered about something else.
+  const asIs: AtiEnsureResult | null = upToDate ? { ok: true, link: current, token, receipts, omitted: plan.omitted } : null;
+  if (asIs && !opts.verify) return asIs;
 
   const ident = await teacherIdent(env, settings, teacherId);
-  if (!ident) return fail('no_account');
+  if (!ident) return asIs ?? fail('no_account');
   const consent =
     settings.consent_version && settings.consent_at
       ? ({ confirmed: true, version: settings.consent_version, at: new Date(settings.consent_at).toISOString() } as const)
       : null;
-  if (!consent && ident.mode === 'google') return fail('consent');
+  if (!consent && ident.mode === 'google') return asIs ?? fail('consent');
 
   const first = receipts[0];
   const snap = (first.snapshot || {}) as { unitLabel?: unknown; title?: unknown; studentLabel?: unknown };
   const expiresAt = receipts.map((r) => r.expires_at).sort().at(-1) as string;
   const input = {
-    id: link.id,
+    id: current.id,
     title: clip(first.unit_label, ATI_LIMITS.title) || clip(snap.unitLabel, ATI_LIMITS.title) || clip(snap.title, ATI_LIMITS.title) || '질문 영수증',
     student: { alias: clip(first.student_label, ATI_LIMITS.alias) || clip(snap.studentLabel, ATI_LIMITS.alias) || '학생', number: '' },
     studentToken: token,
     expiresAt,
     slides: plan.slides,
   };
+  const timeoutMs = asIs ? VERIFY_TIMEOUT_MS : undefined;
   try {
     let made;
     try {
-      made = await atiLinkUpsert(env, ident, consent, input);
+      made = await atiLinkUpsert(env, ident, consent, input, timeoutMs);
     } catch (err) {
       // A link key carries its own, current confirmation in ATIMATH. An older confirmation stored here (from
       // the time before the key) must not stand in its way: ask again without ours.
       if (!(err instanceof AtiError && err.code === 'BAEUM_CONSENT_STALE' && ident.mode === 'key' && consent)) throw err;
-      made = await atiLinkUpsert(env, ident, null, input);
+      made = await atiLinkUpsert(env, ident, null, input, timeoutMs);
     }
-    const slides: Record<string, AtiLinkSlide> = { ...(link.slides ?? {}) };
+    // ATIMATH makes the run again under the same link when the old one was deleted there: then every screen is
+    // new, and nothing we held about the old run's slides may stay.
+    const sameRun = !current.am_run_id || current.am_run_id === made.runId;
+    const slides: Record<string, AtiLinkSlide> = sameRun ? { ...(current.slides ?? {}) } : {};
     for (const [noteKey, s] of Object.entries(made.slides)) slides[noteKey] = { screenId: s.screenId, dashboardUrl: s.dashboardUrl };
-    const saved = await patchLink(env, link.id, {
-      status: 'active',
-      am_run_id: made.runId,
-      am_participant_id: made.participantId,
-      entry_url: made.entryUrl,
-      dashboard_url: made.dashboardUrl,
-      slides,
-      last_error: null,
-    });
-    return saved ? { ok: true, link: saved, token, receipts, omitted: plan.omitted } : fail('unavailable');
+    const facts: AtiLinkFacts = { am_run_id: made.runId, am_participant_id: made.participantId, entry_url: made.entryUrl, dashboard_url: made.dashboardUrl, slides };
+    if (asIs && sameLinkFacts(current, facts)) return asIs;
+    const saved = await patchLink(env, current.id, { status: 'active', ...facts, last_error: null });
+    return saved ? { ok: true, link: saved, token, receipts, omitted: plan.omitted } : (asIs ?? fail('unavailable'));
   } catch (err) {
     const code = err instanceof AtiError ? err.code : 'ERROR';
-    if (code === 'BAEUM_LINK_CLOSED' && !retried) {
-      // ATIMATH closed this run (or we asked it to): start a fresh link for the unit.
-      await patchLink(env, link.id, { status: 'closed', last_error: code });
-      return ensureAtiLink(env, teacherId, unit, true);
+    // Two answers mean this link will never work again, whatever we send:
+    // - ATIMATH closed the run (or we asked it to);
+    // - the link belongs to another ATIMATH account (the teacher linked a different one since) or to another
+    //   token: ATIMATH answers 409 BAEUM_BAD_REQUEST, every time.
+    // Either way the unit gets a fresh link (once per call). The note here keeps the student's work and gives
+    // it to the new run at its first open.
+    const closedThere = code === 'BAEUM_LINK_CLOSED';
+    const notOurs = err instanceof AtiError && err.code === 'BAEUM_BAD_REQUEST' && err.status === 409;
+    if ((closedThere || notOurs) && !opts.retried) {
+      let lastError: string = code;
+      if (notOurs) {
+        // Still open in ATIMATH: close it there too, so nobody keeps writing where we no longer look.
+        try {
+          await atiLinkClose(env, current.id, 'revoked');
+        } catch {
+          lastError = 'close_pending'; // the nightly sweep tells ATIMATH again
+        }
+      }
+      await patchLink(env, current.id, { status: 'closed', last_error: lastError });
+      return ensureAtiLink(env, teacherId, unit, { ...opts, retried: true });
     }
-    await patchLink(env, link.id, { last_error: code }).catch(() => null);
+    if (asIs) {
+      // Only a check, and it did not get an answer about this run (ATIMATH busy or unreachable, a new consent
+      // text, an account matter): the link we hold is not known to be broken.
+      console.warn('ati_verify_skipped', code);
+      return asIs;
+    }
+    await patchLink(env, current.id, { last_error: code }).catch(() => null);
     return failureOf(err);
   }
 }

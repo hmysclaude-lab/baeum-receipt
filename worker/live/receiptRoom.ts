@@ -55,7 +55,8 @@ type ReceiptRef = LiveRoomMeta;
 
 /**
  * What ATIMATH last had for one note, and the last push we accepted (docs/integration/ATI-BAEUM-LINK-v1.md).
- * It describes one ATIMATH run, so it carries the link it was learned from: see `externalInk`.
+ * It describes one ATIMATH run, so it carries the run it was learned from (`link`: link id and run id as the
+ * Worker names them): see `externalInk`.
  */
 interface ExtInkState {
   link?: string;
@@ -379,11 +380,11 @@ export class ReceiptRoom {
     const open = body?.mode === 'open';
     const keepIds = new Set(Array.isArray(body?.keepIds) ? body.keepIds.filter((id): id is string => typeof id === 'string').slice(0, 4_000) : []);
 
-    // A note outlives an ATIMATH run: the teacher may close the run there, or stop and start the link again,
-    // and the next link gets a new, empty run with its own counter. What the old run held says nothing about the
-    // new one, so a push from another link starts over. Without this the new run's first push ("I have nothing")
-    // would erase everything the old run had exchanged, and its saves would be refused as older than the old
-    // run's counter.
+    // A note outlives an ATIMATH run: the run may be closed or deleted there, or the link stopped and started
+    // again, and the next run is new and empty with its own counter. What the old run held says nothing about
+    // the new one, so a push from another run starts over. Without this the new run's first push ("I have
+    // nothing") would erase everything the old run had exchanged, and its saves would be refused as older than
+    // the old run's counter.
     const stored = await this.state.storage.get<ExtInkState>(`x:${note}`);
     const ext: ExtInkState = stored && (stored.link ?? '') === linkId ? stored : { seq: -1, known: {} };
     if (!open && seq <= ext.seq) return Response.json({ error: 'stale', rev: this.logCount[note] ?? 0 }, { status: 409 });
