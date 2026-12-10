@@ -22,6 +22,8 @@ export interface WorkerEnv {
   VERTEX_CREDITS_VALID_UNTIL?: string;
   // Tier 3: Personal API key HKDF + AES-256-GCM encryption master secret (>= 16 chars)
   KEY_ENCRYPTION_SECRET?: string;
+  // Public short-link origin for student receipts & QR codes (e.g. https://re.atimath.app)
+  PUBLIC_RECEIPT_ORIGIN?: string;
   // Quotas & photo retention
   OPERATOR_DAILY_CLAUDE_LIMIT?: string;
   OPERATOR_DAILY_VERTEX_LIMIT?: string;

@@ -1,10 +1,13 @@
 import {
+  AiTimeoutError,
   BadAiRequestError,
   IncompleteAiResponseError,
+  isAbortError,
   ProviderExhaustedError,
   type AiImageInput,
   type ProviderCallResult,
 } from './anthropic.ts';
+import { resolveVertexThinkingLevel, type VertexThinkingLevel } from '../../src/lib/aiFeatureProfiles.ts';
 
 /**
  * 구 계정(aimataihmys@gmail.com) Vertex 프로젝트·SA 회귀 차단 목록.
@@ -175,7 +178,7 @@ function buildVertexEndpoint(project: string, location: string, model: string): 
 }
 
 const VERTEX_BILLING_OR_QUOTA =
-  /RESOURCE_EXHAUSTED|BILLING_DISABLED|QUOTA_EXCEEDED|limit exceeded|billing account|free trial|insufficient.*credit/i;
+  /RESOURCE_EXHAUSTED|BILLING_DISABLED|QUOTA_EXCEEDED|limit exceeded|billing account|requires billing to be enabled|free trial|insufficient.*credit/i;
 const BAD_FINISH_REASONS = new Set(['MAX_TOKENS', 'SAFETY', 'RECITATION', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII']);
 
 async function callSingleVertexModel(params: {
@@ -203,7 +206,7 @@ async function callSingleVertexModel(params: {
   const generationConfig: Record<string, unknown> = {
     responseMimeType: 'application/json',
     temperature: 0.35,
-    maxOutputTokens: params.maxOutputTokens ?? 8192,
+    maxOutputTokens: params.maxOutputTokens ?? 16384,
   };
   if (params.thinkingLevel) {
     generationConfig.thinkingConfig = {
@@ -212,23 +215,29 @@ async function callSingleVertexModel(params: {
     };
   }
 
-  const effectiveTimeout = computeTimeout(params.timeoutMs ?? 60_000, params.deadlineMs);
+  const effectiveTimeout = computeTimeout(params.timeoutMs ?? 300_000, params.deadlineMs);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), effectiveTimeout);
   try {
-    const res = await fetch(buildVertexEndpoint(params.config.project, params.config.location, params.model), {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${params.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        systemInstruction: { role: 'system', parts: [{ text: params.system }] },
-        contents: [{ role: 'user', parts }],
-        generationConfig,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(buildVertexEndpoint(params.config.project, params.config.location, params.model), {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          Authorization: `Bearer ${params.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          systemInstruction: { role: 'system', parts: [{ text: params.system }] },
+          contents: [{ role: 'user', parts }],
+          generationConfig,
+        }),
+      });
+    } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) throw new AiTimeoutError('vertex', effectiveTimeout);
+      throw err;
+    }
 
     const data = (await res.json().catch(() => ({}))) as {
       candidates?: Array<{
@@ -237,12 +246,15 @@ async function callSingleVertexModel(params: {
       }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
       modelVersion?: string;
-      error?: { status?: string; message?: string };
+      error?: { status?: string; message?: string; details?: Array<{ reason?: string }> };
     };
 
     if (!res.ok) {
       const msg = data?.error?.message || `HTTP ${res.status}`;
       const st = data?.error?.status || '';
+      const detailReasons = Array.isArray(data?.error?.details)
+        ? data.error.details.map((d) => d?.reason || '').join(' ')
+        : '';
       // If thinkingLevel isn't accepted by the publisher model, step down XHIGH -> HIGH -> none
       if (res.status === 400 && params.thinkingLevel && /thinking/i.test(msg)) {
         return callSingleVertexModel({
@@ -257,13 +269,14 @@ async function callSingleVertexModel(params: {
       if (
         res.status === 429 ||
         st === 'RESOURCE_EXHAUSTED' ||
-        (res.status === 403 && VERTEX_BILLING_OR_QUOTA.test(`${st} ${msg}`))
+        (res.status === 403 && VERTEX_BILLING_OR_QUOTA.test(`${st} ${detailReasons} ${msg}`))
       ) {
         throw new ProviderExhaustedError('vertex', `Vertex AI 크레딧/한도 소진 (${res.status})`, res.status);
       }
       throw Object.assign(new Error(`Vertex AI 오류 (${res.status})`), { status: res.status });
     }
 
+    if (controller.signal.aborted) throw new AiTimeoutError('vertex', effectiveTimeout);
     const first = data.candidates?.[0];
     if (first?.finishReason && BAD_FINISH_REASONS.has(first.finishReason)) {
       throw new IncompleteAiResponseError('vertex', first.finishReason);
@@ -296,33 +309,39 @@ export async function callVertexGemini(params: {
   image?: AiImageInput | null;
   maxOutputTokens?: number;
   deadlineMs?: number;
+  /** Per-attempt cap; the waterfall passes the feature's attempt budget. */
+  timeoutMs?: number;
+  /** Feature thinking level (already capped by VERTEX_THINKING_LEVEL); omitted = env level. */
+  thinkingLevel?: VertexThinkingLevel;
 }): Promise<ProviderCallResult> {
   if (Date.now() >= params.config.creditCutoffMs) {
     throw new ProviderExhaustedError('vertex', 'Vertex AI 크레딧 사용 기한이 만료되었습니다.', 402);
   }
   const token = await getVertexAccessToken(params.config.sa, params.deadlineMs);
+  const primaryLevel = params.thinkingLevel ?? params.config.thinkingLevel;
   try {
     return await callSingleVertexModel({
       ...params,
       token,
       model: params.config.primaryModel,
-      thinkingLevel: params.config.thinkingLevel,
+      thinkingLevel: primaryLevel,
     });
   } catch (err) {
     if (err instanceof BadAiRequestError || err instanceof IncompleteAiResponseError) throw err;
     const status = (err as { status?: number }).status;
-    // Try sibling fallback model on per-model 429, timeout (undefined), 403/404 (model entitlement/unavailable), or 5xx
+    // Try sibling fallback model on per-model 429, 403/404 (model entitlement/unavailable), or 5xx — never on timeout (status === undefined)
     const retryable =
       err instanceof ProviderExhaustedError
         ? status === 429
-        : status === undefined || status === 403 || status === 404 || status >= 500;
+        : status === 429 || status === 403 || status === 404 || (status !== undefined && status >= 500);
     const fb = params.config.fallbackModel;
     if (!retryable || !fb || fb === params.config.primaryModel) throw err;
     return callSingleVertexModel({
       ...params,
       token,
       model: fb,
-      thinkingLevel: 'HIGH',
+      // Sibling model never thinks deeper than HIGH, nor deeper than the feature asked for.
+      thinkingLevel: params.thinkingLevel ? resolveVertexThinkingLevel(params.thinkingLevel, 'HIGH') : 'HIGH',
     });
   }
 }

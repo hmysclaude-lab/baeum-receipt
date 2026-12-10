@@ -20,13 +20,14 @@
   "vars": {
     "APP_ENV": "production",
     "MASTER_EMAILS": "hotdeli88@gmail.com",
+    "PUBLIC_RECEIPT_ORIGIN": "https://re.atimath.app",
     "ANTHROPIC_DEFAULT_MODEL": "claude-opus-5-5",
     "VERTEX_LOCATION": "global",
     "VERTEX_PRIMARY_MODEL": "gemini-4-neon",
     "VERTEX_THINKING_LEVEL": "XHIGH",
     "VERTEX_FALLBACK_MODEL": "gemini-4-hydrogen",
-    "OPERATOR_DAILY_CLAUDE_LIMIT": "0",
-    "OPERATOR_DAILY_VERTEX_LIMIT": "0",
+    "OPERATOR_DAILY_CLAUDE_LIMIT": "1000",
+    "OPERATOR_DAILY_VERTEX_LIMIT": "1000",
     "TEACHER_DAILY_FREE_LIMIT": "0",
     "DEFAULT_PHOTO_RETENTION_DAYS": "14"
   }

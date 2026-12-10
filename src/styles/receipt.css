@@ -201,6 +201,40 @@
   flex: none;
 }
 
+.receipt-code-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.receipt-code-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #4a5568;
+}
+
+.receipt-code-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #141923;
+  color: #ffffff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+}
+
+.receipt-short-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1d56b8;
+  word-break: break-all;
+  margin-top: 3px;
+}
+
 .receipt-foot {
   text-align: center;
   font-size: 12px;

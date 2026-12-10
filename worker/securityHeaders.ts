@@ -73,10 +73,13 @@ export function jsonResponse(
 }
 
 /**
- * Redacts 32-hex public receipt share tokens from paths and URIs before logging.
+ * Redacts public receipt share tokens (both 6-char short codes and legacy 32-hex tokens)
+ * from paths and URIs before logging.
  */
 export function redactPublicTokens(input: string): string {
-  return String(input ?? '').replace(/\/(r|api\/public\/receipts)\/[a-f0-9]{32}/gi, '/$1/[redacted]');
+  return String(input ?? '')
+    .replace(/\/(r|api\/public\/receipts)\/([a-f0-9]{32}|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})(?=$|[/?#])/gi, '/$1/[redacted]')
+    .replace(/(^|https?:\/\/[^/\s]+)\/((?=.*[2-9])[23456789A-HJ-NP-Z]{6})(?=$|[?#])/gi, '$1/[redacted]');
 }
 
 /**

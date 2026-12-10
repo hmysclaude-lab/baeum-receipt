@@ -43,7 +43,7 @@ if [[ "$MODE" == "--dry-run" ]]; then
   echo ""
   echo "DEPLOY GATE PASSED (dry-run). To deploy live:"
   echo "  1. npx wrangler login   (or export CLOUDFLARE_API_TOKEN & CLOUDFLARE_ACCOUNT_ID)"
-  echo "  2. Apply supabase/migrations/20261209_0001_initial_schema.sql to your dedicated Supabase project"
+  echo "  2. Apply all supabase/migrations/*.sql in order to your dedicated Supabase project"
   echo "  3. Set Worker secrets: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY, ALLOWED_TEACHER_EMAILS, ANTHROPIC_API_KEY, GOOGLE_VERTEX_SA_KEY, KEY_ENCRYPTION_SECRET"
   echo "  4. ./scripts/deploy-prod.sh --deploy"
   exit 0

@@ -62,10 +62,15 @@ export function PublicReceiptPage({ token }: { token: string }) {
     );
   }
 
+  const shortCode = /^[23456789A-HJ-NP-Z]{6}$/i.test(token) ? token.toUpperCase() : null;
+
   return (
     <main className="public-receipt-page">
-      <div style={{ maxWidth: 410, width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Badge label="학생용 질문 영수증" variant="info" />
+      <div style={{ maxWidth: 410, width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Badge label="학생용 질문 영수증" variant="info" />
+          {shortCode && <span className="receipt-code-pill" aria-label={`영수증 코드 ${shortCode}`}>{shortCode}</span>}
+        </div>
         <Button label="인쇄" variant="secondary" size="lg" icon={<Printer size={15} />} onClick={() => window.print()} />
       </div>
 

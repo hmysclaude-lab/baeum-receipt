@@ -12,6 +12,7 @@ import {
   SHARED_SYSTEM_PROMPT,
 } from '../ai/prompts.ts';
 import {
+  AiUpstreamUnavailableError,
   getAiProviderStatus,
   PersonalKeyFailedError,
   PersonalKeyRequiredError,
@@ -63,6 +64,7 @@ export async function handleAiRoute(
   request: Request,
   env: WorkerEnv,
   subpath: string,
+  waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<Response> {
   let user;
   try {
@@ -140,6 +142,8 @@ export async function handleAiRoute(
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
         image,
+        maxTokens: 12288,
+        waitUntil,
       });
       return jsonResponse({ result: data, meta });
     }
@@ -165,6 +169,8 @@ export async function handleAiRoute(
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
         image,
+        maxTokens: 12288,
+        waitUntil,
       });
       return jsonResponse({ result: data, meta });
     }
@@ -190,6 +196,8 @@ export async function handleAiRoute(
         feature: 'feedback',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
+        maxTokens: 12288,
+        waitUntil,
       });
       return jsonResponse({ result: data, meta });
     }
@@ -209,6 +217,8 @@ export async function handleAiRoute(
         feature: 'simpler_question',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
+        maxTokens: 12288,
+        waitUntil,
       });
       return jsonResponse({ result: data, meta });
     }
@@ -246,7 +256,8 @@ export async function handleAiRoute(
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
         image,
-        maxTokens: 8192,
+        maxTokens: 16384,
+        waitUntil,
       });
 
       // Server-side deterministic verification: gateFigure + figureRevealsAnswer + BigInt verifyCalculationExpr
@@ -308,6 +319,16 @@ export async function handleAiRoute(
     }
     if (err instanceof BadAiRequestError) {
       return jsonResponse({ error: err.message }, err.status === 413 ? 413 : 400);
+    }
+    if (err instanceof AiUpstreamUnavailableError) {
+      return jsonResponse(
+        {
+          code: 'AI_UPSTREAM_TIMEOUT',
+          error: err.message,
+          retryable: true,
+        },
+        504,
+      );
     }
     if (err instanceof PersonalKeyRequiredError) {
       return jsonResponse(

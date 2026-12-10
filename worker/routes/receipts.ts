@@ -11,11 +11,52 @@ import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
 
-const TOKEN_RE = /^[a-f0-9]{32}$/i;
+const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const SHORT_CODE_RE = /^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/i;
+const LEGACY_TOKEN_RE = /^[a-f0-9]{32}$/i;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const COLOR_RE = /^#[0-9a-f]{3,8}$/i;
 const VALID_STAGES: ReadonlySet<string> = new Set(['scan', 'express', 'feedback', 'reflect']);
 const MAX_RECEIPT_BODY_BYTES = 64_000;
+
+export function normalizeReceiptToken(raw: string): string | null {
+  const cleaned = String(raw || '').trim();
+  if (SHORT_CODE_RE.test(cleaned)) return cleaned.toUpperCase();
+  if (LEGACY_TOKEN_RE.test(cleaned)) return cleaned.toLowerCase();
+  return null;
+}
+
+export function generateShortReceiptCode(): string {
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const bytes = crypto.getRandomValues(new Uint8Array(6));
+    let code = '';
+    for (let i = 0; i < 6; i += 1) {
+      code += SHORT_CODE_ALPHABET[bytes[i] & 31];
+    }
+    if (SHORT_CODE_RE.test(code)) return code;
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(5));
+  let tail = '';
+  for (let i = 0; i < 5; i += 1) tail += SHORT_CODE_ALPHABET[bytes[i] & 31];
+  return `7${tail}`;
+}
+
+export function resolvePublicReceiptOrigin(request: Request, env: WorkerEnv): string {
+  const reqOrigin = new URL(request.url).origin;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(reqOrigin)) {
+    return reqOrigin;
+  }
+  const configured = (env.PUBLIC_RECEIPT_ORIGIN || '').trim().replace(/\/+$/, '');
+  if (/^https:\/\/[a-z0-9.-]+$/i.test(configured)) {
+    return configured;
+  }
+  return reqOrigin;
+}
+
+export function buildShortReceiptUrl(origin: string, token: string): string {
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  return SHORT_CODE_RE.test(token) ? `${cleanOrigin}/${token.toUpperCase()}` : `${cleanOrigin}/r/${token}`;
+}
 
 function safeStr(v: unknown, max: number): string {
   return typeof v === 'string' ? v.slice(0, max) : '';
@@ -179,9 +220,10 @@ const PUBLIC_RECEIPT_HEADERS = {
 export async function handlePublicReceiptRoute(
   request: Request,
   env: WorkerEnv,
-  token: string,
+  rawToken: string,
 ): Promise<Response> {
-  if (!TOKEN_RE.test(token)) {
+  const token = normalizeReceiptToken(rawToken);
+  if (!token) {
     return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400, PUBLIC_RECEIPT_HEADERS);
   }
   if (!hasSupabaseConfig(env)) {
@@ -402,22 +444,28 @@ export async function handleTeacherReceiptsRoute(
 
     const expireDays = Math.max(1, Math.min(30, Math.round(Number(body.expireDays) || 30)));
     const expiresAt = new Date(Date.now() + expireDays * 86400_000).toISOString();
-    const res = await sbAdminFetch(env, '/rest/v1/receipts', {
-      method: 'POST',
-      headers: { Prefer: 'return=representation' },
-      body: JSON.stringify({
-        case_id: verifiedCaseId,
-        teacher_id: user.id,
-        serial_no: serialNo,
-        stage,
-        student_label: safeSnapshot.studentLabel,
-        unit_label: safeSnapshot.unitLabel,
-        snapshot: safeSnapshot,
-        share_enabled: true,
-        expires_at: expiresAt,
-      }),
-    });
-    if (!res.ok) return jsonResponse({ error: '영수증 발급 저장에 실패했습니다.' }, 500);
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const shareToken = generateShortReceiptCode();
+      res = await sbAdminFetch(env, '/rest/v1/receipts', {
+        method: 'POST',
+        headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({
+          case_id: verifiedCaseId,
+          teacher_id: user.id,
+          share_token: shareToken,
+          serial_no: serialNo,
+          stage,
+          student_label: safeSnapshot.studentLabel,
+          unit_label: safeSnapshot.unitLabel,
+          snapshot: safeSnapshot,
+          share_enabled: true,
+          expires_at: expiresAt,
+        }),
+      });
+      if (res.ok || res.status !== 409) break;
+    }
+    if (!res || !res.ok) return jsonResponse({ error: '영수증 발급 저장에 실패했습니다.' }, 500);
     const rows = (await res.json()) as Array<{
       id: string;
       share_token: string;
@@ -427,11 +475,11 @@ export async function handleTeacherReceiptsRoute(
       created_at: string;
     }>;
     const r = rows[0];
-    const origin = new URL(request.url).origin;
+    const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({
       id: r.id,
       shareToken: r.share_token,
-      shareUrl: `${origin}/r/${r.share_token}`,
+      shareUrl: buildShortReceiptUrl(origin, r.share_token),
       serialNo: r.serial_no,
       stage: r.stage,
       snapshot: safeSnapshot,
@@ -449,21 +497,24 @@ export async function handleTeacherReceiptsRoute(
       return jsonResponse({ error: 'shareEnabled(boolean) 값이 필요합니다.' }, 400);
     }
     // When re-enabling a previously revoked share link, rotate share_token so any leaked URL stays dead.
-    const patchPayload: Record<string, unknown> = { share_enabled: body.shareEnabled };
-    if (body.shareEnabled) {
-      patchPayload.share_token = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-        b.toString(16).padStart(2, '0'),
-      ).join('');
+    let res: Response | null = null;
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const patchPayload: Record<string, unknown> = { share_enabled: body.shareEnabled };
+      if (body.shareEnabled) {
+        patchPayload.share_token = generateShortReceiptCode();
+      }
+      res = await sbAdminFetch(
+        env,
+        `/rest/v1/receipts?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,share_enabled,share_token`,
+        {
+          method: 'PATCH',
+          headers: { Prefer: 'return=representation' },
+          body: JSON.stringify(patchPayload),
+        },
+      );
+      if (res.ok || res.status !== 409) break;
     }
-    const res = await sbAdminFetch(
-      env,
-      `/rest/v1/receipts?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id,share_enabled,share_token`,
-      {
-        method: 'PATCH',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify(patchPayload),
-      },
-    );
+    if (!res) return jsonResponse({ error: '영수증 상태 변경에 실패했습니다.' }, 500);
     const rows = (await res.json().catch(() => [])) as Array<{
       id: string;
       share_enabled: boolean;
@@ -472,13 +523,13 @@ export async function handleTeacherReceiptsRoute(
     if (!res.ok || !rows.length) {
       return jsonResponse({ error: '영수증을 찾을 수 없습니다.' }, 404);
     }
-    const origin = new URL(request.url).origin;
+    const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({
       ok: true,
       id: rows[0].id,
       shareEnabled: rows[0].share_enabled,
       ...(rows[0].share_enabled
-        ? { shareToken: rows[0].share_token, shareUrl: `${origin}/r/${rows[0].share_token}` }
+        ? { shareToken: rows[0].share_token, shareUrl: buildShortReceiptUrl(origin, rows[0].share_token) }
         : {}),
     });
   }

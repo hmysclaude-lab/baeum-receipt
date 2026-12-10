@@ -63,17 +63,18 @@ async function runChecks() {
     assert((r.headers.get('location') || '').endsWith('/'), 'bad redirect location');
   });
 
-  await check('GET /r/<32hex> -> 200 HTML with no-store, noindex, Referrer-Policy: no-referrer', async () => {
-    const token = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
-    const r = await fetch(`${BASE}/r/${token}`);
-    assert(r.status === 200, `expected 200, got ${r.status}`);
-    assert(r.headers.get('cache-control') === 'no-store', `expected no-store, got ${r.headers.get('cache-control')}`);
-    assert((r.headers.get('x-robots-tag') || '').includes('noindex'), 'missing X-Robots-Tag noindex');
-    assert(r.headers.get('referrer-policy') === 'no-referrer', 'missing Referrer-Policy: no-referrer');
+  await check('GET /K7M4P9, /r/K7M4P9 & /r/<32hex> -> 200 HTML with no-store, noindex, Referrer-Policy: no-referrer', async () => {
+    for (const p of ['/K7M4P9', '/r/K7M4P9', '/r/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4']) {
+      const r = await fetch(`${BASE}${p}`);
+      assert(r.status === 200, `expected 200 for ${p}, got ${r.status}`);
+      assert(r.headers.get('cache-control') === 'no-store', `expected no-store for ${p}, got ${r.headers.get('cache-control')}`);
+      assert((r.headers.get('x-robots-tag') || '').includes('noindex'), `missing X-Robots-Tag noindex for ${p}`);
+      assert(r.headers.get('referrer-policy') === 'no-referrer', `missing Referrer-Policy: no-referrer for ${p}`);
+    }
   });
 
-  await check('Fail-closed 404 on unknown SPA paths & dot-paths (.js, .json, .map, .php, /r/short) (C4)', async () => {
-    for (const p of ['/missing.js', '/data/nope.json', '/app.js.map', '/wp-login.php', '/unknown-route', '/r/shorttoken']) {
+  await check('Fail-closed 404 on unknown SPA paths, 6-letter words without digits, & dot-paths (C4)', async () => {
+    for (const p of ['/missing.js', '/data/nope.json', '/app.js.map', '/wp-login.php', '/unknown-route', '/assets', '/status', '/r/shorttoken']) {
       const r = await fetch(`${BASE}${p}`);
       assert(r.status === 404, `expected 404 for ${p}, got ${r.status}`);
       assert(r.headers.get('cache-control') === 'no-store', `expected no-store for 404 ${p}`);

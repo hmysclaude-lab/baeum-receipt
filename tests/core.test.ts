@@ -2,8 +2,9 @@ import { describe, expect, it, vi, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractAndParseJson } from '../worker/ai/jsonRepair.ts';
-import { parseServiceAccountJson, parseVertexEnvConfig } from '../worker/ai/vertex.ts';
+import { callVertexGemini, parseServiceAccountJson, parseVertexEnvConfig } from '../worker/ai/vertex.ts';
 import {
+  AiUpstreamUnavailableError,
   getAiProviderStatus,
   PersonalKeyFailedError,
   PersonalKeyRequiredError,
@@ -12,7 +13,8 @@ import {
   ServiceDependencyError,
   toClientSafeFallbackCodes,
 } from '../worker/ai/waterfall.ts';
-import { BadAiRequestError, IncompleteAiResponseError } from '../worker/ai/anthropic.ts';
+import { sweepAbandonedReservations } from '../worker/index.ts';
+import { BadAiRequestError, IncompleteAiResponseError, ProviderExhaustedError } from '../worker/ai/anthropic.ts';
 import {
   AuthServiceUnavailableError,
   decryptPersonalKey,
@@ -20,11 +22,23 @@ import {
   verifyTeacherAuth,
 } from '../worker/auth.ts';
 import { detectImageMime, safeStoragePath } from '../worker/routes/photos.ts';
-import { pickStudentSafeSnapshot } from '../worker/routes/receipts.ts';
+import {
+  buildShortReceiptUrl,
+  generateShortReceiptCode,
+  normalizeReceiptToken,
+  pickStudentSafeSnapshot,
+  resolvePublicReceiptOrigin,
+} from '../worker/routes/receipts.ts';
 import { handleAiRoute } from '../worker/routes/ai.ts';
 import { handleSettingsRoute } from '../worker/routes/settings.ts';
 import { buildSecurityHeaders, readBodyCapped, redactPublicTokens } from '../worker/securityHeaders.ts';
-import { isSafeModelName, sanitizeTeachingLinkUrl, sanitizeTeachingLinkLabel } from '../src/lib/modelCatalog.ts';
+import {
+  GEMINI_MODEL_PRESETS,
+  GEMINI_PRESET_IDS,
+  isSafeModelName,
+  sanitizeTeachingLinkUrl,
+  sanitizeTeachingLinkLabel,
+} from '../src/lib/modelCatalog.ts';
 import { emptyAttempt, gradeAttempt, isCorrectChoice, normalizeAnswerText } from '../src/lib/variant.ts';
 import { PROMPT_FIGURE_EXEMPLAR } from '../worker/ai/prompts.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../src/lib/reviewQueue.ts';
@@ -1238,5 +1252,539 @@ describe('Phase 2 Security Audit Hardening & Variant Grading (claude-meta)', () 
     expect(cappedStatus.teacherDailyLimit).toBe(5);
     expect(cappedStatus.tier1Claude.available).toBe(false);
     expect(cappedStatus.tier2Vertex.available).toBe(false);
+  });
+});
+
+async function makeTestVertexServiceAccount(clientEmail: string, projectId = 'hmysclaude-prod'): Promise<string> {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey('pkcs8', keyPair.privateKey));
+  let bin = '';
+  for (let i = 0; i < pkcs8.length; i += 1) bin += String.fromCharCode(pkcs8[i]);
+  const b64 = btoa(bin);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${b64}\n-----END PRIVATE KEY-----\n`;
+  return JSON.stringify({
+    client_email: clientEmail,
+    private_key: pem,
+    project_id: projectId,
+  });
+}
+
+describe('AI Reliability, 1000/day Per-Provider Caps & Long-Running Call Guard', () => {
+  it('throws AiUpstreamUnavailableError (HTTP 504) on transient operator timeout/5xx, NOT PersonalKeyRequiredError (402)', async () => {
+    const teacherId = '66666666-6666-4666-8666-666666666666';
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test-ok',
+    } as WorkerEnv;
+
+    // 1) Direct waterfall: upstream HTTP 503 -> AiUpstreamUnavailableError (never PersonalKeyRequiredError)
+    const trackedPromises: Promise<unknown>[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/teacher_profiles') || url.includes('/rest/v1/teacher_api_keys')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('11111111-2222-4333-8444-555555555555'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(JSON.stringify({ error: { message: 'upstream 503' } }), { status: 503 });
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await expect(
+      runWaterfallJson({
+        env,
+        teacherId,
+        feature: 'scan',
+        system: 'sys',
+        userPrompt: 'usr',
+        waitUntil: (p) => trackedPromises.push(p),
+      }),
+    ).rejects.toBeInstanceOf(AiUpstreamUnavailableError);
+    expect(trackedPromises.length).toBeGreaterThan(0);
+
+    // 2) Full handleAiRoute: AbortError timeout on Tier 1 -> HTTP 504 AI_UPSTREAM_TIMEOUT (retryable: true)
+    vi.restoreAllMocks();
+    const routeTracked: Promise<unknown>[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/auth/v1/user')) {
+        return new Response(
+          JSON.stringify({
+            id: teacherId,
+            email: 'teacher@school.kr',
+            email_confirmed_at: '2026-12-09T00:00:00Z',
+            app_metadata: { role: 'teacher' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/teacher_profiles') || url.includes('/rest/v1/teacher_api_keys')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('22222222-3333-4444-8555-666666666666'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        throw new DOMException('The operation was aborted', 'AbortError');
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const res = await handleAiRoute(
+      new Request('https://example.com/api/ai/scan', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer teacher-jwt', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ problem: '2 + 2 = ?' }),
+      }),
+      env,
+      '/scan',
+      (p) => routeTracked.push(p),
+    );
+    expect(res.status).toBe(504);
+    const json = (await res.json()) as { code?: string; retryable?: boolean; error?: string };
+    expect(json.code).toBe('AI_UPSTREAM_TIMEOUT');
+    expect(json.retryable).toBe(true);
+    expect(json.error).toContain('개인 API 키 등록은 필요하지 않습니다');
+    expect(routeTracked.length).toBeGreaterThan(0);
+  });
+
+  it('classifies Vertex 403 BILLING_DISABLED as ProviderExhaustedError, trips cooldown, falls back to Claude, and skips fallbackModel retry on timeout', async () => {
+    const saJson = await makeTestVertexServiceAccount('billing-guard@hmysclaude-prod.iam.gserviceaccount.com');
+    const cfg = parseVertexEnvConfig({ GOOGLE_VERTEX_SA_KEY: saJson })!;
+
+    // 1) Direct callVertexGemini: 403 PERMISSION_DENIED + BILLING_DISABLED -> ProviderExhaustedError without retrying fallbackModel
+    let vertexHits = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'fake-vertex-token', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('aiplatform.googleapis.com')) {
+        vertexHits += 1;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: 'This API method requires billing to be enabled on the project.',
+              details: [{ reason: 'BILLING_DISABLED' }],
+            },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await expect(
+      callVertexGemini({ config: cfg, system: 'sys', userPrompt: 'usr' }),
+    ).rejects.toBeInstanceOf(ProviderExhaustedError);
+    expect(vertexHits).toBe(1);
+
+    // 2) Direct callVertexGemini: primary timeout (status === undefined) does NOT retry fallbackModel
+    vi.restoreAllMocks();
+    vertexHits = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'fake-vertex-token', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('aiplatform.googleapis.com')) {
+        vertexHits += 1;
+        throw new DOMException('The operation was aborted', 'AbortError');
+      }
+      return new Response('[]', { status: 200 });
+    });
+    await expect(callVertexGemini({ config: cfg, system: 'sys', userPrompt: 'usr' })).rejects.toThrow();
+    expect(vertexHits).toBe(1);
+
+    // 3) Waterfall with preferred_provider=gemini + allow_fallback=true: BILLING_DISABLED trips cooldown & falls back to Claude
+    vi.restoreAllMocks();
+    resetTierCooldownsForTest();
+    let waterfallVertexCalls = 0;
+    const settledPatches: Array<{ status?: string; error_code?: string | null }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/teacher_profiles')) {
+        return new Response(
+          JSON.stringify([
+            {
+              photo_retention_days: 14,
+              preferred_provider: 'gemini',
+              preferred_claude_model: null,
+              preferred_gemini_model: 'gemini-4-neon',
+              allow_fallback: true,
+              teaching_link_url: 'https://atimath.app',
+              teaching_link_label: 'ATIMATH',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('33333333-4444-4555-8666-777777777777'), { status: 200 });
+      }
+      if (url.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'fake-vertex-token', expires_in: 3600 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('aiplatform.googleapis.com')) {
+        waterfallVertexCalls += 1;
+        return new Response(
+          JSON.stringify({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              message: 'This API method requires billing to be enabled',
+              details: [{ reason: 'BILLING_DISABLED' }],
+            },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(
+          JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: '{"recovered":true}' }],
+            usage: { input_tokens: 15, output_tokens: 5 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        settledPatches.push(JSON.parse(String(init?.body || '{}')));
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-fallback-ok',
+      GOOGLE_VERTEX_SA_KEY: saJson,
+    } as WorkerEnv;
+
+    const first = await runWaterfallJson<{ recovered: boolean }>({
+      env,
+      teacherId: '77777777-7777-4777-8777-777777777777',
+      feature: 'scan',
+      system: 'sys',
+      userPrompt: 'usr',
+    });
+    expect(first.data.recovered).toBe(true);
+    expect(first.meta.tier).toBe(1);
+    expect(first.meta.fallbackFrom).toEqual(['tier2:unavailable']);
+    expect(waterfallVertexCalls).toBe(1);
+    expect(settledPatches.some((p) => p.status === 'exhausted' && p.error_code === 'tier2:exhausted')).toBe(true);
+
+    // Subsequent call skips Tier 2 immediately because cooldown was tripped
+    const second = await runWaterfallJson<{ recovered: boolean }>({
+      env,
+      teacherId: '77777777-7777-4777-8777-777777777777',
+      feature: 'scan',
+      system: 'sys',
+      userPrompt: 'usr',
+    });
+    expect(second.meta.tier).toBe(1);
+    expect(waterfallVertexCalls).toBe(1);
+  });
+
+  it('defaults daily limits to claudeLimit=1000, vertexLimit=1000, teacherLimit=0 and exposes dailyLimit in status', async () => {
+    let quotaArgs: Record<string, unknown> | null = null;
+    let reserveArgs: Record<string, unknown> | null = null;
+    let sentMaxTokens = 0;
+
+    const validSa = JSON.stringify({
+      client_email: 'defaults@hmysclaude-prod.iam.gserviceaccount.com',
+      private_key: '-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n',
+      project_id: 'hmysclaude-prod',
+    });
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test',
+      GOOGLE_VERTEX_SA_KEY: validSa,
+      // Explicitly omit OPERATOR_DAILY_CLAUDE_LIMIT, OPERATOR_DAILY_VERTEX_LIMIT, TEACHER_DAILY_FREE_LIMIT
+    } as WorkerEnv;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/rpc/get_ai_quota_summary')) {
+        quotaArgs = JSON.parse(String(init?.body || '{}'));
+        return new Response(
+          JSON.stringify([{ teacher_daily: 120, tier1_has_headroom: true, tier2_has_headroom: true }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/teacher_api_keys') || url.includes('/rest/v1/teacher_profiles')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        reserveArgs = JSON.parse(String(init?.body || '{}'));
+        return new Response(JSON.stringify('44444444-5555-4666-8777-888888888888'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        sentMaxTokens = JSON.parse(String(init?.body || '{}')).max_tokens;
+        return new Response(
+          JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'end_turn',
+            content: [{ type: 'text', text: '{"ok":true}' }],
+            usage: { input_tokens: 10, output_tokens: 5 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(null, { status: 204 });
+    });
+
+    const st = await getAiProviderStatus(env, '88888888-8888-4888-8888-888888888888', 'teacher');
+    expect(quotaArgs).toMatchObject({ p_tier1_limit: 1000, p_tier2_limit: 1000 });
+    expect(st.tier1Claude.dailyLimit).toBe(1000);
+    expect(st.tier2Vertex.dailyLimit).toBe(1000);
+    expect(st.teacherDailyLimit).toBe(0);
+    expect(st.tier1Claude.available).toBe(true);
+    expect(st.tier2Vertex.available).toBe(true);
+
+    await runWaterfallJson({
+      env,
+      teacherId: '88888888-8888-4888-8888-888888888888',
+      userRole: 'teacher',
+      feature: 'scan',
+      system: 'sys',
+      userPrompt: 'usr',
+    });
+    expect(reserveArgs).toMatchObject({ p_tier_limit: 1000, p_teacher_limit: 0 });
+    expect(sentMaxTokens).toBe(12288);
+  });
+
+  it('respects allowFallback=false + preferredProvider when computing tier3Avail in getAiProviderStatus', async () => {
+    const teacherId = '99999999-9999-4999-8999-999999999999';
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      KEY_ENCRYPTION_SECRET: '0123456789abcdef0123456789abcdef',
+    } as WorkerEnv;
+
+    const mockStatusFetch = (
+      preferredProvider: 'auto' | 'anthropic' | 'gemini',
+      allowFallback: boolean,
+      savedProviders: Array<'anthropic' | 'gemini'>,
+    ) => {
+      vi.restoreAllMocks();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/rest/v1/rpc/get_ai_quota_summary')) {
+          return new Response(
+            JSON.stringify([{ teacher_daily: 0, tier1_has_headroom: false, tier2_has_headroom: false }]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/rest/v1/teacher_profiles')) {
+          return new Response(
+            JSON.stringify([
+              {
+                photo_retention_days: 14,
+                preferred_provider: preferredProvider,
+                preferred_claude_model: null,
+                preferred_gemini_model: null,
+                allow_fallback: allowFallback,
+                teaching_link_url: 'https://atimath.app',
+                teaching_link_label: 'ATIMATH',
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.includes('/rest/v1/teacher_api_keys')) {
+          return new Response(
+            JSON.stringify(
+              savedProviders.map((provider) => ({
+                provider,
+                encrypted_key: 'enc',
+                key_iv: 'iv',
+                key_mask: 'sk-...1234',
+                key_version: 1,
+              })),
+            ),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('[]', { status: 200 });
+      });
+    };
+
+    // Pinned to anthropic, no fallback, only gemini personal key saved -> tier3Avail MUST be false (activeTier=0)
+    mockStatusFetch('anthropic', false, ['gemini']);
+    const anthPinnedMissing = await getAiProviderStatus(env, teacherId, 'teacher');
+    expect(anthPinnedMissing.activeTier).toBe(0);
+    expect(anthPinnedMissing.mode).toBe('local-offline');
+
+    // Pinned to gemini, no fallback, only anthropic personal key saved -> tier3Avail MUST be false (activeTier=0)
+    mockStatusFetch('gemini', false, ['anthropic']);
+    const gemPinnedMissing = await getAiProviderStatus(env, teacherId, 'teacher');
+    expect(gemPinnedMissing.activeTier).toBe(0);
+    expect(gemPinnedMissing.mode).toBe('local-offline');
+
+    // Pinned to gemini, no fallback, gemini personal key saved -> tier3Avail is true (activeTier=3)
+    mockStatusFetch('gemini', false, ['gemini']);
+    const gemPinnedPresent = await getAiProviderStatus(env, teacherId, 'teacher');
+    expect(gemPinnedPresent.activeTier).toBe(3);
+    expect(gemPinnedPresent.mode).toBe('live');
+
+    // Preferred anthropic, fallback allowed, only gemini personal key saved -> tier3Avail is true (activeTier=3)
+    mockStatusFetch('anthropic', true, ['gemini']);
+    const anthWithFallback = await getAiProviderStatus(env, teacherId, 'teacher');
+    expect(anthWithFallback.activeTier).toBe(3);
+    expect(anthWithFallback.mode).toBe('live');
+  });
+
+  it('keeps only verified live Gemini presets, records exact incomplete stopReason, and sweeps 15-min abandoned reservations', async () => {
+    expect(GEMINI_MODEL_PRESETS.map((m) => m.id)).toEqual(['gemini-4-neon', 'gemini-4-hydrogen']);
+    expect(GEMINI_PRESET_IDS.has('gemini-2.5-pro')).toBe(false);
+    expect(GEMINI_PRESET_IDS.has('gemini-2.5-flash')).toBe(false);
+
+    // Incomplete stop_reason recorded in settleOperatorSlot
+    const env = {
+      ASSETS: {} as Fetcher,
+      SUPABASE_URL: 'https://test.supabase.co',
+      SUPABASE_ANON_KEY: 'anon',
+      SUPABASE_SERVICE_ROLE_KEY: 'service',
+      ANTHROPIC_API_KEY: 'sk-ant-test',
+    } as WorkerEnv;
+    let settledErrorCode = '';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/rest/v1/teacher_profiles')) {
+        return new Response('[]', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url.includes('/rest/v1/rpc/reserve_ai_slot')) {
+        return new Response(JSON.stringify('55555555-6666-4777-8888-999999999999'), { status: 200 });
+      }
+      if (url.includes('api.anthropic.com')) {
+        return new Response(
+          JSON.stringify({
+            model: 'claude-opus-5-5',
+            stop_reason: 'max_tokens',
+            content: [{ type: 'text', text: '{"partial":' }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.includes('/rest/v1/ai_usage_ledger')) {
+        settledErrorCode = JSON.parse(String(init?.body || '{}')).error_code || '';
+        return new Response(null, { status: 204 });
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    await expect(
+      runWaterfallJson({
+        env,
+        teacherId: '12121212-1212-4121-8121-121212121212',
+        feature: 'reconstruct',
+        system: 'sys',
+        userPrompt: 'usr',
+      }),
+    ).rejects.toBeInstanceOf(IncompleteAiResponseError);
+    expect(settledErrorCode).toBe('tier1:incomplete:max_tokens');
+
+    // sweepAbandonedReservations uses 15-minute cutoff
+    vi.restoreAllMocks();
+    let sweepUrl = '';
+    let sweepMethod = '';
+    let sweepBody = '';
+    const beforeMs = Date.now();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      sweepUrl = String(input);
+      sweepMethod = String(init?.method || '');
+      sweepBody = String(init?.body || '');
+      return new Response(null, { status: 204 });
+    });
+    const swept = await sweepAbandonedReservations(env);
+    expect(swept).toBe(true);
+    expect(sweepMethod).toBe('PATCH');
+    expect(sweepUrl).toContain('/rest/v1/ai_usage_ledger?status=eq.reserved&created_at=lt.');
+    const cutoffParam = decodeURIComponent(sweepUrl.split('created_at=lt.')[1] || '');
+    const cutoffMs = Date.parse(cutoffParam);
+    const deltaMin = (beforeMs - cutoffMs) / 60_000;
+    expect(deltaMin).toBeGreaterThanOrEqual(14.9);
+    expect(deltaMin).toBeLessThanOrEqual(15.2);
+    expect(JSON.parse(sweepBody)).toEqual({ status: 'error', error_code: 'abandoned' });
+  });
+});
+
+describe('Short-Code Student Receipts on re.atimath.app & Empty Answer Key Grading', () => {
+  it('generates 6-char unambiguous codes with >=1 digit, normalizes tokens, builds re.atimath.app URLs, and redacts logs', () => {
+    for (let i = 0; i < 40; i += 1) {
+      const code = generateShortReceiptCode();
+      expect(code).toMatch(/^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/);
+      expect(code).not.toMatch(/[01IO]/);
+      expect(normalizeReceiptToken(code.toLowerCase())).toBe(code);
+    }
+    expect(normalizeReceiptToken('k7m4p9')).toBe('K7M4P9');
+    expect(normalizeReceiptToken('ABCDEF')).toBeNull(); // all letters without digit -> rejected so routes like /assets never collide
+    expect(normalizeReceiptToken('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4')).toBe('a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4');
+    expect(normalizeReceiptToken('bad-token')).toBeNull();
+
+    const prodEnv = { ASSETS: {} as Fetcher, PUBLIC_RECEIPT_ORIGIN: 'https://re.atimath.app' } as WorkerEnv;
+    expect(resolvePublicReceiptOrigin(new Request('https://baeum-receipt.baeum-receipt.workers.dev/api/receipts'), prodEnv)).toBe(
+      'https://re.atimath.app',
+    );
+    expect(resolvePublicReceiptOrigin(new Request('http://127.0.0.1:8789/api/receipts'), prodEnv)).toBe('http://127.0.0.1:8789');
+
+    expect(buildShortReceiptUrl('https://re.atimath.app', 'K7M4P9')).toBe('https://re.atimath.app/K7M4P9');
+    expect(buildShortReceiptUrl('https://re.atimath.app', 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4')).toBe(
+      'https://re.atimath.app/r/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+    );
+
+    expect(redactPublicTokens('https://re.atimath.app/K7M4P9')).toBe('https://re.atimath.app/[redacted]');
+    expect(redactPublicTokens('/api/public/receipts/K7M4P9')).toBe('/api/public/receipts/[redacted]');
+    expect(redactPublicTokens('/assets/index.js')).toBe('/assets/index.js');
+  });
+
+  it('returns null from gradeAttempt when reconstructed item has an empty answer key', () => {
+    const sample = JSON.parse(JSON.stringify(SAMPLE_CASE_DATA.reconstructed[0]));
+    sample.responseKind = 'short-answer';
+    sample.answer = { canonical: '', acceptable: [] };
+    expect(gradeAttempt(sample, { ...emptyAttempt(), value: '42' })).toBeNull();
   });
 });

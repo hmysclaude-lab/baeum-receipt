@@ -12,6 +12,7 @@ import { buildOfflineFeedback, SAMPLE_CASE_DATA, STRATEGIES_CATALOG } from '../.
 import { EditableMathField } from '../EditableMathField.tsx';
 import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
+import { AiProgressBanner } from './AiProgressBanner.tsx';
 
 function truncateMathSafe(text: string, maxChars = 34): string {
   const trimmed = text.trim();
@@ -232,9 +233,26 @@ export function FeedbackPanel({
         <Button label="예시 불러오기" variant="ghost" size="lg" isDisabled={loading} onClick={loadSample} />
       </div>
 
+      <AiProgressBanner
+        active={loading}
+        feature="feedback"
+        title="AI가 맞춤 해결 전략을 분석 중입니다..."
+        stageHint="출발점 반응(○·△·✕)과 Express 진단을 결합해 구체적인 문제해결 전략을 만들고 있습니다. (보통 20~30초, 최대 약 2분 30초)"
+      />
+
       {error && (
         <div style={{ marginBottom: 16 }}>
-          <Banner status="error" title="전략 생성 오류" description={error} />
+          <Banner
+            status="error"
+            title="전략 생성 오류"
+            description={error}
+            endContent={
+              <div className="row" style={{ gap: 8 }}>
+                <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={runFeedbackAi} />
+                <Button label="AI 없이 전략 고르기" variant="secondary" size="md" isDisabled={loading} onClick={runManual} />
+              </div>
+            }
+          />
         </div>
       )}
 

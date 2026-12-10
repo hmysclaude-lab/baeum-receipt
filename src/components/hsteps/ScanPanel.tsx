@@ -13,6 +13,7 @@ import type {
 import { formatUnitCatalogForPrompt, getCurriculumIndex } from '../../lib/curriculum.ts';
 import { callScanAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineScan, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
+import { isCommitEnter } from '../../lib/variant.ts';
 import {
   DEFAULT_TEACHING_LINK_URL,
   sanitizeTeachingLinkLabel,
@@ -22,6 +23,7 @@ import { EditableMathField } from '../EditableMathField.tsx';
 import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
+import { AiProgressBanner } from './AiProgressBanner.tsx';
 
 const SUPPORT_OPTIONS: Array<{ value: SupportLevel; label: string }> = [
   { value: 'unselected', label: '도움 조건 선택' },
@@ -163,6 +165,7 @@ export function ScanPanel({
 
   const handleSimpler = async (q: DiagnosticQuestion) => {
     if (!curUnit) return;
+    const targetCaseId = studentCase.id;
     setSimplerBusyId(q.id);
     try {
       const cat = formatUnitCatalogForPrompt(core, curUnit.id);
@@ -177,6 +180,7 @@ export function ScanPanel({
       onUpdateCase((prev) => {
         if (!prev.scan.result) return prev;
         const idx = prev.scan.result.questions.findIndex((x) => x.id === q.id);
+        if (idx < 0) return prev;
         const nextQs = [...prev.scan.result.questions];
         nextQs.splice(idx + 1, 0, question);
         return {
@@ -187,7 +191,7 @@ export function ScanPanel({
             selectedIds: [...prev.scan.selectedIds, question.id],
           },
         };
-      });
+      }, targetCaseId);
       onToast(`한 단계 쉬운 질문을 추가했습니다 (Tier ${meta.tier}).`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
@@ -208,6 +212,7 @@ export function ScanPanel({
         onUpdateCase((prev) => {
           if (!prev.scan.result) return prev;
           const idx = prev.scan.result.questions.findIndex((x) => x.id === q.id);
+          if (idx < 0) return prev;
           const nextQs = [...prev.scan.result.questions];
           nextQs.splice(idx + 1, 0, simplerQ);
           return {
@@ -218,7 +223,7 @@ export function ScanPanel({
               selectedIds: [...prev.scan.selectedIds, simplerQ.id],
             },
           };
-        });
+        }, targetCaseId);
         onToast('오프라인 기초 사다리 질문을 아래에 추가했습니다.');
       }
     } finally {
@@ -375,9 +380,26 @@ export function ScanPanel({
         />
       </div>
 
+      <AiProgressBanner
+        active={loading}
+        feature="scan"
+        title="AI가 선수 개념과 확인 질문을 분석 중입니다..."
+        stageHint="핵심 문제의 풀이 단계와 연결된 선수 단원·확인 질문을 구성하고 있습니다. (보통 20~30초, 최대 약 3분)"
+      />
+
       {error && (
         <div style={{ marginBottom: 16 }}>
-          <Banner status="error" title="분석 오류" description={error} />
+          <Banner
+            status="error"
+            title="분석 오류"
+            description={error}
+            endContent={
+              <div className="row" style={{ gap: 8 }}>
+                <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={runScanAi} />
+                <Button label="AI 없이 기본 질문 보기" variant="secondary" size="md" isDisabled={loading} onClick={runOfflineBasic} />
+              </div>
+            }
+          />
         </div>
       )}
 
@@ -577,7 +599,7 @@ export function ScanPanel({
                       )}
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
                         <Button
-                          label={simplerBusyId === q.id ? '쉬운 질문 생성 중' : '막혔을 때 한 단계 쉬운 질문'}
+                          label={simplerBusyId === q.id ? '한 단계 쉬운 질문 분석 중...' : '막혔을 때 한 단계 쉬운 질문'}
                           variant="ghost"
                           size="lg"
                           icon={<ArrowDownCircle size={15} />}
@@ -625,7 +647,8 @@ export function ScanPanel({
                   placeholder="선생님 질문 직접 추가"
                   style={{ flex: '1 1 200px' }}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && customText.trim()) {
+                    if (isCommitEnter(e) && customText.trim()) {
+                      e.preventDefault();
                       onUpdateCase((prev) => ({
                         ...prev,
                         scan: { ...prev.scan, customQuestions: [...prev.scan.customQuestions, customText.trim()] },

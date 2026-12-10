@@ -1,18 +1,78 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  ArrowRight,
   Circle,
+  CircleHelp,
+  Copy,
+  Diamond,
+  Ellipsis,
   Eraser,
-  Grid3X3,
+  File as FileIcon,
+  Grid3x3,
+  Hand,
   Highlighter,
+  Lock,
+  LockOpen,
+  Maximize2,
+  Minimize2,
   Minus,
-  PenTool,
+  MousePointer2,
+  Palette,
+  PenLine,
+  Redo2,
+  Rows3,
   Square,
   Trash2,
+  Type,
   Undo2,
+  X,
 } from 'lucide-react';
 import type { VariantStroke, VariantStrokePoint } from '../../types/domain.ts';
-
-type ScratchTool = VariantStroke['tool'] | 'eraser';
+import {
+  AUTO_SWITCH_TOOLS,
+  ERASER_SIZE_DEFAULT,
+  ERASER_SIZE_MAX,
+  ERASER_SIZE_MIN,
+  HIGHLIGHTER_ALPHA,
+  HIGHLIGHTER_COLORS,
+  HIGHLIGHTER_WIDTHS,
+  HIGHLIGHTER_WIDTH_DEFAULT,
+  MORE_TOOLS,
+  PAD_TOOLS,
+  PEN_COLORS,
+  PEN_WIDTHS,
+  PEN_WIDTH_DEFAULT,
+  PRIMARY_TOOLS,
+  RGB_HIGHLIGHTER_COLORS,
+  RGB_HIGHLIGHTER_NAMES,
+  RGB_KEYS,
+  RGB_PEN_COLORS,
+  RGB_PEN_NAMES,
+  SHAPE_TOOLS,
+  SHORTCUT_SHEET,
+  STYLED_TOOLS,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
+  chordLetter,
+  isTypingTarget,
+  readInkMemory,
+  rgbChannelOf,
+  rgbKey,
+  shortcutTool,
+  widthPreviewHeight,
+  writeInkMemory,
+  type PadTool,
+  type PaperMode,
+} from '../../lib/scratchpad/atimathShortcuts.ts';
+import '../../styles/atimath-scratchpad.css';
 
 export interface VariantScratchpadCanvasProps {
   strokes: VariantStroke[];
@@ -21,219 +81,278 @@ export interface VariantScratchpadCanvasProps {
   disabled?: boolean;
 }
 
+/* Stored strokes live in a fixed 1000 × 600 space so every saved stroke renders the same at any canvas size. */
 const NORM_W = 1000;
 const NORM_H = 600;
-const MAX_UNDO_DEPTH = 40;
-const MIN_POINT_STEP = 3.2;
+const MAX_UNDO_DEPTH = 80;
+const MIN_POINT_STEP = 1.6;
+const PASTE_OFFSET = 20;
+const TEXT_FONT_SIZE = 27;
+const LEGACY_HIGHLIGHTER_MAX_WIDTH = 10;
 
-const INK_COLORS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: '#0f172a', label: '검정' },
-  { value: '#1d56b8', label: '파랑' },
-  { value: '#b91c1c', label: '빨강' },
-  { value: '#146c43', label: '초록' },
+type Pt = VariantStrokePoint;
+type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
+type View = { zoom: number; panX: number; panY: number };
+type DrawTool = VariantStroke['tool'];
+
+type Gesture =
+  | { kind: 'pan'; id: number; cx0: number; cy0: number; panX0: number; panY0: number }
+  | { kind: 'draw'; id: number; stroke: VariantStroke; origin: Pt }
+  | { kind: 'erase'; id: number; last: Pt; hits: Set<string> }
+  | { kind: 'move'; id: number; start: Pt; dx: number; dy: number; bounds: Bounds; moved: boolean }
+  | { kind: 'marquee'; id: number; start: Pt; current: Pt; additive: boolean; base: string[] }
+  | { kind: 'pinch'; ids: [number, number]; z0: number; px: number; py: number; dist0: number };
+
+interface TextEditorState {
+  x: number;
+  y: number;
+  value: string;
+  color: string;
+  fontSize: number;
+  editingId?: string;
+}
+
+/** Tab-wide object clipboard, so Ctrl+C on one problem's pad pastes into the next one. */
+let padClipboard: VariantStroke[] = [];
+/** The pad touched last answers editing chords while focus sits on the page body. */
+let lastActivePad: string | null = null;
+let padSeq = 0;
+
+const TOOL_ICONS: Record<PadTool, typeof PenLine> = {
+  hand: Hand,
+  select: MousePointer2,
+  rect: Square,
+  diamond: Diamond,
+  ellipse: Circle,
+  arrow: ArrowRight,
+  line: Minus,
+  pen: PenLine,
+  highlighter: Highlighter,
+  text: Type,
+  eraser: Eraser,
+};
+
+const PAPER_ITEMS: ReadonlyArray<{ id: PaperMode; label: string; icon: typeof PenLine }> = [
+  { id: 'grid', label: '모눈', icon: Grid3x3 },
+  { id: 'lined', label: '줄노트', icon: Rows3 },
+  { id: 'blank', label: '백지', icon: FileIcon },
 ];
 
-const WIDTH_PRESETS: ReadonlyArray<{ key: 'thin' | 'medium' | 'thick'; label: string; width: number; dotPx: number }> = [
-  { key: 'thin', label: '가는', width: 2.6, dotPx: 6 },
-  { key: 'medium', label: '보통', width: 4.8, dotPx: 10 },
-  { key: 'thick', label: '굵게', width: 8.2, dotPx: 14 },
-];
+const clamp = (value: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, value));
+const roundCoord = (n: number) => Math.round(n * 10) / 10;
+const newId = () => `st_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+const isShapeTool = (tool: string) => tool === 'line' || tool === 'rect' || tool === 'diamond' || tool === 'ellipse' || tool === 'arrow';
+const isLegacyHighlighter = (stroke: VariantStroke) => stroke.tool === 'highlighter' && stroke.width < LEGACY_HIGHLIGHTER_MAX_WIDTH;
+const isPresetPenWidth = (width: number) => PEN_WIDTHS.some((item) => item.value === width);
 
-const TOOL_ITEMS: ReadonlyArray<{ id: ScratchTool; label: string }> = [
-  { id: 'pen', label: '펜' },
-  { id: 'highlighter', label: '형광펜' },
-  { id: 'eraser', label: '지우개' },
-  { id: 'line', label: '직선' },
-  { id: 'rect', label: '사각형' },
-  { id: 'ellipse', label: '타원' },
-];
+/* ── Geometry (normalized space) ───────────────────────────────────────────────────────────── */
 
-function renderToolIcon(tool: ScratchTool) {
-  switch (tool) {
-    case 'pen':
-      return <PenTool size={16} aria-hidden="true" />;
-    case 'highlighter':
-      return <Highlighter size={16} aria-hidden="true" />;
-    case 'eraser':
-      return <Eraser size={16} aria-hidden="true" />;
-    case 'line':
-      return <Minus size={16} aria-hidden="true" />;
-    case 'rect':
-      return <Square size={15} aria-hidden="true" />;
-    case 'ellipse':
-      return <Circle size={15} aria-hidden="true" />;
+function strokeBounds(stroke: VariantStroke): Bounds {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of stroke.points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
   }
+  return { minX, minY, maxX, maxY };
 }
 
-function roundCoord(n: number): number {
-  return Math.round(n * 10) / 10;
+function groupBounds(strokes: VariantStroke[]): Bounds | null {
+  if (!strokes.length) return null;
+  const out = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (const s of strokes) {
+    const b = strokeBounds(s);
+    out.minX = Math.min(out.minX, b.minX);
+    out.minY = Math.min(out.minY, b.minY);
+    out.maxX = Math.max(out.maxX, b.maxX);
+    out.maxY = Math.max(out.maxY, b.maxY);
+  }
+  return Number.isFinite(out.minX) ? out : null;
 }
 
-function pointToSegmentDist(p: VariantStrokePoint, a: VariantStrokePoint, b: VariantStrokePoint): number {
+function segDist(p: Pt, a: Pt, b: Pt): number {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const lenSq = dx * dx + dy * dy;
-  if (lenSq <= 0.0001) {
-    return Math.hypot(p.x - a.x, p.y - a.y);
-  }
-  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
-  const projX = a.x + t * dx;
-  const projY = a.y + t * dy;
-  return Math.hypot(p.x - projX, p.y - projY);
+  if (lenSq <= 0.0001) return Math.hypot(p.x - a.x, p.y - a.y);
+  const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq, 0, 1);
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
 }
 
-function strokePolylineDist(p: VariantStrokePoint, stroke: VariantStroke): number {
-  const pts = stroke.points;
-  if (!pts.length) return Infinity;
-  if (pts.length === 1) {
-    return Math.hypot(p.x - pts[0].x, p.y - pts[0].y);
-  }
-
-  const first = pts[0];
-  const last = pts[pts.length - 1];
-
-  if (stroke.tool === 'line') {
-    return pointToSegmentDist(p, first, last);
-  }
-
-  if (stroke.tool === 'rect') {
-    const minX = Math.min(first.x, last.x);
-    const maxX = Math.max(first.x, last.x);
-    const minY = Math.min(first.y, last.y);
-    const maxY = Math.max(first.y, last.y);
-    const tl = { x: minX, y: minY };
-    const tr = { x: maxX, y: minY };
-    const br = { x: maxX, y: maxY };
-    const bl = { x: minX, y: maxY };
-    return Math.min(
-      pointToSegmentDist(p, tl, tr),
-      pointToSegmentDist(p, tr, br),
-      pointToSegmentDist(p, br, bl),
-      pointToSegmentDist(p, bl, tl),
-    );
-  }
-
-  if (stroke.tool === 'ellipse') {
-    const cx = (first.x + last.x) / 2;
-    const cy = (first.y + last.y) / 2;
-    const rx = Math.max(1, Math.abs(last.x - first.x) / 2);
-    const ry = Math.max(1, Math.abs(last.y - first.y) / 2);
-    const steps = 36;
-    let best = Infinity;
-    let prev = { x: cx + rx, y: cy };
-    for (let i = 1; i <= steps; i++) {
-      const angle = (2 * Math.PI * i) / steps;
-      const cur = { x: cx + rx * Math.cos(angle), y: cy + ry * Math.sin(angle) };
-      best = Math.min(best, pointToSegmentDist(p, prev, cur));
-      prev = cur;
-    }
-    return best;
-  }
-
+function polyDist(p: Pt, path: Pt[]): number {
   let best = Infinity;
-  for (let i = 1; i < pts.length; i++) {
-    const d = pointToSegmentDist(p, pts[i - 1], pts[i]);
-    if (d < best) best = d;
-  }
+  for (let i = 1; i < path.length; i++) best = Math.min(best, segDist(p, path[i - 1], path[i]));
   return best;
 }
 
-function strokeHitsEraserSegment(
-  stroke: VariantStroke,
-  from: VariantStrokePoint,
-  to: VariantStrokePoint,
-  eraserRadius: number,
-): boolean {
-  const pts = stroke.points;
-  if (!pts.length) return false;
-
-  const halfStroke = stroke.tool === 'highlighter' ? stroke.width * 2.1 : stroke.width * 0.6;
-  const threshold = eraserRadius + halfStroke;
-
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  for (const pt of pts) {
-    if (pt.x < minX) minX = pt.x;
-    if (pt.x > maxX) maxX = pt.x;
-    if (pt.y < minY) minY = pt.y;
-    if (pt.y > maxY) maxY = pt.y;
-  }
-  const segMinX = Math.min(from.x, to.x) - threshold;
-  const segMaxX = Math.max(from.x, to.x) + threshold;
-  const segMinY = Math.min(from.y, to.y) - threshold;
-  const segMaxY = Math.max(from.y, to.y) + threshold;
-  if (maxX < segMinX || minX > segMaxX || maxY < segMinY || minY > segMaxY) {
-    return false;
-  }
-
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const dist = Math.hypot(dx, dy);
-  const steps = Math.max(1, Math.ceil(dist / Math.max(4, eraserRadius * 0.45)));
-  for (let i = 0; i <= steps; i++) {
-    const ratio = steps === 0 ? 0 : i / steps;
-    const sample = { x: from.x + dx * ratio, y: from.y + dy * ratio };
-    if (strokePolylineDist(sample, stroke) <= threshold) {
-      return true;
-    }
-  }
-  return false;
+/** Stroke width in normalized units, as drawn (legacy highlighters were drawn 4.2× wider). */
+function effectiveWidth(stroke: VariantStroke, ws: number): number {
+  if (isLegacyHighlighter(stroke)) return Math.max(8 / ws, stroke.width * 4.2);
+  return stroke.width;
 }
 
-function drawGrid(ctx: CanvasRenderingContext2D, cssW: number, cssH: number) {
-  const minorStepX = (40 / NORM_W) * cssW;
-  const minorStepY = (40 / NORM_H) * cssH;
+function arrowHeadLength(stroke: VariantStroke, ws: number) {
+  return Math.max(12, stroke.width * ws * 4) / ws;
+}
 
-  ctx.save();
-  ctx.lineWidth = 1;
-
-  for (let n = 40; n < NORM_W; n += 40) {
-    const x = Math.round((n / NORM_W) * cssW) + 0.5;
-    ctx.strokeStyle = n % 200 === 0 ? 'rgba(148, 163, 184, 0.34)' : 'rgba(148, 163, 184, 0.18)';
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, cssH);
-    ctx.stroke();
+/** Distance from p to the stroke's visible centre-line (0 inside a text box). */
+function strokeDistance(p: Pt, stroke: VariantStroke, ws: number): number {
+  const pts = stroke.points;
+  if (!pts.length) return Infinity;
+  if (stroke.tool === 'text') {
+    const b = strokeBounds(stroke);
+    return Math.hypot(Math.max(0, b.minX - p.x, p.x - b.maxX), Math.max(0, b.minY - p.y, p.y - b.maxY));
   }
-
-  for (let n = 40; n < NORM_H; n += 40) {
-    const y = Math.round((n / NORM_H) * cssH) + 0.5;
-    ctx.strokeStyle = n % 200 === 0 ? 'rgba(148, 163, 184, 0.34)' : 'rgba(148, 163, 184, 0.18)';
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(cssW, y);
-    ctx.stroke();
+  if (pts.length === 1) return Math.hypot(p.x - pts[0].x, p.y - pts[0].y);
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const minX = Math.min(first.x, last.x);
+  const maxX = Math.max(first.x, last.x);
+  const minY = Math.min(first.y, last.y);
+  const maxY = Math.max(first.y, last.y);
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  switch (stroke.tool) {
+    case 'line':
+      return segDist(p, first, last);
+    case 'arrow': {
+      const angle = Math.atan2(last.y - first.y, last.x - first.x);
+      const len = arrowHeadLength(stroke, ws);
+      const h1 = { x: last.x - len * Math.cos(angle - Math.PI / 6), y: last.y - len * Math.sin(angle - Math.PI / 6) };
+      const h2 = { x: last.x - len * Math.cos(angle + Math.PI / 6), y: last.y - len * Math.sin(angle + Math.PI / 6) };
+      return Math.min(segDist(p, first, last), segDist(p, last, h1), segDist(p, last, h2));
+    }
+    case 'rect':
+      return polyDist(p, [
+        { x: minX, y: minY },
+        { x: maxX, y: minY },
+        { x: maxX, y: maxY },
+        { x: minX, y: maxY },
+        { x: minX, y: minY },
+      ]);
+    case 'diamond':
+      return polyDist(p, [
+        { x: cx, y: minY },
+        { x: maxX, y: cy },
+        { x: cx, y: maxY },
+        { x: minX, y: cy },
+        { x: cx, y: minY },
+      ]);
+    case 'ellipse': {
+      const rx = Math.max(1, (maxX - minX) / 2);
+      const ry = Math.max(1, (maxY - minY) / 2);
+      const steps = 48;
+      const ring: Pt[] = [];
+      for (let i = 0; i <= steps; i++) {
+        const a = (2 * Math.PI * i) / steps;
+        ring.push({ x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) });
+      }
+      return polyDist(p, ring);
+    }
+    default:
+      return polyDist(p, pts);
   }
+}
 
-  // Subtle math dots at major grid intersections for crisp alignment
-  if (minorStepX >= 14 && minorStepY >= 14) {
-    ctx.fillStyle = 'rgba(100, 116, 139, 0.24)';
-    for (let nx = 200; nx < NORM_W; nx += 200) {
-      for (let ny = 200; ny < NORM_H; ny += 200) {
-        ctx.beginPath();
-        ctx.arc((nx / NORM_W) * cssW, (ny / NORM_H) * cssH, 1.5, 0, Math.PI * 2);
-        ctx.fill();
+function eraserHits(strokes: VariantStroke[], from: Pt, to: Pt, radius: number, ws: number, skip: Set<string>): string[] {
+  const hits: string[] = [];
+  const dist = Math.hypot(to.x - from.x, to.y - from.y);
+  const steps = Math.max(1, Math.ceil(dist / Math.max(2, radius * 0.45)));
+  for (const s of strokes) {
+    if (skip.has(s.id) || !s.points.length) continue;
+    const reach = radius + effectiveWidth(s, ws) / 2 + (s.tool === 'arrow' ? arrowHeadLength(s, ws) : 0);
+    const b = strokeBounds(s);
+    if (
+      Math.max(from.x, to.x) < b.minX - reach ||
+      Math.min(from.x, to.x) > b.maxX + reach ||
+      Math.max(from.y, to.y) < b.minY - reach ||
+      Math.min(from.y, to.y) > b.maxY + reach
+    ) {
+      continue;
+    }
+    const allowance = s.tool === 'text' ? 0 : effectiveWidth(s, ws) / 2;
+    for (let i = 0; i <= steps; i++) {
+      const r = i / steps;
+      const sample = { x: from.x + (to.x - from.x) * r, y: from.y + (to.y - from.y) * r };
+      if (strokeDistance(sample, s, ws) <= radius + allowance) {
+        hits.push(s.id);
+        break;
       }
     }
+  }
+  return hits;
+}
+
+function translateStroke(stroke: VariantStroke, dx: number, dy: number, id = stroke.id): VariantStroke {
+  return {
+    ...stroke,
+    id,
+    points: stroke.points.map((p) => ({ x: roundCoord(p.x + dx), y: roundCoord(p.y + dy) })),
+  };
+}
+
+/* ── Painting (page CSS pixels; the caller applies the zoom/pan transform) ─────────────────── */
+
+function drawPaper(ctx: CanvasRenderingContext2D, w: number, h: number, paper: PaperMode, zoom: number) {
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  if (paper === 'blank') return;
+  ctx.save();
+  ctx.lineWidth = 1 / zoom;
+  const vertical = (step: number) => {
+    for (let x = step; x < w; x += step) {
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+  };
+  const horizontal = (step: number, origin = step) => {
+    for (let y = origin; y < h; y += step) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+    }
+  };
+  if (paper === 'grid') {
+    const minor = clamp(22 * zoom, 16, 34) / zoom;
+    const major = minor * 4;
+    ctx.setLineDash([1.5 / zoom, 3.5 / zoom]);
+    ctx.strokeStyle = '#dde6f1';
+    vertical(minor);
+    horizontal(minor);
+    ctx.setLineDash([]);
+    ctx.strokeStyle = '#d6e0ed';
+    vertical(major);
+    horizontal(major);
+  } else {
+    ctx.strokeStyle = '#e7edf4';
+    horizontal(34, 42);
   }
   ctx.restore();
 }
 
-function drawStroke(ctx: CanvasRenderingContext2D, stroke: VariantStroke, cssW: number, cssH: number) {
+function drawStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: VariantStroke,
+  cssW: number,
+  cssH: number,
+  minPx: number,
+  fontFamily: string,
+) {
   const pts = stroke.points;
   if (!pts.length) return;
-
-  const scaleX = cssW / NORM_W;
-  const scaleY = cssH / NORM_H;
-  const widthScale = Math.sqrt(scaleX * scaleY);
-  const baseWidth = Math.max(1.2, stroke.width * widthScale);
-
-  const toPx = (pt: VariantStrokePoint) => ({
-    x: pt.x * scaleX,
-    y: pt.y * scaleY,
-  });
+  const sx = cssW / NORM_W;
+  const sy = cssH / NORM_H;
+  const ws = Math.sqrt(sx * sy);
+  const toPx = (pt: Pt) => ({ x: pt.x * sx, y: pt.y * sy });
+  const first = toPx(pts[0]);
+  const last = toPx(pts[pts.length - 1]);
 
   ctx.save();
   ctx.strokeStyle = stroke.color;
@@ -241,47 +360,76 @@ function drawStroke(ctx: CanvasRenderingContext2D, stroke: VariantStroke, cssW: 
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
-  if (stroke.tool === 'highlighter') {
+  if (stroke.tool === 'text') {
+    if (stroke.text) {
+      const fontPx = (stroke.fontSize ?? TEXT_FONT_SIZE) * sy;
+      const b = strokeBounds(stroke);
+      ctx.font = `600 ${fontPx}px ${fontFamily}`;
+      ctx.textBaseline = 'top';
+      stroke.text.split('\n').forEach((line, i) => ctx.fillText(line, b.minX * sx, b.minY * sy + i * fontPx * 1.3));
+    }
+    ctx.restore();
+    return;
+  }
+
+  const base = stroke.width * ws;
+  if (isLegacyHighlighter(stroke)) {
+    // Strokes saved before the Atimath palette keep their original look.
     ctx.globalAlpha = 0.28;
     ctx.globalCompositeOperation = 'multiply';
-    ctx.lineWidth = Math.max(8, baseWidth * 4.2);
+    ctx.lineWidth = Math.max(8, Math.max(1.2, base) * 4.2);
+  } else if (stroke.tool === 'highlighter') {
+    ctx.globalAlpha = HIGHLIGHTER_ALPHA;
+    ctx.lineWidth = Math.max(minPx, base);
   } else {
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = baseWidth;
+    ctx.lineWidth = Math.max(isPresetPenWidth(stroke.width) ? minPx : 1.2, base);
   }
 
-  const first = toPx(pts[0]);
-  const last = toPx(pts[pts.length - 1]);
+  const left = Math.min(first.x, last.x);
+  const top = Math.min(first.y, last.y);
+  const rw = Math.abs(last.x - first.x);
+  const rh = Math.abs(last.y - first.y);
 
-  if (stroke.tool === 'line') {
-    ctx.beginPath();
-    ctx.moveTo(first.x, first.y);
-    ctx.lineTo(last.x, last.y);
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  if (stroke.tool === 'rect') {
-    const x = Math.min(first.x, last.x);
-    const y = Math.min(first.y, last.y);
-    const w = Math.abs(last.x - first.x);
-    const h = Math.abs(last.y - first.y);
-    ctx.strokeRect(x, y, w, h);
-    ctx.restore();
-    return;
-  }
-
-  if (stroke.tool === 'ellipse') {
-    const cx = (first.x + last.x) / 2;
-    const cy = (first.y + last.y) / 2;
-    const rx = Math.max(0.5, Math.abs(last.x - first.x) / 2);
-    const ry = Math.max(0.5, Math.abs(last.y - first.y) / 2);
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-    return;
+  switch (stroke.tool) {
+    case 'line':
+    case 'arrow': {
+      ctx.beginPath();
+      ctx.moveTo(first.x, first.y);
+      ctx.lineTo(last.x, last.y);
+      if (stroke.tool === 'arrow') {
+        const angle = Math.atan2(last.y - first.y, last.x - first.x);
+        const len = Math.max(12, ctx.lineWidth * 4);
+        ctx.moveTo(last.x, last.y);
+        ctx.lineTo(last.x - len * Math.cos(angle - Math.PI / 6), last.y - len * Math.sin(angle - Math.PI / 6));
+        ctx.moveTo(last.x, last.y);
+        ctx.lineTo(last.x - len * Math.cos(angle + Math.PI / 6), last.y - len * Math.sin(angle + Math.PI / 6));
+      }
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+    case 'rect':
+      ctx.strokeRect(left, top, rw, rh);
+      ctx.restore();
+      return;
+    case 'diamond':
+      ctx.beginPath();
+      ctx.moveTo(left + rw / 2, top);
+      ctx.lineTo(left + rw, top + rh / 2);
+      ctx.lineTo(left + rw / 2, top + rh);
+      ctx.lineTo(left, top + rh / 2);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+      return;
+    case 'ellipse':
+      ctx.beginPath();
+      ctx.ellipse(left + rw / 2, top + rh / 2, Math.max(0.5, rw / 2), Math.max(0.5, rh / 2), 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    default:
+      break;
   }
 
   if (pts.length === 1) {
@@ -300,9 +448,7 @@ function drawStroke(ctx: CanvasRenderingContext2D, stroke: VariantStroke, cssW: 
     for (let i = 1; i < pts.length - 1; i++) {
       const cur = toPx(pts[i]);
       const next = toPx(pts[i + 1]);
-      const midX = (cur.x + next.x) / 2;
-      const midY = (cur.y + next.y) / 2;
-      ctx.quadraticCurveTo(cur.x, cur.y, midX, midY);
+      ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) / 2, (cur.y + next.y) / 2);
     }
     ctx.lineTo(last.x, last.y);
   }
@@ -310,576 +456,1446 @@ function drawStroke(ctx: CanvasRenderingContext2D, stroke: VariantStroke, cssW: 
   ctx.restore();
 }
 
-export function VariantScratchpadCanvas({
-  strokes,
-  onChange,
-  height,
-  disabled = false,
-}: VariantScratchpadCanvasProps) {
-  const [tool, setTool] = useState<ScratchTool>('pen');
-  const [color, setColor] = useState<string>(INK_COLORS[0].value);
-  const [widthKey, setWidthKey] = useState<'thin' | 'medium' | 'thick'>('medium');
-  const [showGrid, setShowGrid] = useState<boolean>(true);
-  const [undoStack, setUndoStack] = useState<VariantStroke[][]>([]);
-  const [stageWidth, setStageWidth] = useState<number>(640);
+function drawSelectionBox(ctx: CanvasRenderingContext2D, b: Bounds, sx: number, sy: number, zoom: number) {
+  const pad = 8 / zoom;
+  const x = b.minX * sx - pad;
+  const y = b.minY * sy - pad;
+  const w = Math.max(18 / zoom, (b.maxX - b.minX) * sx + pad * 2);
+  const h = Math.max(18 / zoom, (b.maxY - b.minY) * sy + pad * 2);
+  ctx.save();
+  ctx.strokeStyle = '#2f65d8';
+  ctx.lineWidth = 1.5 / zoom;
+  ctx.setLineDash([5 / zoom, 4 / zoom]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+  for (const [hx, hy] of [
+    [x, y],
+    [x + w, y],
+    [x, y + h],
+    [x + w, y + h],
+  ]) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(hx, hy, 6.5 / zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2f65d8';
+    ctx.beginPath();
+    ctx.arc(hx, hy, 5 / zoom, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 
+/* ── Component ─────────────────────────────────────────────────────────────────────────────── */
+
+export function VariantScratchpadCanvas({ strokes, onChange, height, disabled = false }: VariantScratchpadCanvasProps) {
+  const memory = useState(readInkMemory)[0];
+  const [tool, setTool] = useState<PadTool>('pen');
+  const [penColor, setPenColor] = useState<string>(memory.penColor ?? PEN_COLORS[0]);
+  const [highlighterColor, setHighlighterColor] = useState<string>(memory.highlighterColor ?? HIGHLIGHTER_COLORS[0]);
+  const [penWidth, setPenWidth] = useState<number>(memory.penWidth ?? PEN_WIDTH_DEFAULT);
+  const [highlighterWidth, setHighlighterWidth] = useState<number>(memory.highlighterWidth ?? HIGHLIGHTER_WIDTH_DEFAULT);
+  const [eraserSize, setEraserSize] = useState<number>(memory.eraserSize ?? ERASER_SIZE_DEFAULT);
+  const [paper, setPaper] = useState<PaperMode>(memory.paper ?? 'grid');
+  const [keepToolActive, setKeepToolActive] = useState(true);
+  const [view, setView] = useState<View>({ zoom: 1, panX: 0, panY: 0 });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [history, setHistory] = useState({ undo: 0, redo: 0 });
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [panel, setPanel] = useState<null | 'style' | 'eraser'>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const [textEditor, setTextEditorState] = useState<TextEditorState | null>(null);
+  const [fullscreen, setFullscreen] = useState<'off' | 'native' | 'fallback'>('off');
+  const [stageSize, setStageSize] = useState({ w: 640, h: 400 });
+
+  const padId = useRef(`pad${++padSeq}`).current;
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
   const strokesRef = useRef<VariantStroke[]>(strokes);
   strokesRef.current = strokes;
+  const undoRef = useRef<VariantStroke[][]>([]);
+  const redoRef = useRef<VariantStroke[][]>([]);
+  const gestureRef = useRef<Gesture | null>(null);
+  const touchesRef = useRef(new Map<number, { x: number; y: number }>());
+  const penDownRef = useRef(false);
+  const penSeenRef = useRef(false);
+  const eraserCursorRef = useRef<Pt | null>(null);
+  const textEditorRef = useRef<TextEditorState | null>(null);
+  const fontFamilyRef = useRef('"Pretendard", "Noto Sans KR", sans-serif');
+  const frameRef = useRef(0);
 
-  const activePointerIdRef = useRef<number | null>(null);
-  const activeStrokeRef = useRef<VariantStroke | null>(null);
-  const lastEraserPtRef = useRef<VariantStrokePoint | null>(null);
-  const eraserCursorRef = useRef<VariantStrokePoint | null>(null);
-  const pendingErasedIdsRef = useRef<Set<string>>(new Set());
+  const setTextEditor = (next: TextEditorState | null) => {
+    textEditorRef.current = next;
+    setTextEditorState(next);
+  };
 
-  const activePreset = WIDTH_PRESETS.find((p) => p.key === widthKey) ?? WIDTH_PRESETS[1];
-  const eraserRadius = widthKey === 'thin' ? 14 : widthKey === 'thick' ? 30 : 21;
+  /* Size: the inline pad keeps its historical height rule; fullscreen fits the true 1000×600 page. */
+  const isFull = fullscreen !== 'off';
+  let cssW: number;
+  let cssH: number;
+  if (isFull) {
+    const availW = Math.max(240, stageSize.w);
+    const availH = Math.max(160, stageSize.h);
+    cssW = Math.floor(Math.min(availW, availH * (NORM_W / NORM_H)));
+    cssH = Math.floor(cssW * (NORM_H / NORM_W));
+  } else {
+    cssW = Math.max(240, stageSize.w);
+    cssH = height ?? Math.max(300, Math.min(460, Math.round(cssW * (NORM_H / NORM_W))));
+  }
+  const sx = cssW / NORM_W;
+  const sy = cssH / NORM_H;
+  const ws = Math.sqrt(sx * sy);
 
-  const cssWidth = Math.max(240, stageWidth);
-  const cssHeight = height ?? Math.max(260, Math.min(440, Math.round(cssWidth * (NORM_H / NORM_W))));
-
+  const clampView = useCallback(
+    (v: View): View => {
+      const zoom = clamp(v.zoom, ZOOM_MIN / 100, ZOOM_MAX / 100);
+      const spanX = cssW - cssW * zoom;
+      const spanY = cssH - cssH * zoom;
+      return {
+        zoom,
+        panX: clamp(v.panX, Math.min(0, spanX), Math.max(0, spanX)),
+        panY: clamp(v.panY, Math.min(0, spanY), Math.max(0, spanY)),
+      };
+    },
+    [cssW, cssH],
+  );
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const applyView = (next: View) => {
+    const v = clampView(next);
+    viewRef.current = v;
+    setView(v);
+  };
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const updateWidth = () => {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 0) {
-        setStageWidth(Math.floor(rect.width));
-      }
-    };
-    updateWidth();
-    if (typeof ResizeObserver === 'undefined') {
-      window.addEventListener('resize', updateWidth);
-      return () => window.removeEventListener('resize', updateWidth);
-    }
-    const ro = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        const w = Math.floor(entry.contentRect.width);
-        if (w > 0) setStageWidth(w);
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    applyView(viewRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clampView]);
 
-  const redraw = useCallback(() => {
+  const effectiveTool: PadTool = spaceHeld || panning ? 'hand' : tool;
+  const highlighting = tool === 'highlighter';
+  const color = highlighting ? highlighterColor : penColor;
+  const width = highlighting ? highlighterWidth : penWidth;
+  const liveIds = new Set(strokes.map((s) => s.id));
+  const selection = selectedIds.filter((id) => liveIds.has(id));
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+
+  /* ── Rendering ─────────────────────────────────────────────────────────────── */
+
+  const renderNow = () => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 3);
-    const targetW = Math.max(1, Math.round(cssWidth * dpr));
-    const targetH = Math.max(1, Math.round(cssHeight * dpr));
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
+    const tw = Math.max(1, Math.round(cssW * dpr));
+    const th = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== tw || canvas.height !== th) {
+      canvas.width = tw;
+      canvas.height = th;
     }
-
+    const v = viewRef.current;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, cssWidth, cssHeight);
+    ctx.clearRect(0, 0, cssW, cssH);
+    ctx.fillStyle = '#e9eef5';
+    ctx.fillRect(0, 0, cssW, cssH);
+    ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.panX, dpr * v.panY);
+    drawPaper(ctx, cssW, cssH, paper, v.zoom);
 
-    if (showGrid) {
-      drawGrid(ctx, cssWidth, cssHeight);
-    }
-
-    const erased = pendingErasedIdsRef.current;
+    const g = gestureRef.current;
+    const erased = g?.kind === 'erase' ? g.hits : null;
+    const moving = g?.kind === 'move' ? g : null;
+    const selected = new Set(selectionRef.current);
+    const editingId = textEditorRef.current?.editingId;
+    const minPx = 1 / (dpr * v.zoom);
+    const font = fontFamilyRef.current;
     for (const s of strokesRef.current) {
-      if (erased.size > 0 && erased.has(s.id)) continue;
-      drawStroke(ctx, s, cssWidth, cssHeight);
+      if (erased?.has(s.id) || s.id === editingId) continue;
+      const shown = moving && selected.has(s.id) ? translateStroke(s, moving.dx, moving.dy) : s;
+      drawStroke(ctx, shown, cssW, cssH, minPx, font);
     }
+    if (g?.kind === 'draw') drawStroke(ctx, g.stroke, cssW, cssH, minPx, font);
 
-    if (activeStrokeRef.current) {
-      drawStroke(ctx, activeStrokeRef.current, cssWidth, cssHeight);
+    if (selected.size && tool === 'select') {
+      const picked = strokesRef.current.filter((s) => selected.has(s.id));
+      const b = groupBounds(picked);
+      if (b) {
+        const dx = moving?.dx ?? 0;
+        const dy = moving?.dy ?? 0;
+        drawSelectionBox(ctx, { minX: b.minX + dx, maxX: b.maxX + dx, minY: b.minY + dy, maxY: b.maxY + dy }, sx, sy, v.zoom);
+      }
     }
-
-    if (eraserCursorRef.current) {
-      const scaleX = cssWidth / NORM_W;
-      const scaleY = cssHeight / NORM_H;
-      const r = eraserRadius * Math.sqrt(scaleX * scaleY);
+    if (g?.kind === 'marquee') {
+      const x = Math.min(g.start.x, g.current.x) * sx;
+      const y = Math.min(g.start.y, g.current.y) * sy;
+      const w = Math.abs(g.current.x - g.start.x) * sx;
+      const h = Math.abs(g.current.y - g.start.y) * sy;
+      ctx.save();
+      ctx.fillStyle = 'rgba(47, 101, 216, 0.08)';
+      ctx.strokeStyle = '#2f65d8';
+      ctx.lineWidth = 1 / v.zoom;
+      ctx.setLineDash([4 / v.zoom, 3 / v.zoom]);
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+    }
+    const cursor = eraserCursorRef.current;
+    if (cursor && tool === 'eraser' && !spaceHeld) {
       ctx.save();
       ctx.beginPath();
-      ctx.arc(eraserCursorRef.current.x * scaleX, eraserCursorRef.current.y * scaleY, r, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(29, 86, 184, 0.08)';
-      ctx.strokeStyle = 'rgba(29, 86, 184, 0.55)';
-      ctx.lineWidth = 1.5;
+      ctx.arc(cursor.x * sx, cursor.y * sy, eraserSize / 2 / v.zoom, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(47, 101, 216, 0.08)';
+      ctx.strokeStyle = 'rgba(47, 101, 216, 0.6)';
+      ctx.lineWidth = 1.25 / v.zoom;
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     }
-  }, [cssWidth, cssHeight, showGrid, eraserRadius]);
+  };
+  const renderRef = useRef(renderNow);
+  renderRef.current = renderNow;
+  const scheduleRender = () => {
+    if (frameRef.current) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = 0;
+      renderRef.current();
+    });
+  };
+  useEffect(() => {
+    renderRef.current();
+  });
+  useEffect(() => () => cancelAnimationFrame(frameRef.current), []);
+
+  /* Resize + DPR changes. */
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0) setStageSize((prev) => (prev.w === Math.floor(r.width) && prev.h === Math.floor(r.height) ? prev : { w: Math.floor(r.width), h: Math.floor(r.height) }));
+    };
+    measure();
+    if (rootRef.current) {
+      try {
+        fontFamilyRef.current = getComputedStyle(rootRef.current).fontFamily || fontFamilyRef.current;
+      } catch {
+        /* keep default */
+      }
+    }
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  /* ── History ───────────────────────────────────────────────────────────────── */
+
+  const syncHistory = () => setHistory({ undo: undoRef.current.length, redo: redoRef.current.length });
+  const commit = (next: VariantStroke[], record = true) => {
+    if (record) {
+      undoRef.current = [...undoRef.current.slice(-(MAX_UNDO_DEPTH - 1)), strokesRef.current];
+      redoRef.current = [];
+    }
+    strokesRef.current = next;
+    onChange(next);
+    syncHistory();
+  };
+  const undo = () => {
+    if (disabled) return;
+    const current = strokesRef.current;
+    let prev: VariantStroke[] | undefined;
+    if (undoRef.current.length) {
+      prev = undoRef.current[undoRef.current.length - 1];
+      undoRef.current = undoRef.current.slice(0, -1);
+    } else if (current.length) {
+      prev = current.slice(0, -1); // strokes saved before this session: peel the newest one
+    }
+    if (!prev) return;
+    redoRef.current = [...redoRef.current, current];
+    setSelectedIds([]);
+    commit(prev, false);
+  };
+  const redo = () => {
+    if (disabled || !redoRef.current.length) return;
+    const next = redoRef.current[redoRef.current.length - 1];
+    redoRef.current = redoRef.current.slice(0, -1);
+    undoRef.current = [...undoRef.current, strokesRef.current];
+    setSelectedIds([]);
+    commit(next, false);
+  };
+  const clearAll = () => {
+    if (disabled || !strokesRef.current.length) return;
+    setSelectedIds([]);
+    commit([]);
+  };
+
+  /* ── Tools, colours, widths ────────────────────────────────────────────────── */
+
+  const closePopovers = () => {
+    setMoreOpen(false);
+    setPanel(null);
+    setHelpOpen(false);
+  };
+
+  const chooseTool = (next: PadTool) => {
+    if (next !== 'select') setSelectedIds([]);
+    if (next !== tool && (next === 'eraser' || tool === 'eraser' || !STYLED_TOOLS.includes(next))) setPanel(null);
+    setMoreOpen(false);
+    if (next !== 'eraser') eraserCursorRef.current = null;
+    setTool(next);
+  };
+
+  const pickColor = (value: string) => {
+    if (highlighting) {
+      setHighlighterColor(value);
+      writeInkMemory({ highlighterColor: value });
+    } else {
+      setPenColor(value);
+      writeInkMemory({ penColor: value });
+    }
+  };
+  const pickWidth = (value: number) => {
+    if (highlighting) {
+      setHighlighterWidth(value);
+      writeInkMemory({ highlighterWidth: value });
+    } else {
+      setPenWidth(value);
+      writeInkMemory({ penWidth: value });
+    }
+  };
+  const pickPaper = (value: PaperMode) => {
+    setPaper(value);
+    writeInkMemory({ paper: value });
+  };
+  const pickEraserSize = (value: number) => {
+    const size = clamp(Math.round(value), ERASER_SIZE_MIN, ERASER_SIZE_MAX);
+    setEraserSize(size);
+    writeInkMemory({ eraserSize: size });
+  };
+
+  /* ── Selection, clipboard ──────────────────────────────────────────────────── */
+
+  const deleteSelection = () => {
+    const ids = new Set(selectionRef.current);
+    if (!ids.size || disabled) return;
+    setSelectedIds([]);
+    commit(strokesRef.current.filter((s) => !ids.has(s.id)));
+  };
+  const copySelection = () => {
+    const ids = new Set(selectionRef.current);
+    const picked = strokesRef.current.filter((s) => ids.has(s.id));
+    if (picked.length) padClipboard = picked.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) }));
+    return picked.length;
+  };
+  const pasteClipboard = () => {
+    if (!padClipboard.length || disabled) return;
+    const b = groupBounds(padClipboard);
+    if (!b) return;
+    const dx = clamp(PASTE_OFFSET, -b.minX, NORM_W - b.maxX);
+    const dy = clamp(PASTE_OFFSET, -b.minY, NORM_H - b.maxY);
+    const pasted = padClipboard.map((s) => translateStroke(s, dx, dy, newId()));
+    // Repeated pastes cascade instead of stacking on one spot.
+    padClipboard = pasted.map((s) => ({ ...s, points: s.points.map((p) => ({ ...p })) }));
+    commit([...strokesRef.current, ...pasted]);
+    setTool('select');
+    setSelectedIds(pasted.map((s) => s.id));
+  };
+  const duplicateSelection = () => {
+    if (copySelection()) pasteClipboard();
+  };
+
+  /* ── Zoom / pan ────────────────────────────────────────────────────────────── */
+
+  const zoomAt = (nextZoom: number, anchorX = cssW / 2, anchorY = cssH / 2) => {
+    const v = viewRef.current;
+    const z = clamp(nextZoom, ZOOM_MIN / 100, ZOOM_MAX / 100);
+    const px = (anchorX - v.panX) / v.zoom;
+    const py = (anchorY - v.panY) / v.zoom;
+    applyView({ zoom: z, panX: anchorX - px * z, panY: anchorY - py * z });
+  };
+  const changeZoom = (deltaPercent: number) => {
+    const current = Math.round(viewRef.current.zoom * 100);
+    const snapped = Math.round((current + deltaPercent) / ZOOM_STEP) * ZOOM_STEP;
+    zoomAt(snapped / 100);
+  };
+  const resetZoom = () => applyView({ zoom: 1, panX: 0, panY: 0 });
+
+  /* ── Fullscreen ────────────────────────────────────────────────────────────── */
 
   useEffect(() => {
-    redraw();
-  }, [strokes, redraw]);
-
-  const toNormPoint = (e: ReactPointerEvent<HTMLCanvasElement>): VariantStrokePoint => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    const nx = rect.width > 0 ? ((e.clientX - rect.left) / rect.width) * NORM_W : 0;
-    const ny = rect.height > 0 ? ((e.clientY - rect.top) / rect.height) * NORM_H : 0;
-    return {
-      x: roundCoord(Math.max(0, Math.min(NORM_W, nx))),
-      y: roundCoord(Math.max(0, Math.min(NORM_H, ny))),
+    const onChangeFs = () => {
+      const active = document.fullscreenElement === rootRef.current;
+      setFullscreen((prev) => (active ? 'native' : prev === 'native' ? 'off' : prev));
     };
-  };
-
-  const pushUndoSnapshot = (snapshot: VariantStroke[]) => {
-    setUndoStack((prev) => [...prev.slice(-(MAX_UNDO_DEPTH - 1)), snapshot]);
-  };
-
-  const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (disabled) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (activePointerIdRef.current !== null) return;
-
-    e.preventDefault();
-    const canvas = canvasRef.current;
-    if (canvas) {
+    document.addEventListener('fullscreenchange', onChangeFs);
+    return () => document.removeEventListener('fullscreenchange', onChangeFs);
+  }, []);
+  const toggleFullscreen = async () => {
+    const root = rootRef.current;
+    if (!root) return;
+    if (fullscreen === 'native') {
       try {
-        canvas.setPointerCapture(e.pointerId);
+        await document.exitFullscreen();
       } catch {
-        // Ignore if capture is unsupported
+        setFullscreen('off');
       }
-    }
-
-    activePointerIdRef.current = e.pointerId;
-    const pt = toNormPoint(e);
-
-    if (tool === 'eraser') {
-      lastEraserPtRef.current = pt;
-      eraserCursorRef.current = pt;
-      pendingErasedIdsRef.current = new Set();
-      for (const s of strokesRef.current) {
-        if (strokeHitsEraserSegment(s, pt, pt, eraserRadius)) {
-          pendingErasedIdsRef.current.add(s.id);
-        }
-      }
-      redraw();
       return;
     }
+    if (fullscreen === 'fallback') {
+      setFullscreen('off');
+      return;
+    }
+    if (typeof root.requestFullscreen === 'function') {
+      try {
+        await root.requestFullscreen({ navigationUI: 'hide' });
+        setFullscreen('native');
+        return;
+      } catch {
+        /* fall through to the CSS overlay (iOS Safari) */
+      }
+    }
+    setFullscreen('fallback');
+  };
+  useEffect(() => {
+    applyView({ zoom: 1, panX: 0, panY: 0 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fullscreen]);
 
-    activeStrokeRef.current = {
-      id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      tool,
-      color,
-      width: activePreset.width,
-      points: [pt],
+  /* ── Pointer input ─────────────────────────────────────────────────────────── */
+
+  const screenPoint = (clientX: number, clientY: number) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    return { x: clientX - (rect?.left ?? 0), y: clientY - (rect?.top ?? 0) };
+  };
+  const toNorm = (clientX: number, clientY: number, clampToPage = true): Pt => {
+    const s = screenPoint(clientX, clientY);
+    const v = viewRef.current;
+    let x = (s.x - v.panX) / v.zoom / sx;
+    let y = (s.y - v.panY) / v.zoom / sy;
+    if (clampToPage) {
+      x = clamp(x, 0, NORM_W);
+      y = clamp(y, 0, NORM_H);
+    }
+    return { x: roundCoord(x), y: roundCoord(y) };
+  };
+  const hitTolerance = () => 12 / (ws * viewRef.current.zoom);
+  const strokeAt = (p: Pt): VariantStroke | undefined => {
+    const tol = hitTolerance();
+    const list = strokesRef.current;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const s = list[i];
+      if (strokeDistance(p, s, ws) <= tol + effectiveWidth(s, ws) / 2) return s;
+    }
+    return undefined;
+  };
+  const insideSelection = (p: Pt) => {
+    const ids = new Set(selectionRef.current);
+    const b = groupBounds(strokesRef.current.filter((s) => ids.has(s.id)));
+    if (!b) return false;
+    const pad = 8 / (ws * viewRef.current.zoom);
+    return p.x >= b.minX - pad && p.x <= b.maxX + pad && p.y >= b.minY - pad && p.y <= b.maxY + pad;
+  };
+
+  const constrainShape = (toolId: DrawTool, origin: Pt, p: Pt, shift: boolean): Pt => {
+    if (!shift) return p;
+    const dxPx = (p.x - origin.x) * sx;
+    const dyPx = (p.y - origin.y) * sy;
+    if (toolId === 'line' || toolId === 'arrow') {
+      const dist = Math.hypot(dxPx, dyPx);
+      const a = Math.round(Math.atan2(dyPx, dxPx) / (Math.PI / 4)) * (Math.PI / 4);
+      return {
+        x: roundCoord(clamp(origin.x + (dist * Math.cos(a)) / sx, 0, NORM_W)),
+        y: roundCoord(clamp(origin.y + (dist * Math.sin(a)) / sy, 0, NORM_H)),
+      };
+    }
+    const side = Math.max(Math.abs(dxPx), Math.abs(dyPx));
+    return {
+      x: roundCoord(clamp(origin.x + (Math.sign(dxPx || 1) * side) / sx, 0, NORM_W)),
+      y: roundCoord(clamp(origin.y + (Math.sign(dyPx || 1) * side) / sy, 0, NORM_H)),
     };
-    redraw();
   };
 
-  const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (disabled || activePointerIdRef.current !== e.pointerId) return;
-    e.preventDefault();
-    const pt = toNormPoint(e);
+  /** Drop an unfinished gesture without committing it (a second finger turned it into a pinch). */
+  const abortGesture = () => {
+    gestureRef.current = null;
+    setPanning(false);
+    scheduleRender();
+  };
 
-    if (tool === 'eraser') {
-      const prev = lastEraserPtRef.current ?? pt;
-      eraserCursorRef.current = pt;
-      for (const s of strokesRef.current) {
-        if (pendingErasedIdsRef.current.has(s.id)) continue;
-        if (strokeHitsEraserSegment(s, prev, pt, eraserRadius)) {
-          pendingErasedIdsRef.current.add(s.id);
+  const finishTextIfOpen = () => {
+    if (textEditorRef.current) commitText();
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    lastActivePad = padId;
+    const canvas = canvasRef.current;
+    canvas?.focus({ preventScroll: true });
+    if (e.pointerType === 'touch') {
+      touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (penDownRef.current) return; // palm resting while the stylus writes
+      if (touchesRef.current.size === 2) {
+        const [a, b] = [...touchesRef.current.entries()];
+        abortGesture();
+        const v = viewRef.current;
+        const mid = screenPoint((a[1].x + b[1].x) / 2, (a[1].y + b[1].y) / 2);
+        gestureRef.current = {
+          kind: 'pinch',
+          ids: [a[0], b[0]],
+          z0: v.zoom,
+          px: (mid.x - v.panX) / v.zoom,
+          py: (mid.y - v.panY) / v.zoom,
+          dist0: Math.max(1, Math.hypot(a[1].x - b[1].x, a[1].y - b[1].y)),
+        };
+        return;
+      }
+      if (touchesRef.current.size > 2) return;
+    }
+    if (gestureRef.current) return;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+    e.preventDefault();
+    finishTextIfOpen();
+    if (panel || moreOpen || helpOpen) closePopovers();
+    if (e.pointerType === 'pen') {
+      penDownRef.current = true;
+      penSeenRef.current = true;
+    }
+    try {
+      canvas?.setPointerCapture(e.pointerId);
+    } catch {
+      /* capture unsupported */
+    }
+
+    let active: PadTool = effectiveTool;
+    if (e.pointerType === 'mouse' && e.button === 1) active = 'hand';
+    // Once a stylus has written, a lone finger moves the page instead of drawing (palm-safe).
+    if (e.pointerType === 'touch' && penSeenRef.current && active !== 'select') active = 'hand';
+    if (disabled && active !== 'hand') return;
+
+    if (active === 'hand') {
+      const v = viewRef.current;
+      gestureRef.current = { kind: 'pan', id: e.pointerId, cx0: e.clientX, cy0: e.clientY, panX0: v.panX, panY0: v.panY };
+      setPanning(true);
+      return;
+    }
+
+    const p = toNorm(e.clientX, e.clientY);
+
+    if (active === 'select') {
+      const hit = strokeAt(p);
+      const current = selectionRef.current;
+      if (hit && e.shiftKey) {
+        setSelectedIds(current.includes(hit.id) ? current.filter((id) => id !== hit.id) : [...current, hit.id]);
+        return;
+      }
+      let ids = current;
+      if (hit && !current.includes(hit.id)) ids = [hit.id];
+      else if (!hit && !insideSelection(p)) ids = [];
+      if (ids.length) {
+        selectionRef.current = ids;
+        setSelectedIds(ids);
+        const set = new Set(ids);
+        const b = groupBounds(strokesRef.current.filter((s) => set.has(s.id)));
+        if (b) gestureRef.current = { kind: 'move', id: e.pointerId, start: toNorm(e.clientX, e.clientY, false), dx: 0, dy: 0, bounds: b, moved: false };
+      } else {
+        setSelectedIds([]);
+        gestureRef.current = { kind: 'marquee', id: e.pointerId, start: p, current: p, additive: e.shiftKey, base: e.shiftKey ? current : [] };
+      }
+      scheduleRender();
+      return;
+    }
+
+    if (active === 'text') {
+      const hit = strokeAt(p);
+      if (hit?.tool === 'text') {
+        const b = strokeBounds(hit);
+        setTextEditor({ x: b.minX, y: b.minY, value: hit.text ?? '', color: hit.color, fontSize: hit.fontSize ?? TEXT_FONT_SIZE, editingId: hit.id });
+      } else {
+        setTextEditor({ x: p.x, y: p.y, value: '', color: penColor, fontSize: TEXT_FONT_SIZE });
+      }
+      try {
+        canvas?.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      return;
+    }
+
+    if (active === 'eraser') {
+      const radius = eraserSize / 2 / (ws * viewRef.current.zoom);
+      const hits = new Set(eraserHits(strokesRef.current, p, p, radius, ws, new Set()));
+      eraserCursorRef.current = p;
+      gestureRef.current = { kind: 'erase', id: e.pointerId, last: p, hits };
+      scheduleRender();
+      return;
+    }
+
+    const drawTool = active as DrawTool;
+    const strokeColor = drawTool === 'highlighter' ? highlighterColor : penColor;
+    const strokeWidth = drawTool === 'highlighter' ? highlighterWidth : penWidth;
+    gestureRef.current = {
+      kind: 'draw',
+      id: e.pointerId,
+      origin: p,
+      stroke: { id: newId(), tool: drawTool, color: strokeColor, width: strokeWidth, points: isShapeTool(drawTool) ? [p, p] : [p] },
+    };
+    scheduleRender();
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'touch' && touchesRef.current.has(e.pointerId)) {
+      touchesRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    const g = gestureRef.current;
+    if (!g) {
+      if (tool === 'eraser' && e.pointerType !== 'touch') {
+        eraserCursorRef.current = toNorm(e.clientX, e.clientY, false);
+        scheduleRender();
+      }
+      return;
+    }
+    if (g.kind === 'pinch') {
+      if (!g.ids.includes(e.pointerId)) return;
+      const a = touchesRef.current.get(g.ids[0]);
+      const b = touchesRef.current.get(g.ids[1]);
+      if (!a || !b) return;
+      e.preventDefault();
+      const z = clamp((g.z0 * Math.hypot(a.x - b.x, a.y - b.y)) / g.dist0, ZOOM_MIN / 100, ZOOM_MAX / 100);
+      const mid = screenPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+      applyView({ zoom: z, panX: mid.x - g.px * z, panY: mid.y - g.py * z });
+      return;
+    }
+    if (g.id !== e.pointerId) return;
+    e.preventDefault();
+
+    if (g.kind === 'pan') {
+      const v = viewRef.current;
+      applyView({ zoom: v.zoom, panX: g.panX0 + (e.clientX - g.cx0), panY: g.panY0 + (e.clientY - g.cy0) });
+      return;
+    }
+    if (g.kind === 'move') {
+      const p = toNorm(e.clientX, e.clientY, false);
+      g.dx = roundCoord(clamp(p.x - g.start.x, -g.bounds.minX, NORM_W - g.bounds.maxX));
+      g.dy = roundCoord(clamp(p.y - g.start.y, -g.bounds.minY, NORM_H - g.bounds.maxY));
+      g.moved = g.moved || g.dx !== 0 || g.dy !== 0;
+      scheduleRender();
+      return;
+    }
+    if (g.kind === 'marquee') {
+      g.current = toNorm(e.clientX, e.clientY);
+      scheduleRender();
+      return;
+    }
+    if (g.kind === 'erase') {
+      const radius = eraserSize / 2 / (ws * viewRef.current.zoom);
+      const p = toNorm(e.clientX, e.clientY);
+      for (const id of eraserHits(strokesRef.current, g.last, p, radius, ws, g.hits)) g.hits.add(id);
+      g.last = p;
+      eraserCursorRef.current = p;
+      scheduleRender();
+      return;
+    }
+    if (g.kind === 'draw') {
+      const s = g.stroke;
+      if (isShapeTool(s.tool)) {
+        s.points = [g.origin, constrainShape(s.tool, g.origin, toNorm(e.clientX, e.clientY), e.shiftKey)];
+      } else {
+        const native = e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] };
+        let samples: PointerEvent[] = [];
+        try {
+          samples = native.getCoalescedEvents?.() ?? [];
+        } catch {
+          samples = [];
+        }
+        if (!samples.length) samples = [native];
+        for (const sample of samples) {
+          const p = toNorm(sample.clientX, sample.clientY);
+          const last = s.points[s.points.length - 1];
+          if (Math.hypot(p.x - last.x, p.y - last.y) * ws * viewRef.current.zoom >= MIN_POINT_STEP) s.points.push(p);
         }
       }
-      lastEraserPtRef.current = pt;
-      redraw();
-      return;
-    }
-
-    const active = activeStrokeRef.current;
-    if (!active) return;
-
-    if (active.tool === 'line' || active.tool === 'rect' || active.tool === 'ellipse') {
-      let target = pt;
-      if (active.tool === 'line' && e.shiftKey && active.points.length > 0) {
-        const start = active.points[0];
-        const dx = pt.x - start.x;
-        const dy = pt.y - start.y;
-        const dist = Math.hypot(dx, dy);
-        const snapped = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-        target = {
-          x: roundCoord(Math.max(0, Math.min(NORM_W, start.x + dist * Math.cos(snapped)))),
-          y: roundCoord(Math.max(0, Math.min(NORM_H, start.y + dist * Math.sin(snapped)))),
-        };
-      }
-      active.points = [active.points[0], target];
-      redraw();
-      return;
-    }
-
-    const last = active.points[active.points.length - 1];
-    if (Math.hypot(pt.x - last.x, pt.y - last.y) >= MIN_POINT_STEP) {
-      active.points.push(pt);
-      redraw();
+      scheduleRender();
     }
   };
 
-  const finishPointer = (e: ReactPointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
-    if (activePointerIdRef.current !== e.pointerId) return;
-    activePointerIdRef.current = null;
+  const onPointerEnd = (e: ReactPointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
+    if (e.pointerType === 'touch') touchesRef.current.delete(e.pointerId);
+    if (e.pointerType === 'pen') penDownRef.current = false;
+    const g = gestureRef.current;
+    if (!g) return;
+    if (g.kind === 'pinch') {
+      if (g.ids.includes(e.pointerId)) gestureRef.current = null;
+      return;
+    }
+    if (g.id !== e.pointerId) return;
+    gestureRef.current = null;
     const canvas = canvasRef.current;
-    if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+    if (canvas?.hasPointerCapture(e.pointerId)) {
       try {
         canvas.releasePointerCapture(e.pointerId);
       } catch {
-        // Ignore release errors
+        /* ignore */
       }
     }
 
-    if (tool === 'eraser') {
-      const hitIds = pendingErasedIdsRef.current;
-      pendingErasedIdsRef.current = new Set();
-      lastEraserPtRef.current = null;
-      eraserCursorRef.current = null;
-      if (!cancelled && hitIds.size > 0) {
-        const snapshot = strokesRef.current;
-        pushUndoSnapshot(snapshot);
-        onChange(snapshot.filter((s) => !hitIds.has(s.id)));
+    if (g.kind === 'pan') {
+      setPanning(false);
+      return;
+    }
+    if (g.kind === 'move') {
+      if (!cancelled && g.moved) {
+        const ids = new Set(selectionRef.current);
+        commit(strokesRef.current.map((s) => (ids.has(s.id) ? translateStroke(s, g.dx, g.dy) : s)));
       } else {
-        redraw();
+        scheduleRender();
       }
       return;
     }
-
-    const active = activeStrokeRef.current;
-    activeStrokeRef.current = null;
-    if (!cancelled && active && active.points.length > 0) {
-      const isShape = active.tool === 'line' || active.tool === 'rect' || active.tool === 'ellipse';
-      if (isShape && active.points.length < 2) {
-        redraw();
+    if (g.kind === 'marquee') {
+      const rect = {
+        minX: Math.min(g.start.x, g.current.x),
+        maxX: Math.max(g.start.x, g.current.x),
+        minY: Math.min(g.start.y, g.current.y),
+        maxY: Math.max(g.start.y, g.current.y),
+      };
+      if (!cancelled && (rect.maxX - rect.minX > 1 || rect.maxY - rect.minY > 1)) {
+        const inside = strokesRef.current
+          .filter((s) => {
+            const b = strokeBounds(s);
+            return !(b.maxX < rect.minX || b.minX > rect.maxX || b.maxY < rect.minY || b.minY > rect.maxY);
+          })
+          .map((s) => s.id);
+        setSelectedIds([...new Set([...g.base, ...inside])]);
+      }
+      scheduleRender();
+      return;
+    }
+    if (g.kind === 'erase') {
+      if (e.pointerType === 'touch') eraserCursorRef.current = null;
+      if (!cancelled && g.hits.size) {
+        commit(strokesRef.current.filter((s) => !g.hits.has(s.id)));
+        if (!keepToolActive) chooseTool('pen');
+      } else {
+        scheduleRender();
+      }
+      return;
+    }
+    if (g.kind === 'draw') {
+      const s = g.stroke;
+      if (cancelled || !s.points.length) {
+        scheduleRender();
         return;
       }
-      const snapshot = strokesRef.current;
-      pushUndoSnapshot(snapshot);
-      onChange([...snapshot, active]);
-    } else {
-      redraw();
+      if (isShapeTool(s.tool)) {
+        const [a, b] = [s.points[0], s.points[s.points.length - 1]];
+        if (Math.hypot((b.x - a.x) * sx, (b.y - a.y) * sy) < 3) {
+          scheduleRender();
+          return;
+        }
+      }
+      commit([...strokesRef.current, s]);
+      if (!keepToolActive && AUTO_SWITCH_TOOLS.includes(s.tool as PadTool) && SHAPE_TOOLS.includes(s.tool as PadTool)) {
+        setTool('select');
+        setPanel(null);
+        setSelectedIds([s.id]);
+      }
     }
   };
 
-  const handleUndo = () => {
-    if (disabled) return;
-    if (undoStack.length > 0) {
-      const prev = undoStack[undoStack.length - 1];
-      setUndoStack((stack) => stack.slice(0, -1));
-      onChange(prev);
+  const onPointerLeave = () => {
+    if (eraserCursorRef.current && !gestureRef.current) {
+      eraserCursorRef.current = null;
+      scheduleRender();
+    }
+  };
+
+  /* Ctrl/⌘ + wheel (and trackpad pinch) zooms at the cursor; a plain wheel pans only while zoomed in. */
+  const wheelRef = useRef<(e: WheelEvent) => void>(() => undefined);
+  wheelRef.current = (e: WheelEvent) => {
+    const v = viewRef.current;
+    const s = screenPoint(e.clientX, e.clientY);
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      zoomAt(v.zoom * Math.exp(-e.deltaY * 0.0022), s.x, s.y);
       return;
     }
-    if (strokes.length > 0) {
-      onChange(strokes.slice(0, -1));
+    if (v.zoom > 1) {
+      const next = clampView({ zoom: v.zoom, panX: v.panX - e.deltaX, panY: v.panY - e.deltaY });
+      if (next.panX !== v.panX || next.panY !== v.panY) {
+        e.preventDefault();
+        applyView(next);
+      }
     }
   };
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const handler = (e: WheelEvent) => wheelRef.current(e);
+    canvas.addEventListener('wheel', handler, { passive: false });
+    return () => canvas.removeEventListener('wheel', handler);
+  }, []);
 
-  const handleClearAll = () => {
-    if (disabled || strokes.length === 0) return;
-    pushUndoSnapshot(strokes);
-    onChange([]);
+  /* ── Text editor ───────────────────────────────────────────────────────────── */
+
+  function commitText() {
+    const state = textEditorRef.current;
+    if (!state) return;
+    setTextEditor(null);
+    const value = state.value.replace(/\s+$/, '');
+    const existing = state.editingId ? strokesRef.current.find((s) => s.id === state.editingId) : undefined;
+    if (!value.trim()) {
+      if (existing) commit(strokesRef.current.filter((s) => s.id !== existing.id));
+      return;
+    }
+    if (existing && existing.text === value) return;
+    const ctx = canvasRef.current?.getContext('2d');
+    const fontPx = state.fontSize * sy;
+    const lines = value.split('\n');
+    let maxW = 0;
+    if (ctx) {
+      ctx.save();
+      ctx.font = `600 ${fontPx}px ${fontFamilyRef.current}`;
+      for (const line of lines) maxW = Math.max(maxW, ctx.measureText(line || ' ').width);
+      ctx.restore();
+    } else {
+      maxW = Math.max(...lines.map((l) => l.length)) * fontPx * 0.6;
+    }
+    const w = maxW / sx;
+    const h = lines.length * state.fontSize * 1.3;
+    const x = clamp(state.x, 0, Math.max(0, NORM_W - w));
+    const y = clamp(state.y, 0, Math.max(0, NORM_H - h));
+    const stroke: VariantStroke = {
+      id: existing?.id ?? newId(),
+      tool: 'text',
+      color: state.color,
+      width: 1,
+      points: [
+        { x: roundCoord(x), y: roundCoord(y) },
+        { x: roundCoord(x + w), y: roundCoord(y + h) },
+      ],
+      text: value,
+      fontSize: state.fontSize,
+    };
+    commit(existing ? strokesRef.current.map((s) => (s.id === existing.id ? stroke : s)) : [...strokesRef.current, stroke]);
+  }
+  useEffect(() => {
+    if (!textEditor) return;
+    const frame = requestAnimationFrame(() => textAreaRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, [textEditor?.x, textEditor?.y, textEditor?.editingId]);
+
+  /* ── Keyboard (window capture, scoped to this pad) ─────────────────────────── */
+
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  keyRef.current = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    const root = rootRef.current;
+    const target = e.target as HTMLElement | null;
+    if (!root || !target) return;
+    const inside = root.contains(target);
+    const onBody = target === document.body || target === document.documentElement;
+    const visible = root.getClientRects().length > 0;
+    const cmd = e.metaKey || e.ctrlKey;
+    const letter = chordLetter(e);
+    // Outside the pad only the last-touched visible pad answers, and only to editing chords, so plain letters and
+    // Space keep their normal meaning on the rest of the page.
+    const outsideChord = (cmd && ['c', 'v', 'z', 'y'].includes(letter)) || e.key === 'Delete' || e.key === 'Backspace';
+    if (!inside && !(outsideChord && onBody && lastActivePad === padId && visible)) return;
+    if (isTypingTarget(e)) return;
+
+    if (e.code === 'Space' && !cmd && !e.altKey) {
+      if (target.closest('button')) return; // Space still presses a focused toolbar button
+      e.preventDefault();
+      if (!e.repeat) setSpaceHeld(true);
+      return;
+    }
+    if (cmd && letter === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if (cmd && letter === 'y') {
+      e.preventDefault();
+      redo();
+      return;
+    }
+    if (disabled) {
+      if (e.key === 'Escape' && fullscreen === 'fallback') {
+        e.preventDefault();
+        setFullscreen('off');
+      }
+      return;
+    }
+    if (cmd && letter === 'a') {
+      if (!strokesRef.current.length) return;
+      e.preventDefault();
+      setTool('select');
+      setSelectedIds(strokesRef.current.map((s) => s.id));
+      return;
+    }
+    if (cmd && letter === 'c') {
+      if (!selectionRef.current.length) return;
+      e.preventDefault();
+      copySelection();
+      return;
+    }
+    if (cmd && letter === 'x') {
+      if (!selectionRef.current.length) return;
+      e.preventDefault();
+      copySelection();
+      deleteSelection();
+      return;
+    }
+    if (cmd && letter === 'v') {
+      if (!padClipboard.length) return;
+      e.preventDefault();
+      pasteClipboard();
+      return;
+    }
+    if (cmd && letter === 'd') {
+      if (!selectionRef.current.length) return;
+      e.preventDefault();
+      duplicateSelection();
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (!selectionRef.current.length) return;
+      e.preventDefault();
+      deleteSelection();
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      const somethingOpen = moreOpen || panel !== null || helpOpen || mobileOpen || selectionRef.current.length > 0 || Boolean(textEditorRef.current);
+      if (textEditorRef.current) setTextEditor(null);
+      closePopovers();
+      setMobileOpen(false);
+      if (!somethingOpen && tool === 'hand' && fullscreen === 'fallback') {
+        setFullscreen('off');
+        return;
+      }
+      chooseTool('hand');
+      return;
+    }
+    if (cmd || e.altKey) return;
+    if (e.key === '?') {
+      e.preventDefault();
+      setHelpOpen((open) => !open);
+      return;
+    }
+    const rgb = rgbKey(e);
+    if (rgb) {
+      e.preventDefault();
+      if (tool === 'highlighter') {
+        setHighlighterColor(RGB_HIGHLIGHTER_COLORS[rgb]);
+        writeInkMemory({ highlighterColor: RGB_HIGHLIGHTER_COLORS[rgb] });
+      } else {
+        chooseTool('pen');
+        setPenColor(RGB_PEN_COLORS[rgb]);
+        writeInkMemory({ penColor: RGB_PEN_COLORS[rgb] });
+      }
+      return;
+    }
+    if (letter === 'q' && !e.shiftKey) {
+      e.preventDefault();
+      setKeepToolActive((v) => !v);
+      return;
+    }
+    const next = shortcutTool(e);
+    if (!next) return;
+    e.preventDefault();
+    chooseTool(next);
   };
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => keyRef.current(e);
+    const up = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpaceHeld(false);
+    };
+    const blur = () => setSpaceHeld(false);
+    window.addEventListener('keydown', down, true);
+    window.addEventListener('keyup', up, true);
+    window.addEventListener('blur', blur);
+    return () => {
+      window.removeEventListener('keydown', down, true);
+      window.removeEventListener('keyup', up, true);
+      window.removeEventListener('blur', blur);
+      if (lastActivePad === padId) lastActivePad = null;
+    };
+  }, [padId]);
 
-  const canUndo = !disabled && (undoStack.length > 0 || strokes.length > 0);
-  const canClear = !disabled && strokes.length > 0;
+  /* Outside taps close the popovers (Atimath's escape-guard panels). */
+  useEffect(() => {
+    if (!moreOpen && !panel && !helpOpen && !mobileOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.('.atx-pad-popover, .atx-pad-trigger')) return;
+      if (target === canvasRef.current) return; // the canvas closes them itself on pointerdown
+      setMoreOpen(false);
+      setPanel(null);
+      setHelpOpen(false);
+      setMobileOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    return () => document.removeEventListener('pointerdown', dismiss, true);
+  }, [moreOpen, panel, helpOpen, mobileOpen]);
+
+  const moveInMenu = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(moreMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? []);
+    if (!items.length) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setMoreOpen(false);
+      moreButtonRef.current?.focus();
+      return;
+    }
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === 'ArrowDown' || event.key === 'ArrowRight'
+        ? (at + 1) % items.length
+        : event.key === 'ArrowUp' || event.key === 'ArrowLeft'
+          ? at <= 0
+            ? items.length - 1
+            : at - 1
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? items.length - 1
+              : -1;
+    if (next < 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    items[next].focus();
+  };
+  useEffect(() => {
+    if (!moreOpen) return;
+    const frame = requestAnimationFrame(() => moreMenuRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"], button')?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [moreOpen]);
+
+  /* ── Render ────────────────────────────────────────────────────────────────── */
+
+  const zoomPercent = Math.round(view.zoom * 100);
+  const moreActive = MORE_TOOLS.includes(tool) ? PAD_TOOLS[tool] : null;
+  const MoreIcon = moreActive ? TOOL_ICONS[moreActive.id] : Ellipsis;
+  const canStyle = STYLED_TOOLS.includes(tool);
+  const canUndo = !disabled && (history.undo > 0 || strokes.length > 0);
+  const canRedo = !disabled && history.redo > 0;
+  const hasInk = strokes.length > 0;
+  const swatches = highlighting ? HIGHLIGHTER_COLORS : PEN_COLORS;
+  const widths = highlighting ? HIGHLIGHTER_WIDTHS : PEN_WIDTHS;
+  const textPos = textEditor
+    ? { left: view.panX + textEditor.x * sx * view.zoom, top: view.panY + textEditor.y * sy * view.zoom }
+    : null;
+
+  const penHint = `R ${RGB_PEN_NAMES.red} · G ${RGB_PEN_NAMES.green} · B ${RGB_PEN_NAMES.blue}`;
+  const hlHint = `켠 채로 R ${RGB_HIGHLIGHTER_NAMES.red} · G ${RGB_HIGHLIGHTER_NAMES.green} · B ${RGB_HIGHLIGHTER_NAMES.blue}`;
 
   return (
     <div
-      className="variant-scratchpad"
-      style={{
-        border: '1px solid var(--line)',
-        borderRadius: 'var(--radius-lg)',
-        background: 'var(--surface-subtle)',
-        overflow: 'hidden',
+      ref={rootRef}
+      className="atx-pad"
+      data-fullscreen={isFull ? fullscreen : undefined}
+      data-disabled={disabled || undefined}
+      onPointerDownCapture={() => {
+        lastActivePad = padId;
       }}
     >
-      <div
-        className="variant-scratchpad-toolbar"
-        role="toolbar"
-        aria-label="동형문제 필기 도구"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          gap: 8,
-          padding: '10px 12px',
-          borderBottom: '1px solid var(--hairline)',
-          background: 'var(--surface)',
-        }}
-      >
-        {/* Drawing & shape tools */}
-        <div
-          className="variant-scratchpad-group"
-          role="group"
-          aria-label="그리기 도구 선택"
-          style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}
-        >
-          {TOOL_ITEMS.map((item) => {
-            const active = tool === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`variant-scratchpad-tool${active ? ' is-active' : ''}`}
-                aria-pressed={active}
-                aria-label={item.label}
-                title={item.label}
-                disabled={disabled}
-                onClick={() => setTool(item.id)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 5,
-                  minHeight: 44,
-                  minWidth: 44,
-                  padding: '6px 10px',
-                  borderRadius: 'var(--radius-md)',
-                  border: `1px solid ${active ? 'var(--accent)' : 'var(--line)'}`,
-                  background: active ? 'var(--soft)' : 'var(--surface)',
-                  color: active ? 'var(--accent)' : 'var(--ink)',
-                  font: 'inherit',
-                  fontSize: 13,
-                  fontWeight: active ? 750 : 600,
-                  cursor: disabled ? 'not-allowed' : 'pointer',
-                }}
-              >
-                {renderToolIcon(item.id)}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* 4 Ink colors */}
-        <div
-          className="variant-scratchpad-group"
-          role="group"
-          aria-label="잉크 색상 선택"
-          style={{ display: 'inline-flex', gap: 6, alignItems: 'center', paddingLeft: 4 }}
-        >
-          {INK_COLORS.map((swatch) => {
-            const active = color === swatch.value && tool !== 'eraser';
-            return (
-              <button
-                key={swatch.value}
-                type="button"
-                className={`variant-scratchpad-swatch${active ? ' is-active' : ''}`}
-                aria-pressed={active}
-                aria-label={`색상 ${swatch.label}`}
-                title={swatch.label}
-                disabled={disabled}
-                onClick={() => {
-                  setColor(swatch.value);
-                  if (tool === 'eraser') setTool('pen');
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  minWidth: 44,
-                  minHeight: 44,
-                  padding: 0,
-                  borderRadius: 'var(--radius-md)',
-                  border: `2px solid ${active ? 'var(--accent)' : 'var(--hairline)'}`,
-                  background: active ? 'var(--soft)' : 'var(--surface)',
-                  cursor: disabled ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: 20,
-                    height: 20,
-                    borderRadius: '50%',
-                    background: swatch.value,
-                    border: '2px solid #ffffff',
-                    boxShadow: '0 0 0 1px rgba(15, 23, 42, 0.22)',
-                  }}
-                />
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Stroke widths */}
-        <div
-          className="variant-scratchpad-group"
-          role="group"
-          aria-label="선 굵기 선택"
-          style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}
-        >
-          {WIDTH_PRESETS.map((preset) => {
-            const active = widthKey === preset.key;
-            return (
-              <button
-                key={preset.key}
-                type="button"
-                className={`variant-scratchpad-tool${active ? ' is-active' : ''}`}
-                aria-pressed={active}
-                aria-label={`선 굵기 ${preset.label}`}
-                title={preset.label}
-                disabled={disabled}
-                onClick={() => setWidthKey(preset.key)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 6,
-                  minHeight: 44,
-                  minWidth: 44,
-                  padding: '6px 10px',
-                  borderRadius: 'var(--radius-md)',
-                  border: `1px solid ${active ? 'var(--accent)' : 'var(--line)'}`,
-                  background: active ? 'var(--soft)' : 'var(--surface)',
-                  color: active ? 'var(--accent)' : 'var(--ink)',
-                  font: 'inherit',
-                  fontSize: 12.5,
-                  fontWeight: active ? 750 : 600,
-                  cursor: disabled ? 'not-allowed' : 'pointer',
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    width: preset.dotPx,
-                    height: preset.dotPx,
-                    borderRadius: '50%',
-                    background: active ? 'var(--accent)' : 'var(--ink)',
-                  }}
-                />
-                <span>{preset.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Grid, Undo, Clear */}
-        <div
-          className="variant-scratchpad-group"
-          style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, alignItems: 'center', marginLeft: 'auto' }}
-        >
-          <button
-            type="button"
-            className={`variant-scratchpad-tool${showGrid ? ' is-active' : ''}`}
-            aria-pressed={showGrid}
-            aria-label="모눈 배경 켜기 또는 끄기"
-            title="모눈 배경"
-            disabled={disabled}
-            onClick={() => setShowGrid((v) => !v)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              minHeight: 44,
-              minWidth: 44,
-              padding: '6px 10px',
-              borderRadius: 'var(--radius-md)',
-              border: `1px solid ${showGrid ? 'var(--accent)' : 'var(--line)'}`,
-              background: showGrid ? 'var(--soft)' : 'var(--surface)',
-              color: showGrid ? 'var(--accent)' : 'var(--ink)',
-              font: 'inherit',
-              fontSize: 12.5,
-              fontWeight: showGrid ? 750 : 600,
-              cursor: disabled ? 'not-allowed' : 'pointer',
-            }}
-          >
-            <Grid3X3 size={15} aria-hidden="true" />
-            <span>모눈 배경</span>
-          </button>
-
-          <button
-            type="button"
-            className="variant-scratchpad-tool"
-            aria-label="되돌리기"
-            title="되돌리기"
-            disabled={!canUndo}
-            onClick={handleUndo}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              minHeight: 44,
-              minWidth: 44,
-              padding: '6px 10px',
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid var(--line)',
-              background: 'var(--surface)',
-              color: 'var(--ink)',
-              font: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 600,
-              opacity: canUndo ? 1 : 0.45,
-              cursor: canUndo ? 'pointer' : 'not-allowed',
-            }}
-          >
-            <Undo2 size={15} aria-hidden="true" />
-            <span>되돌리기</span>
-          </button>
-
-          <button
-            type="button"
-            className="variant-scratchpad-tool"
-            aria-label="전체 지우기"
-            title="전체 지우기"
-            disabled={!canClear}
-            onClick={handleClearAll}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              minHeight: 44,
-              minWidth: 44,
-              padding: '6px 10px',
-              borderRadius: 'var(--radius-md)',
-              border: '1px solid var(--danger-line)',
-              background: 'var(--danger-bg)',
-              color: 'var(--danger)',
-              font: 'inherit',
-              fontSize: 12.5,
-              fontWeight: 650,
-              opacity: canClear ? 1 : 0.45,
-              cursor: canClear ? 'pointer' : 'not-allowed',
-            }}
-          >
-            <Trash2 size={15} aria-hidden="true" />
-            <span>전체 지우기</span>
-          </button>
-        </div>
-      </div>
-
-      <div
-        ref={stageRef}
-        className="variant-scratchpad-stage"
-        style={{
-          width: '100%',
-          background: '#ffffff',
-          position: 'relative',
-          lineHeight: 0,
-        }}
-      >
+      <div ref={stageRef} className="atx-pad-stage">
         <canvas
           ref={canvasRef}
-          className="variant-scratchpad-canvas"
+          className="atx-pad-canvas"
+          tabIndex={0}
           role="img"
           aria-label="동형문제 필기 연습장 캔버스"
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={(e) => finishPointer(e, false)}
-          onPointerCancel={(e) => finishPointer(e, true)}
-          style={{
-            display: 'block',
-            width: cssWidth,
-            height: cssHeight,
-            touchAction: 'none',
-            cursor: disabled ? 'default' : tool === 'eraser' ? 'cell' : 'crosshair',
-          }}
+          aria-roledescription="필기 캔버스"
+          data-tool={disabled ? 'disabled' : effectiveTool}
+          data-panning={panning || undefined}
+          style={{ width: cssW, height: cssH }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={(e) => onPointerEnd(e, false)}
+          onPointerCancel={(e) => onPointerEnd(e, true)}
+          onLostPointerCapture={(e) => onPointerEnd(e, false)}
+          onPointerLeave={onPointerLeave}
+          onContextMenu={(e) => e.preventDefault()}
         />
+
+        {/* 상단 알약 툴바 — 선택·그리기·형광펜·지우개 | 실행 취소·다시 실행 | 단축키 */}
+        <div className="atx-pad-toolbar" role="toolbar" aria-label="필기 도구" aria-disabled={disabled || undefined}>
+          {PRIMARY_TOOLS.map((id) => {
+            const meta = PAD_TOOLS[id];
+            const Icon = TOOL_ICONS[id];
+            const ink = id === 'pen' ? penColor : id === 'highlighter' ? highlighterColor : undefined;
+            const keys = id === 'pen' && !highlighting ? ` · ${penHint}` : id === 'highlighter' ? ` · ${hlHint}` : '';
+            const styled = id === 'pen' || id === 'highlighter';
+            return (
+              <button
+                key={id}
+                type="button"
+                className="atx-pad-trigger"
+                aria-label={`${meta.label} - ${meta.shortcut}`}
+                aria-pressed={tool === id}
+                aria-expanded={id === 'eraser' ? tool === id && panel === 'eraser' : styled ? tool === id && panel === 'style' : undefined}
+                data-active={tool === id}
+                data-ink-color={ink}
+                disabled={disabled}
+                title={
+                  id === 'eraser'
+                    ? `${meta.label} (${meta.shortcut}) · 크기·전체 필기 지우기`
+                    : styled
+                      ? `${meta.label} (${meta.shortcut})${keys} · 다시 누르면 색상·굵기`
+                      : `${meta.label} (${meta.shortcut})`
+                }
+                onClick={() => {
+                  setHelpOpen(false);
+                  if (id === 'eraser') {
+                    if (tool !== 'eraser') chooseTool('eraser');
+                    setPanel((p) => (p === 'eraser' ? null : 'eraser'));
+                  } else if (tool === id && styled) {
+                    setPanel((p) => (p === 'style' ? null : 'style'));
+                  } else {
+                    chooseTool(id);
+                  }
+                }}
+              >
+                <Icon size={18} aria-hidden="true" />
+                {ink ? <i className="atx-pad-tool-ink" aria-hidden="true" style={{ background: ink }} /> : null}
+              </button>
+            );
+          })}
+          <span className="atx-pad-divider" aria-hidden="true" />
+          <button type="button" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)" disabled={!canUndo} onClick={undo}>
+            <Undo2 size={18} aria-hidden="true" />
+          </button>
+          <button type="button" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z / Ctrl+Y)" disabled={!canRedo} onClick={redo}>
+            <Redo2 size={18} aria-hidden="true" />
+          </button>
+          <span className="atx-pad-divider" aria-hidden="true" />
+          <button
+            type="button"
+            className="atx-pad-trigger"
+            aria-label="키보드 단축키 보기"
+            aria-expanded={helpOpen}
+            data-active={helpOpen}
+            title="키보드 단축키 (?)"
+            onClick={() => {
+              setHelpOpen((o) => !o);
+              setPanel(null);
+              setMoreOpen(false);
+            }}
+          >
+            <CircleHelp size={18} aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* 우측 가장자리 「도구 더 보기」 — 손(이동)·도형·선·텍스트. 고른 도구가 버튼 아이콘이 된다. */}
+        {!disabled && (
+          <div className="atx-pad-more">
+            <button
+              ref={moreButtonRef}
+              type="button"
+              className="atx-pad-trigger"
+              aria-label="도구 더 보기"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              data-active={Boolean(moreActive)}
+              title={moreActive ? `${moreActive.label} (${moreActive.shortcut}) · 도구 더 보기` : '도구 더 보기'}
+              onClick={() => {
+                setMoreOpen((o) => !o);
+                setHelpOpen(false);
+              }}
+            >
+              <MoreIcon size={18} aria-hidden="true" />
+            </button>
+            {moreOpen && (
+              <div ref={moreMenuRef} className="atx-pad-more-menu atx-pad-popover" role="menu" aria-label="더 보기 도구" onKeyDown={moveInMenu}>
+                {MORE_TOOLS.map((id) => {
+                  const meta = PAD_TOOLS[id];
+                  const Icon = TOOL_ICONS[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={tool === id}
+                      aria-label={`${meta.label} - ${meta.shortcut}`}
+                      data-active={tool === id}
+                      title={`${meta.label} (${meta.shortcut})`}
+                      onClick={() => {
+                        chooseTool(id);
+                        moreButtonRef.current?.focus();
+                      }}
+                    >
+                      <Icon size={18} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 색상·굵기 팝오버 */}
+        {panel === 'style' && canStyle && !disabled && (
+          <div className="atx-pad-panel atx-pad-popover" role="group" aria-label={highlighting ? '형광펜 색상 및 굵기' : '선 색상 및 굵기'} data-tool={highlighting ? 'highlighter' : 'pen'}>
+            <strong>{highlighting ? '형광펜 색상' : '선 색상'}</strong>
+            <div className="atx-pad-swatches" role="group" aria-label="색상">
+              {swatches.map((item) => {
+                const channel = rgbChannelOf(item, highlighting);
+                const hue = channel ? (highlighting ? RGB_HIGHLIGHTER_NAMES : RGB_PEN_NAMES)[channel] : null;
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    aria-label={hue ? `${hue} ${item} 색상` : `${item} 색상`}
+                    aria-pressed={color === item}
+                    aria-keyshortcuts={channel ? RGB_KEYS[channel] : undefined}
+                    data-active={color === item}
+                    title={channel ? `${hue} (${RGB_KEYS[channel]})` : item}
+                    style={{ background: item }}
+                    onClick={() => pickColor(item)}
+                  >
+                    {channel ? (
+                      <kbd className="atx-pad-keycap" aria-hidden="true">
+                        {RGB_KEYS[channel]}
+                      </kbd>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+            {tool !== 'text' && (
+              <>
+                <strong>{highlighting ? '형광펜 굵기' : '선 굵기'}</strong>
+                <div className="atx-pad-widths" role="group" aria-label="선 굵기">
+                  {widths.map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      aria-label={`${item.label} (${item.value})`}
+                      aria-pressed={width === item.value}
+                      data-active={width === item.value}
+                      title={item.label}
+                      onClick={() => pickWidth(item.value)}
+                    >
+                      <i style={{ height: widthPreviewHeight(item.value) }} />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* 지우개 설정 */}
+        {panel === 'eraser' && tool === 'eraser' && !disabled && (
+          <div className="atx-pad-panel atx-pad-popover" role="group" aria-label="지우개 설정" data-tool="eraser">
+            <label className="atx-pad-eraser-size">
+              <strong>지우개 크기</strong>
+              <span aria-hidden="true">{eraserSize} px</span>
+              <input
+                type="range"
+                min={ERASER_SIZE_MIN}
+                max={ERASER_SIZE_MAX}
+                value={eraserSize}
+                aria-label="지우개 크기"
+                aria-valuetext={`${eraserSize} 픽셀`}
+                onChange={(event) => pickEraserSize(event.currentTarget.valueAsNumber)}
+              />
+            </label>
+            <button
+              type="button"
+              className="atx-pad-danger-button"
+              disabled={!hasInk}
+              onClick={() => {
+                clearAll();
+                setPanel(null);
+              }}
+            >
+              <Trash2 size={16} aria-hidden="true" />
+              전체 필기 지우기
+            </button>
+          </div>
+        )}
+
+        {/* 단축키 치트시트 */}
+        {helpOpen && (
+          <div className="atx-pad-help atx-pad-popover" role="dialog" aria-label="키보드 단축키">
+            <header>
+              <strong>키보드 단축키</strong>
+              <button type="button" aria-label="단축키 닫기" onClick={() => setHelpOpen(false)}>
+                <X size={16} aria-hidden="true" />
+              </button>
+            </header>
+            {SHORTCUT_SHEET.map((section) => (
+              <section key={section.group}>
+                <h4>{section.group}</h4>
+                <dl>
+                  {section.rows.map(([keys, label]) => (
+                    <div key={keys} className="atx-pad-help-row">
+                      <dt>
+                        <kbd>{keys}</kbd>
+                      </dt>
+                      <dd>{label}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+        )}
+
+        {/* 하단 바 — 색상·잠금·종이 | 선택 · 확대/축소 · 전체 화면 · 전체 지우기 (모바일은 버튼 하나 뒤로 접힘) */}
+        <div className="atx-pad-bottom atx-pad-popover" role="group" aria-label="연습장 도구 모음" data-mobile-open={mobileOpen}>
+          <div className="atx-pad-bottom-group">
+            <button
+              type="button"
+              className="atx-pad-icon atx-pad-trigger"
+              aria-label={tool === 'eraser' ? '지우개 설정' : '색상 및 굵기 설정'}
+              aria-expanded={panel !== null}
+              data-active={panel !== null}
+              disabled={disabled || (!canStyle && tool !== 'eraser')}
+              title={tool === 'eraser' ? '지우개 크기' : canStyle ? '색상 · 굵기' : '그리기 도구에서 색상을 설정할 수 있어요'}
+              onClick={() => {
+                setHelpOpen(false);
+                setPanel((p) => (p ? null : tool === 'eraser' ? 'eraser' : 'style'));
+              }}
+            >
+              <Palette size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="atx-pad-icon"
+              aria-label="선택한 도구 유지하기 - Q"
+              aria-pressed={keepToolActive}
+              data-active={keepToolActive}
+              disabled={disabled}
+              title={keepToolActive ? '선택한 도구 유지 (Q) · 켜짐' : '선택한 도구 유지 (Q) · 꺼짐: 도형은 그린 뒤 선택, 지우개는 펜으로'}
+              onClick={() => setKeepToolActive((v) => !v)}
+            >
+              {keepToolActive ? <Lock size={16} aria-hidden="true" /> : <LockOpen size={16} aria-hidden="true" />}
+            </button>
+            <span className="atx-pad-bottom-divider" aria-hidden="true" />
+            <div className="atx-pad-paper" role="radiogroup" aria-label="종이">
+              {PAPER_ITEMS.map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  className="atx-pad-icon"
+                  aria-checked={paper === id}
+                  aria-label={label}
+                  data-active={paper === id}
+                  title={label}
+                  onClick={() => pickPaper(id)}
+                >
+                  <Icon size={16} aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="atx-pad-bottom-group">
+            {selection.length > 0 && !disabled ? (
+              <>
+                <span className="atx-pad-select-count" aria-label={`${selection.length}개 선택됨`}>
+                  {selection.length}
+                </span>
+                <button type="button" className="atx-pad-icon" aria-label="선택 요소 복제" title="선택 요소 복제 (Ctrl+C · Ctrl+V)" onClick={duplicateSelection}>
+                  <Copy size={16} aria-hidden="true" />
+                </button>
+                <button type="button" className="atx-pad-icon" data-danger="true" aria-label="선택 요소 삭제" title="선택 요소 삭제 (Delete)" onClick={deleteSelection}>
+                  <Trash2 size={16} aria-hidden="true" />
+                </button>
+                <span className="atx-pad-bottom-divider" aria-hidden="true" />
+              </>
+            ) : null}
+            <div className="atx-pad-zoom" role="group" aria-label="확대/축소">
+              <button type="button" aria-label="축소" title="축소 (Ctrl+휠)" disabled={zoomPercent <= ZOOM_MIN} onClick={() => changeZoom(-ZOOM_STEP)}>
+                −
+              </button>
+              <button type="button" aria-label="확대/축소 초기화" title="100%로 되돌리기" onClick={resetZoom}>
+                {zoomPercent}%
+              </button>
+              <button type="button" aria-label="확대" title="확대 (Ctrl+휠)" disabled={zoomPercent >= ZOOM_MAX} onClick={() => changeZoom(ZOOM_STEP)}>
+                +
+              </button>
+            </div>
+            <button
+              type="button"
+              className="atx-pad-icon"
+              aria-label={isFull ? '전체 화면 끝내기' : '전체 화면'}
+              aria-pressed={isFull}
+              data-active={isFull}
+              title={isFull ? '전체 화면 끝내기' : '전체 화면'}
+              onClick={() => void toggleFullscreen()}
+            >
+              {isFull ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
+            </button>
+            <span className="atx-pad-bottom-divider" aria-hidden="true" />
+            <button type="button" className="atx-pad-icon" data-danger="true" aria-label="전체 지우기" title="전체 지우기" disabled={disabled || !hasInk} onClick={clearAll}>
+              <Trash2 size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="atx-pad-controls-toggle atx-pad-trigger"
+          aria-label={mobileOpen ? '필기 설정 닫기' : '필기 설정 열기'}
+          aria-expanded={mobileOpen}
+          title="필기 설정 · 확대/축소"
+          onClick={() => {
+            setMobileOpen((o) => !o);
+            setPanel(null);
+          }}
+        >
+          {mobileOpen ? <X size={21} aria-hidden="true" /> : <Palette size={21} aria-hidden="true" />}
+        </button>
+
+        {textEditor && textPos && !disabled && (
+          <textarea
+            ref={textAreaRef}
+            className="atx-pad-text-editor"
+            aria-label="캔버스 텍스트 입력"
+            placeholder="텍스트 입력 · Enter 확정"
+            rows={Math.max(1, textEditor.value.split('\n').length)}
+            value={textEditor.value}
+            style={{
+              left: textPos.left,
+              top: textPos.top,
+              color: textEditor.color,
+              fontSize: textEditor.fontSize * sy * view.zoom,
+            }}
+            onChange={(event) => {
+              const current = textEditorRef.current;
+              if (current) setTextEditor({ ...current, value: event.target.value });
+            }}
+            onBlur={commitText}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                commitText();
+                canvasRef.current?.focus({ preventScroll: true });
+              } else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setTextEditor(null);
+                canvasRef.current?.focus({ preventScroll: true });
+              }
+            }}
+          />
+        )}
       </div>
     </div>
   );

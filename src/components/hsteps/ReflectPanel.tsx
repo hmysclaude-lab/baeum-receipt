@@ -49,6 +49,7 @@ import { FigureView } from '../../lib/figure/FigureView.tsx';
 import { EditableMathField } from '../EditableMathField.tsx';
 import { VariantScratchpadCanvas } from './VariantScratchpadCanvas.tsx';
 import { VariantAuthorEditor } from './VariantAuthorEditor.tsx';
+import { AiProgressBanner } from './AiProgressBanner.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 
 type BatchSlotState = 'waiting' | 'working' | 'done' | 'failed';
@@ -349,7 +350,7 @@ export function ReflectPanel({
           existingSummaries: runningSummaries,
           image: !orig && fallbackPhoto ? { base64: fallbackPhoto.base64, mimeType: fallbackPhoto.mimeType } : null,
         });
-        if (!mountedRef.current || batchAbortRef.current) break;
+        if (!mountedRef.current) break;
         const created = items[0] ? { ...items[0], attempt: emptyAttempt() } : null;
         if (created) {
           runningSummaries.push(`${created.title}: ${created.prompt.slice(0, 90)}`);
@@ -653,6 +654,17 @@ export function ReflectPanel({
             onClick={loadSample}
           />
         </div>
+
+        <AiProgressBanner
+          active={loading || batchRunning}
+          feature="reconstruct"
+          title={
+            batchRunning
+              ? 'AI가 3난이도 동형문항 배치를 생성·검산 중입니다...'
+              : 'AI가 동형문항을 생성·검산 중입니다...'
+          }
+          stageHint="수식·정답 BigInt 검산과 SVG 도형 좌표 검증까지 자동으로 처리하고 있습니다. (보통 25~60초, 최대 약 3분 30초)"
+        />
 
         {/* Atimath VariantBatchPanel: 3난이도 순차 배치 진행 상태판 */}
         {batchSlots.length > 0 && (
@@ -1012,6 +1024,7 @@ export function ReflectPanel({
                       {scratchpadOpen && (
                         <div className="variant-scratchpad-wrap">
                           <VariantScratchpadCanvas
+                            key={activeItem.id}
                             strokes={activeAttempt.strokes || []}
                             onChange={(nextStrokes: VariantStroke[]) =>
                               updateAttempt(activeItem.id, { strokes: nextStrokes })

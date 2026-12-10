@@ -13,6 +13,7 @@ import {
   getCurriculumIndex,
   getPrereqLevels,
   getSuccLevels,
+  loadAllTypeShards,
   loadTypeShard,
   searchTypes,
   unitRank,
@@ -36,6 +37,7 @@ export function LineageMap({
   const [typeLevel, setTypeLevel] = useState<SchoolLevel>('middle');
   const [typeQuery, setTypeQuery] = useState('');
   const [typeItems, setTypeItems] = useState<LearningTypeNode[]>([]);
+  const [allTypesMap, setAllTypesMap] = useState<Map<string, LearningTypeNode> | null>(null);
   const [typeLoading, setTypeLoading] = useState(false);
   const [typeLoadError, setTypeLoadError] = useState<string | null>(null);
   const [activeType, setActiveType] = useState<LearningTypeNode | null>(null);
@@ -45,6 +47,7 @@ export function LineageMap({
   const { unitMap, stdMap, succMap } = getCurriculumIndex(core);
 
   const pickType = (item: LearningTypeNode) => {
+    if (item.schoolLevel !== typeLevel) setTypeLevel(item.schoolLevel);
     setActiveType(item);
     onSelectType?.(item.id);
   };
@@ -79,27 +82,50 @@ export function LineageMap({
     };
   }, [mode, typeLevel]);
 
+  // Effect 1b: Preload all school-level type shards in type mode so cross-level prereq/succ cards resolve cleanly
+  useEffect(() => {
+    if (mode !== 'type' || allTypesMap) return;
+    let cancelled = false;
+    loadAllTypeShards()
+      .then((map) => {
+        if (!cancelled) setAllTypesMap(map);
+      })
+      .catch(() => {
+        // Fallback silently to active level's typeItems
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, allTypesMap]);
+
   // Effect 2: Sync activeType from focusedTypeId or unit match once typeItems are loaded
   useEffect(() => {
     if (mode !== 'type' || !typeItems.length) return;
     if (focusedTypeId) {
-      const found = typeItems.find((x) => x.id === focusedTypeId);
+      const found = typeItems.find((x) => x.id === focusedTypeId) || allTypesMap?.get(focusedTypeId);
       if (found) {
         setActiveType(found);
         return;
       }
     }
     setActiveType((prev) => {
-      if (prev && typeItems.some((x) => x.id === prev.id)) return prev;
+      if (prev && (typeItems.some((x) => x.id === prev.id) || allTypesMap?.has(prev.id))) return prev;
       const u = unitId ? unitMap.get(unitId) : null;
       const match = u
         ? typeItems.find((x) => x.standardIds.some((sid) => u.standardIds.includes(sid)))
         : null;
       return match || typeItems[0];
     });
-  }, [mode, typeItems, focusedTypeId, unitId, unitMap]);
+  }, [mode, typeItems, allTypesMap, focusedTypeId, unitId, unitMap]);
 
-  const typeById = useMemo(() => new Map(typeItems.map((x) => [x.id, x])), [typeItems]);
+  const typeById = useMemo(() => {
+    const merged = new Map<string, LearningTypeNode>();
+    if (allTypesMap) {
+      for (const [k, v] of allTypesMap) merged.set(k, v);
+    }
+    for (const item of typeItems) merged.set(item.id, item);
+    return merged;
+  }, [allTypesMap, typeItems]);
   const searchedTypes = useMemo(
     () => (mode === 'type' ? searchTypes(typeItems, typeQuery, 24) : []),
     [mode, typeItems, typeQuery],

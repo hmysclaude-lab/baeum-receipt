@@ -28,6 +28,7 @@ import { EditableMathField } from '../EditableMathField.tsx';
 import { HStepsIcon } from '../HStepsIcon.tsx';
 import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
+import { AiProgressBanner } from './AiProgressBanner.tsx';
 
 export function ExpressPanel({
   core,
@@ -180,6 +181,7 @@ export function ExpressPanel({
 
   const handleSimpler = async (q: DiagnosticQuestion) => {
     if (!curUnit) return;
+    const targetCaseId = studentCase.id;
     setSimplerBusyId(q.id);
     try {
       const cat = formatUnitCatalogForPrompt(core, curUnit.id);
@@ -194,6 +196,7 @@ export function ExpressPanel({
       onUpdateCase((prev) => {
         if (!prev.express.result) return prev;
         const idx = prev.express.result.questions.findIndex((x) => x.id === q.id);
+        if (idx < 0) return prev;
         const nextQs = [...prev.express.result.questions];
         nextQs.splice(idx + 1, 0, question);
         return {
@@ -204,7 +207,7 @@ export function ExpressPanel({
             selectedIds: [...prev.express.selectedIds, question.id],
           },
         };
-      });
+      }, targetCaseId);
       onToast(`한 단계 쉬운 질문을 추가했습니다 (Tier ${meta.tier}).`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
@@ -224,6 +227,7 @@ export function ExpressPanel({
         onUpdateCase((prev) => {
           if (!prev.express.result) return prev;
           const idx = prev.express.result.questions.findIndex((x) => x.id === q.id);
+          if (idx < 0) return prev;
           const nextQs = [...prev.express.result.questions];
           nextQs.splice(idx + 1, 0, simplerQ);
           return {
@@ -234,7 +238,7 @@ export function ExpressPanel({
               selectedIds: [...prev.express.selectedIds, simplerQ.id],
             },
           };
-        });
+        }, targetCaseId);
         onToast('오프라인 기초 사다리 질문을 추가했습니다.');
       }
     } finally {
@@ -410,9 +414,26 @@ export function ExpressPanel({
         <Button label="예시 불러오기" variant="ghost" size="lg" isDisabled={loading} onClick={loadSample} />
       </div>
 
+      <AiProgressBanner
+        active={loading}
+        feature="express"
+        title="AI가 학생 풀이를 분석 중입니다..."
+        stageHint="손글씨·풀이 사진 전사, 원응답 인용 근거, 오개념 진단과 3대 질문을 정리하고 있습니다. (보통 25~60초, 최대 약 3분 30초)"
+      />
+
       {error && (
         <div style={{ marginBottom: 16 }}>
-          <Banner status="error" title="분석 오류" description={error} />
+          <Banner
+            status="error"
+            title="분석 오류"
+            description={error}
+            endContent={
+              <div className="row" style={{ gap: 8 }}>
+                <Button label="다시 시도" variant="primary" size="md" isDisabled={loading} onClick={() => runExpressAi(false)} />
+                <Button label="AI 없이 직접 고르기" variant="secondary" size="md" isDisabled={loading} onClick={runManual} />
+              </div>
+            }
+          />
         </div>
       )}
 
@@ -918,7 +939,7 @@ export function ExpressPanel({
                       </div>
                       <div className="row" style={{ justifyContent: 'flex-end' }}>
                         <Button
-                          label={simplerBusyId === q.id ? '생성 중' : '막혔을 때 한 단계 쉬운 질문'}
+                          label={simplerBusyId === q.id ? '분석 중...' : '막혔을 때 한 단계 쉬운 질문'}
                           variant="ghost"
                           size="lg"
                           icon={<ArrowDownCircle size={15} />}

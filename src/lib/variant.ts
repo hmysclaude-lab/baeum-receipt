@@ -111,6 +111,7 @@ export function gradeAttempt(item: ReconstructedItem, attempt: VariantAttemptSta
   if (!submitted) return null;
 
   const candidates = [item.answer.canonical, ...(item.answer.acceptable || [])].filter((s) => s.trim());
+  if (candidates.length === 0) return null;
   const subNorm = normalizeAnswerText(submitted);
   if (subNorm) {
     for (const cand of candidates) {

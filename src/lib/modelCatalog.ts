@@ -11,10 +11,8 @@ export const CLAUDE_MODEL_PRESETS: readonly ModelPreset[] = [
 ] as const;
 
 export const GEMINI_MODEL_PRESETS: readonly ModelPreset[] = [
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon (XHigh)', note: '심층 추론 · 기본 권장' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', note: '빠른 수학 진단' },
-  { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', note: '안정형 범용 추론' },
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', note: '고속 경량 모델' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon', note: '심층 추론 · 기본 권장' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', note: '보조 수학 추론' },
 ] as const;
 
 export const CLAUDE_PRESET_IDS = new Set<string>(CLAUDE_MODEL_PRESETS.map((m) => m.id));

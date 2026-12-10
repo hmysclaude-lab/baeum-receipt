@@ -26,10 +26,12 @@ export interface VariantStrokePoint {
 
 export interface VariantStroke {
   id: string;
-  tool: 'pen' | 'highlighter' | 'line' | 'rect' | 'ellipse';
+  tool: 'pen' | 'highlighter' | 'line' | 'rect' | 'diamond' | 'ellipse' | 'arrow' | 'text';
   color: string;
   width: number;
   points: VariantStrokePoint[];
+  text?: string;
+  fontSize?: number;
 }
 
 export interface VariantAttemptState {
@@ -445,6 +447,7 @@ export interface AiProviderStatus {
     configured: boolean;
     available: boolean;
     model: string;
+    dailyLimit?: number;
   };
   tier2Vertex: {
     configured: boolean;
@@ -452,6 +455,7 @@ export interface AiProviderStatus {
     model: string;
     thinkingLevel: string;
     fallbackModel: string;
+    dailyLimit?: number;
   };
   tier3PersonalKey: {
     anthropicSaved: boolean;

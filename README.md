@@ -10,7 +10,7 @@
   - **E (사고 드러내기)**: 손글씨 OCR 전사·원문 대조 확인, 원응답 인용(`understandingEvidence` / `errorObservations` 교사 채택·기각), 3대 질문(❶왜 틀렸지 ❷전에 무엇을 배웠지 ❸무엇을 보완할까), 풀이 사진 7~30일 단기 보관.
   - **P (맞춤 피드백)**: Scan `○△✕` 반응 + E 진단 연동, 17종 수학 문제해결 전략 처방, 선생님 한마디.
   - **S (메타인지 성찰 & Atimath 동형문항 재구성)**: 배움잇다 계통도 배움 지도 + 동형(`same`)/유사(`similar`)/심화(`harder`) 1~5문항 배치 생성 + KaTeX 수식 + `ati-figure/1` 검증 SVG 도형·정답 노출 차단 가드(`figureRevealsAnswer`).
-- **학생용 영수증 발급**: 열전사지 영수증 PNG 저장 · 인쇄 · 공유 + **QR 코드 & 읽기전용 학생 링크(`/r/:token`)** 발급(교사용 정답·메모 자동 제외, 학생 자가 체크).
+- **학생용 영수증 발급**: 열전사지 영수증 PNG 저장 · 인쇄 · 공유 + **QR 코드 & 6자리 짧은 코드 링크(`https://re.atimath.app/<6자리코드>`, 기존 `/r/:token` 호환)** 발급(교사용 정답·메모 자동 제외, 학생 자가 체크).
 - **사례 기록 · 검토큐 & 1주 후 지연 재확인**: AI 호출 없이 저장 상태만으로 검토 우선순위 계산, 학습 직후·1주 후 재확인 기록 누적.
 - **3단 AI 자동 폴백 (서버 프록시 전용, 브라우저 키 노출 제거)**:
   1. **Tier 1**: 운영자 Anthropic Claude API 키 (무료/프로모션 크레딧 연동)
@@ -30,7 +30,7 @@ npm run dev:worker     # Cloudflare Worker 로컬 서버 (http://127.0.0.1:8787)
 ```
 
 ## Supabase + Cloudflare 배포 순서
-1. **Supabase 마이그레이션 적용**: `supabase/migrations/20261209_0001_initial_schema.sql` 실행 (테이블 8개 + RLS + `student-work-photos` 비공개 버킷 + 만료 사진 정리 RPC).
+1. **Supabase 마이그레이션 적용**: `supabase/migrations/20261209_0001_initial_schema.sql` ~ `20261210_0005_unlimited_within_credits.sql` 순차 적용 (테이블 8개 + RLS + `student-work-photos` 비공개 버킷 + 만료 사진 정리 RPC + 교사 AI 설정/링크 + 크레딧 한도 내 무제한 RPC).
 2. **Cloudflare Worker Secrets 등록**:
    ```bash
    wrangler secret put SUPABASE_URL

@@ -27,6 +27,8 @@ export function SettingsView({
   onChangeRetentionLocal,
   onSavePreferences,
   onRefreshStatus,
+  onCheckApprovalStatus,
+  checkingApproval = false,
   onSignOut,
   onToast,
 }: {
@@ -38,7 +40,9 @@ export function SettingsView({
   onOpenApprovals?: () => void;
   onChangeRetentionLocal: (days: number) => void;
   onSavePreferences: (patch: Partial<TeacherPreferences>) => Promise<void>;
-  onRefreshStatus: () => void;
+  onRefreshStatus: () => void | Promise<unknown>;
+  onCheckApprovalStatus?: () => void | Promise<void>;
+  checkingApproval?: boolean;
   onSignOut: () => Promise<void>;
   onToast: (msg: string) => void;
 }) {
@@ -76,6 +80,14 @@ export function SettingsView({
   const isUnauthorizedAccount = Boolean(userEmail && aiStatus.authState === 'unauthorized');
   const isApprovedAccount = Boolean(userEmail && aiStatus.authState === 'authorized');
   const isMaster = aiStatus.userRole === 'master';
+  const tier1Limit = aiStatus.tier1Claude.dailyLimit ?? 1000;
+  const tier2Limit = aiStatus.tier2Vertex.dailyLimit ?? 1000;
+  const poolLimitSummary =
+    tier1Limit === tier2Limit
+      ? tier1Limit > 0
+        ? `Claude·Vertex 각 일 ${tier1Limit.toLocaleString()}회`
+        : 'Claude·Vertex 무제한'
+      : `Claude 일 ${tier1Limit > 0 ? `${tier1Limit.toLocaleString()}회` : '무제한'} · Vertex 일 ${tier2Limit > 0 ? `${tier2Limit.toLocaleString()}회` : '무제한'}`;
 
   useEffect(() => {
     return () => {
@@ -326,7 +338,10 @@ export function SettingsView({
             </div>
             <div className="hint">모델: {aiStatus.tier1Claude.model}</div>
             <div className="hint">
-              상태: {aiStatus.tier1Claude.available ? '크레딧 한도 내 무제한 사용 가능' : '크레딧 소진 또는 미설정'}
+              상태:{' '}
+              {aiStatus.tier1Claude.available
+                ? `크레딧 한도 내 무제한 (일 ${tier1Limit > 0 ? `${tier1Limit.toLocaleString()}회` : '무제한'})`
+                : '크레딧 소진 또는 미설정'}
             </div>
           </div>
 
@@ -357,7 +372,10 @@ export function SettingsView({
               모델: {aiStatus.tier2Vertex.model} ({aiStatus.tier2Vertex.thinkingLevel})
             </div>
             <div className="hint">
-              상태: {aiStatus.tier2Vertex.available ? '크레딧 한도 내 무제한 사용 가능' : '크레딧 소진 또는 미설정'}
+              상태:{' '}
+              {aiStatus.tier2Vertex.available
+                ? `크레딧 한도 내 무제한 (일 ${tier2Limit > 0 ? `${tier2Limit.toLocaleString()}회` : '무제한'})`
+                : '크레딧 소진 또는 미설정'}
             </div>
           </div>
 
@@ -395,7 +413,7 @@ export function SettingsView({
           <strong>
             {aiStatus.teacherDailyLimit > 0
               ? `${aiStatus.teacherDailyUsed} / ${aiStatus.teacherDailyLimit}회`
-              : `${aiStatus.teacherDailyUsed}회 · 크레딧 한도 내 무제한`}
+              : `${aiStatus.teacherDailyUsed}회 · 승인 회원 크레딧 한도 내 무제한 (${poolLimitSummary})`}
           </strong>
           {userEmail && aiStatus.userRole === 'master'
             ? ' · 마스터 승인 계정'
@@ -678,13 +696,14 @@ export function SettingsView({
                   </div>
                 </div>
                 <div className="row" style={{ gap: 8 }}>
-                  {isUnauthorizedAccount && (
+                  {isUnauthorizedAccount && aiStatus.accessState !== 'rejected' && (
                     <Button
                       label="승인 상태 확인"
                       variant="secondary"
                       size="lg"
                       icon={<RefreshCw size={15} />}
-                      onClick={onRefreshStatus}
+                      isLoading={checkingApproval}
+                      onClick={() => void (onCheckApprovalStatus ? onCheckApprovalStatus() : onRefreshStatus())}
                     />
                   )}
                   <Button

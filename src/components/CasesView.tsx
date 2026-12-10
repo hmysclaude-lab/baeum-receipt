@@ -5,6 +5,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import type { CurriculumCoreData, HStepsStage, StudentCase, SupportLevel } from '../types/domain.ts';
 import { computeReviewReasons, createDelayedFollowup, sortCasesByReviewQueue } from '../lib/reviewQueue.ts';
+import { MathText } from './MathText.tsx';
 
 export function CasesView({
   core,
@@ -86,6 +87,7 @@ export function CasesView({
               <option value="followup_not_demonstrated">재확인 미숙달 보완 필요</option>
               <option value="support_unconfirmed">도움 조건 선택 필요</option>
               <option value="observation_pending">AI 관찰 제안 검토 대기</option>
+              <option value="evidence_stale">풀이 수정 후 근거 재확인 필요</option>
               <option value="independent_check_needed">도움 후 독립 확인 필요</option>
             </select>
           </div>
@@ -243,7 +245,7 @@ export function CasesView({
                           )}
                         </div>
                         <div style={{ fontSize: 13.5, marginBottom: 10 }}>
-                          <strong>확인 문항:</strong> {fu.promptText}
+                          <strong>확인 문항:</strong> <MathText text={fu.promptText} />
                         </div>
                         <div className="followup-grid">
                           <input

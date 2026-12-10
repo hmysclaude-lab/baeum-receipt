@@ -20,12 +20,36 @@ import { verifyCalculationExpr } from './math.ts';
 import { gateFigure } from './figure/gate.ts';
 import { figureRevealsAnswer } from './figure/variantFigureGuard.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
+import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
 const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
 const LOCAL_RECEIPTS_KEY = 'baeum_receipt_receipts_v1';
 const LOCAL_SERIAL_KEY = 'baeum_receipt_serial_v1';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHORT_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const SHORT_CODE_RE = /^(?=.*[2-9])[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{6}$/i;
+const LEGACY_RECEIPT_TOKEN_RE = /^[a-f0-9]{32}$/i;
+
+function normalizeClientReceiptToken(raw: string): string {
+  const cleaned = String(raw || '').trim();
+  if (SHORT_CODE_RE.test(cleaned)) return cleaned.toUpperCase();
+  if (LEGACY_RECEIPT_TOKEN_RE.test(cleaned)) return cleaned.toLowerCase();
+  return cleaned;
+}
+
+function generateClientShortCode(): string {
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const bytes = crypto.getRandomValues(new Uint8Array(6));
+    let code = '';
+    for (let i = 0; i < 6; i += 1) code += SHORT_CODE_ALPHABET[bytes[i] & 31];
+    if (SHORT_CODE_RE.test(code)) return code;
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(5));
+  let tail = '';
+  for (let i = 0; i < 5; i += 1) tail += SHORT_CODE_ALPHABET[bytes[i] & 31];
+  return `7${tail}`;
+}
 
 export class ApiHttpError extends Error {
   override readonly name = 'ApiHttpError';
@@ -58,7 +82,11 @@ export function clearLocalStudentCache(): void {
   }
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  options?: { timeoutMs?: number },
+): Promise<T> {
   const token = await getAccessToken();
   const headers = new Headers(init.headers || {});
   if (!headers.has('Content-Type') && init.body) {
@@ -66,7 +94,35 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
-  const res = await fetch(path, { ...init, headers });
+  const timeoutMs = options?.timeoutMs;
+  const controller = timeoutMs && timeoutMs > 0 ? new AbortController() : null;
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  if (controller && timeoutMs) {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers,
+      signal: controller ? controller.signal : init.signal,
+    });
+  } catch (err) {
+    if (timedOut || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new ApiHttpError(
+        'AI 응답이 예상보다 오래 걸려 요청을 멈췄습니다. 다시 시도하거나 [AI 없이 기본 질문 보기]를 이용해 주세요.',
+        504,
+      );
+    }
+    throw new Error('서버와 연결이 끊어졌습니다. 네트워크 상태를 확인하고 다시 시도해 주세요.');
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     if (res.status === 402 && data.code === 'PERSONAL_KEY_REQUIRED') {
@@ -75,7 +131,14 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
         Array.isArray(data.tiersAttempted) ? data.tiersAttempted.map(String) : [],
       );
     }
-    throw new ApiHttpError(String(data.error || `요청 실패 (${res.status})`), res.status);
+    const serverError = data.error != null ? String(data.error).trim() : '';
+    if (!serverError && (res.status === 502 || res.status === 504)) {
+      throw new ApiHttpError(
+        'AI 서버 응답 시간이 초과되었거나 일시적인 연결 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+        res.status,
+      );
+    }
+    throw new ApiHttpError(serverError || `요청 실패 (${res.status})`, res.status);
   }
   return data as T;
 }
@@ -151,10 +214,14 @@ export async function callScanAi(payload: {
   bankReference: string;
   image?: { base64: string; mimeType: string } | null;
 }): Promise<{ result: ScanResult; meta: AiResponseMeta }> {
-  const res = await apiFetch<{ result: Record<string, unknown>; meta: AiResponseMeta }>('/api/ai/scan', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const res = await apiFetch<{ result: Record<string, unknown>; meta: AiResponseMeta }>(
+    '/api/ai/scan',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    { timeoutMs: clientAiTimeoutMs('scan') },
+  );
   const raw = res.result;
   const qs = Array.isArray(raw.questions) ? raw.questions : [];
   const normalized: ScanResult = {
@@ -195,10 +262,14 @@ export async function callExpressAi(payload: {
   prereqCatalog: string;
   image?: { base64: string; mimeType: string } | null;
 }): Promise<{ result: ExpressResult; meta: AiResponseMeta }> {
-  const res = await apiFetch<{ result: Record<string, unknown>; meta: AiResponseMeta }>('/api/ai/express', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const res = await apiFetch<{ result: Record<string, unknown>; meta: AiResponseMeta }>(
+    '/api/ai/express',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    { timeoutMs: clientAiTimeoutMs('express') },
+  );
   const r = res.result;
   const resVal = r.result === '정답' || r.result === '부분 정답' ? r.result : '오답';
   const qs = Array.isArray(r.questions) ? r.questions : [];
@@ -279,6 +350,7 @@ export async function callFeedbackAi(payload: {
   const res = await apiFetch<{ result: { strategies?: Array<{ name?: string; how?: string }> }; meta: AiResponseMeta }>(
     '/api/ai/feedback',
     { method: 'POST', body: JSON.stringify(payload) },
+    { timeoutMs: clientAiTimeoutMs('feedback') },
   );
   return {
     result: {
@@ -300,10 +372,14 @@ export async function callSimplerQuestionAi(payload: {
   depth: number;
   parentQuestionId: string;
 }): Promise<{ question: DiagnosticQuestion; meta: AiResponseMeta }> {
-  const res = await apiFetch<{ result: Record<string, unknown>; meta: AiResponseMeta }>('/api/ai/simpler-question', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
+  const res = await apiFetch<{ result: Record<string, unknown>; meta: AiResponseMeta }>(
+    '/api/ai/simpler-question',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    { timeoutMs: clientAiTimeoutMs('simpler_question') },
+  );
   const q = res.result;
   return {
     question: {
@@ -340,20 +416,24 @@ export async function callReconstructAi(payload: {
   const res = await apiFetch<{
     result: { original?: string; items?: Array<Record<string, unknown>> };
     meta: AiResponseMeta;
-  }>('/api/ai/reconstruct', {
-    method: 'POST',
-    body: JSON.stringify({
-      unitLabel: payload.unitLabel,
-      originalProblem: payload.originalProblem,
-      diagnosis: payload.diagnosis,
-      correctAnswer: payload.correctAnswer,
-      difficulty: payload.difficulty,
-      responseKind: payload.responseKind || 'auto',
-      count: payload.count,
-      existingSummaries: payload.existingSummaries,
-      image: payload.image,
-    }),
-  });
+  }>(
+    '/api/ai/reconstruct',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        unitLabel: payload.unitLabel,
+        originalProblem: payload.originalProblem,
+        diagnosis: payload.diagnosis,
+        correctAnswer: payload.correctAnswer,
+        difficulty: payload.difficulty,
+        responseKind: payload.responseKind || 'auto',
+        count: payload.count,
+        existingSummaries: payload.existingSummaries,
+        image: payload.image,
+      }),
+    },
+    { timeoutMs: clientAiTimeoutMs('reconstruct') },
+  );
 
   const rawItems = Array.isArray(res.result.items) ? res.result.items : [];
   const items: ReconstructedItem[] = rawItems.map((raw, idx) => {
@@ -722,15 +802,13 @@ export async function issueShareableReceipt(params: {
     };
   }
 
-  // Local fallback share token (32-hex to match strict public receipt token regex)
-  const shareToken = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
-    b.toString(16).padStart(2, '0'),
-  ).join('');
+  // Local fallback short code (Atimath-style 6-char unambiguous code with at least one digit)
+  const shareToken = generateClientShortCode();
   const stored: StoredReceipt = {
     id: crypto.randomUUID(),
     caseId: params.caseId,
     shareToken,
-    shareUrl: `${window.location.origin}/r/${shareToken}`,
+    shareUrl: `${window.location.origin}/${shareToken}`,
     serialNo: params.snapshot.serialNo,
     stage: params.snapshot.stage,
     snapshot: params.snapshot,
@@ -775,12 +853,13 @@ export async function fetchPublicReceipt(token: string): Promise<{
   studentChecks: Record<string, boolean>;
   expiresAt: string;
 } | null> {
+  const normToken = normalizeClientReceiptToken(token);
   // Check local preview receipts first (honoring shareEnabled & expiresAt)
   try {
     const list = JSON.parse(localStorage.getItem(LOCAL_RECEIPTS_KEY) || '[]') as StoredReceipt[];
     const local = list.find(
       (r) =>
-        r.shareToken === token &&
+        normalizeClientReceiptToken(r.shareToken) === normToken &&
         r.shareEnabled !== false &&
         new Date(r.expiresAt).getTime() > Date.now(),
     );
@@ -797,16 +876,17 @@ export async function fetchPublicReceipt(token: string): Promise<{
     // ignore
   }
   try {
-    return await apiFetch(`/api/public/receipts/${encodeURIComponent(token)}`);
+    return await apiFetch(`/api/public/receipts/${encodeURIComponent(normToken)}`);
   } catch {
     return null;
   }
 }
 
 export async function updatePublicReceiptChecks(token: string, checks: Record<string, boolean>): Promise<void> {
+  const normToken = normalizeClientReceiptToken(token);
   try {
     const list = JSON.parse(localStorage.getItem(LOCAL_RECEIPTS_KEY) || '[]') as StoredReceipt[];
-    const idx = list.findIndex((r) => r.shareToken === token);
+    const idx = list.findIndex((r) => normalizeClientReceiptToken(r.shareToken) === normToken);
     if (idx >= 0) {
       list[idx].studentChecks = checks;
       localStorage.setItem(LOCAL_RECEIPTS_KEY, JSON.stringify(list));
@@ -815,7 +895,7 @@ export async function updatePublicReceiptChecks(token: string, checks: Record<st
   } catch {
     // ignore
   }
-  await apiFetch(`/api/public/receipts/${encodeURIComponent(token)}`, {
+  await apiFetch(`/api/public/receipts/${encodeURIComponent(normToken)}`, {
     method: 'PATCH',
     body: JSON.stringify({ checks }),
   });

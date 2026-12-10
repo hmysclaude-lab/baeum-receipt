@@ -2,12 +2,16 @@ import type { WorkerEnv } from './env.ts';
 import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, verifyTeacherAuth } from './auth.ts';
 import { buildSecurityHeaders, jsonResponse, readBodyCapped, redactPublicTokens } from './securityHeaders.ts';
 import { handleAiRoute } from './routes/ai.ts';
+import { sweepAbandonedReservations } from './ai/waterfall.ts';
 import { handleSettingsRoute } from './routes/settings.ts';
 import { handleAccessRoute, handleAdminMembersRoute } from './routes/members.ts';
 import { handlePublicReceiptRoute, handleTeacherReceiptsRoute } from './routes/receipts.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
 
-const PUBLIC_RECEIPT_PAGE_RE = /^\/r\/[a-f0-9]{32}$/i;
+export { sweepAbandonedReservations };
+
+const PUBLIC_RECEIPT_PAGE_RE =
+  /^\/(?:r\/(?:[a-f0-9]{32}|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})$/i;
 const LAST_SEGMENT_HAS_DOT_RE = /\/[^/]+\.[^/]+$/;
 
 function matchPrefix(pathname: string, base: string): string | null {
@@ -17,7 +21,7 @@ function matchPrefix(pathname: string, base: string): string | null {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
 
@@ -80,7 +84,7 @@ export default {
 
         const aiSub = matchPrefix(pathname, '/api/ai');
         if (aiSub !== null) {
-          return await handleAiRoute(request, env, aiSub || '/');
+          return await handleAiRoute(request, env, aiSub || '/', ctx ? (p) => ctx.waitUntil(p) : undefined);
         }
 
         const settingsSub = matchPrefix(pathname, '/api/settings');
@@ -150,7 +154,7 @@ export default {
         return new Response(assetRes.body, { status: assetRes.status, headers });
       }
 
-      // 5. Explicit SPA route allowlist: `/`, `/privacy`, and `/r/<32hex>` ONLY (unknown routes fail closed with 404)
+      // 5. Explicit SPA route allowlist: `/`, `/privacy`, `/<6-char-code>`, and `/r/<token>` ONLY (unknown routes fail closed with 404)
       const isPublicReceipt = PUBLIC_RECEIPT_PAGE_RE.test(pathname);
       const isPrivacyPage = pathname === '/privacy';
       if (pathname !== '/' && !isPublicReceipt && !isPrivacyPage) {
@@ -190,7 +194,8 @@ export default {
     ctx.waitUntil(
       (async () => {
         const result = await purgeExpiredPhotos(env);
-        console.log('cron_cleanup_complete', result);
+        const swept = await sweepAbandonedReservations(env);
+        console.log('cron_cleanup_complete', { ...result, abandonedReservationsSwept: swept });
       })(),
     );
   },

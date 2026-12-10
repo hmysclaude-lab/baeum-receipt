@@ -12,15 +12,19 @@ export function ReceiptPaperContent({
   snapshot,
   qrDataUrl,
   shareUrl,
+  shareToken,
   interactiveChecks,
   onToggleCheck,
 }: {
   snapshot: ReceiptSnapshot;
   qrDataUrl?: string | null;
   shareUrl?: string | null;
+  shareToken?: string | null;
   interactiveChecks?: Record<string, boolean>;
   onToggleCheck?: (id: string) => void;
 }) {
+  const shortCode = shareToken && /^[23456789A-HJ-NP-Z]{6}$/i.test(shareToken) ? shareToken.toUpperCase() : null;
+  const displayShareUrl = shareUrl ? shareUrl.replace(/^https?:\/\//i, '') : null;
   return (
     <div className="receipt-paper">
       <div className="receipt-top">
@@ -197,16 +201,24 @@ export function ReceiptPaperContent({
       {qrDataUrl && (
         <div className="receipt-qr-row">
           <img src={qrDataUrl} alt="학생 태블릿 열람용 QR 코드" width={72} height={72} />
-          <div style={{ fontSize: 12, color: '#3f495b', lineHeight: 1.5 }}>
+          <div style={{ fontSize: 12, color: '#3f495b', lineHeight: 1.5, minWidth: 0, flex: 1 }}>
             <strong style={{ display: 'block', color: '#141923', marginBottom: 2 }}>
               태블릿·스마트폰으로 바로 열기
             </strong>
-            QR을 스캔하면 학생 화면에서 수식과 도형을 보며 자가 체크할 수 있습니다.
-            {shareUrl && (
-              <div style={{ fontSize: 10.5, color: '#4a5568', wordBreak: 'break-all', marginTop: 2 }}>
-                {shareUrl}
+            {shortCode && (
+              <div className="receipt-code-row">
+                <span className="receipt-code-label">학생 코드</span>
+                <span className="receipt-code-pill">{shortCode}</span>
               </div>
             )}
+            {displayShareUrl && (
+              <div className="receipt-short-url">
+                {displayShareUrl}
+              </div>
+            )}
+            <div style={{ fontSize: 11, color: '#4a5568', marginTop: 2 }}>
+              QR을 스캔하거나 짧은 주소를 입력해 자가 체크할 수 있습니다.
+            </div>
           </div>
         </div>
       )}
@@ -357,6 +369,7 @@ export function ReceiptModal({
               snapshot={snapshot}
               qrDataUrl={qrDataUrl}
               shareUrl={stored?.shareUrl}
+              shareToken={stored?.shareToken}
             />
           </div>
         </div>
@@ -381,9 +394,21 @@ export function ReceiptModal({
                   icon={<Copy size={15} />}
                   onClick={() => {
                     navigator.clipboard.writeText(stored.shareUrl);
-                    onToast('학생용 링크를 복사했습니다.');
+                    onToast(`짧은 링크(${stored.shareUrl.replace(/^https?:\/\//i, '')})를 복사했습니다.`);
                   }}
                 />
+                {/^[23456789A-HJ-NP-Z]{6}$/i.test(stored.shareToken) && (
+                  <Button
+                    label={`코드 ${stored.shareToken.toUpperCase()}`}
+                    variant="secondary"
+                    size="lg"
+                    icon={<Copy size={14} />}
+                    onClick={() => {
+                      navigator.clipboard.writeText(stored.shareToken.toUpperCase());
+                      onToast(`학생 코드 ${stored.shareToken.toUpperCase()}를 복사했습니다.`);
+                    }}
+                  />
+                )}
                 <Button
                   label="학생 화면"
                   variant="secondary"

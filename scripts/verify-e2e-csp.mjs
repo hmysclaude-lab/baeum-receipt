@@ -113,9 +113,10 @@ try {
   await page.getByRole('button', { name: /QR·학생 링크 발급/ }).click();
   await page.waitForSelector('.receipt-qr-row img[src^="data:image/png"]', { timeout: 8000 });
   const shareHref = await page.locator('a', { hasText: '학생 화면' }).getAttribute('href');
-  if (!shareHref || !/\/r\/[a-f0-9]{32}$/i.test(shareHref)) {
+  if (!shareHref || !/\/(?:r\/[a-f0-9]{32}|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})$/i.test(shareHref)) {
     throw new Error(`Invalid shareHref: ${shareHref}`);
   }
+  await page.waitForSelector('.receipt-code-pill', { timeout: 5000 });
 
   const katexCount = await page.locator('.receipt-paper .katex').count();
   if (katexCount < 2) throw new Error(`Expected KaTeX nodes in receipt, got ${katexCount}`);

@@ -798,6 +798,8 @@ export function BaeumLineageGraphModal({
   // Body scroll lock, Escape close, and focus restoration
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevFocusedRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -812,7 +814,7 @@ export function BaeumLineageGraphModal({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -823,7 +825,7 @@ export function BaeumLineageGraphModal({
       document.body.style.overflow = prevOverflow;
       prevFocusedRef.current?.focus?.({ preventScroll: true });
     };
-  }, [onClose]);
+  }, []);
 
   const unitMap = useMemo(
     () => new Map(core.units.map((u) => [u.id, u])),

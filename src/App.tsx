@@ -137,10 +137,15 @@ export function App() {
     return <PublicPrivacyPage />;
   }
 
-  // Public student receipt route `/r/:token` (strict 32-hex)
-  const publicMatch = /^\/r\/([a-f0-9]{32})$/i.exec(pathname);
+  // Public student receipt route: `/<6-char-code>`, `/r/<6-char-code>`, or legacy `/r/<32hex>`
+  const publicMatch =
+    /^\/(?:r\/([a-f0-9]{32}|(?=.*[2-9])[23456789A-HJ-NP-Z]{6})|((?=.*[2-9])[23456789A-HJ-NP-Z]{6}))$/i.exec(
+      pathname,
+    );
   if (publicMatch) {
-    return <PublicReceiptPage token={publicMatch[1]} />;
+    const rawToken = publicMatch[1] || publicMatch[2];
+    const normalized = rawToken.length === 6 ? rawToken.toUpperCase() : rawToken.toLowerCase();
+    return <PublicReceiptPage token={normalized} />;
   }
 
   return <TeacherWorkspaceApp />;
@@ -187,6 +192,7 @@ function TeacherWorkspaceApp() {
   const [personalKeyPrompt, setPersonalKeyPrompt] = useState<{ msg: string; tiers: string[] } | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [checkingApproval, setCheckingApproval] = useState(false);
   const [toast, setToast] = useState<{ id: number; msg: string } | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -229,15 +235,39 @@ function TeacherWorkspaceApp() {
     };
   }, []);
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async (): Promise<AiProviderStatus | null> => {
     try {
       const st = await fetchAiStatus();
+      // Never overwrite a valid status snapshot (e.g. master UI) on a transient 5xx/network blip
+      if (st.authState === 'network_error') return st;
       setAiStatus(st);
       setPhotoRetentionDays(st.photoRetentionDays || 14);
+      return st;
     } catch {
       // Keep previous status snapshot on transient network errors
+      return null;
     }
   }, []);
+
+  const handleCheckApprovalStatus = useCallback(async () => {
+    setCheckingApproval(true);
+    try {
+      const st = await refreshStatus();
+      if (!st || st.authState === 'network_error') {
+        showToast('네트워크 오류로 승인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      } else if (st.authState === 'authorized') {
+        showToast('승인되었습니다. 이제 모든 AI 기능을 사용할 수 있습니다.');
+      } else if (st.accessState === 'rejected') {
+        showToast('가입 요청이 거절 또는 보류 상태입니다. 마스터 관리자에게 문의해 주세요.');
+      } else if (st.accessState === 'unconfirmed') {
+        showToast('이메일 인증이 아직 완료되지 않았습니다. 받은편지함을 확인해 주세요.');
+      } else {
+        showToast('아직 승인 전입니다. 마스터 승인 후 다시 확인해 주세요.');
+      }
+    } finally {
+      setCheckingApproval(false);
+    }
+  }, [refreshStatus, showToast]);
 
   // Master sessions: load how many sign-ups wait for approval (shown in dedicated 회원 승인 tab badge + banner)
   const masterSignedIn = Boolean(userEmail && aiStatus.authState === 'authorized' && aiStatus.userRole === 'master');
@@ -743,7 +773,10 @@ function TeacherWorkspaceApp() {
         difficultyLabel: diffLabel,
         originalProblem: item.originalProblem,
         prompt: item.prompt,
-        choices: item.choices?.map(({ id, text }) => ({ id, text })),
+        choices:
+          item.responseKind === 'multiple-choice'
+            ? item.choices?.map(({ id, text }) => ({ id, text }))
+            : undefined,
         hint: item.hint,
         figure: item.figure,
         figureText: item.figureText,
@@ -1074,7 +1107,8 @@ function TeacherWorkspaceApp() {
                           label="승인 상태 확인"
                           variant="primary"
                           size="md"
-                          onClick={() => void refreshStatus()}
+                          isLoading={checkingApproval}
+                          onClick={() => void handleCheckApprovalStatus()}
                         />
                       )}
                       <Button
@@ -1234,6 +1268,8 @@ function TeacherWorkspaceApp() {
                   onChangeRetentionLocal={setPhotoRetentionDays}
                   onSavePreferences={handleSavePreferences}
                   onRefreshStatus={refreshStatus}
+                  onCheckApprovalStatus={handleCheckApprovalStatus}
+                  checkingApproval={checkingApproval}
                   onSignOut={handleSignOut}
                   onToast={showToast}
                 />
