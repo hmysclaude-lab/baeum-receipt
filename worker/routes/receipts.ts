@@ -13,16 +13,18 @@ import { readFigurePresentation } from '../../src/lib/figure/presentation.ts';
 import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
 import {
   callRoom,
+  saveVariantInCaseRoom,
   handleTeacherLiveRoute,
+  legacyVariantNoteId,
   loadOwnedReceipt,
   loadReceiptSiblings,
   publicLiveInfo,
   sanitizeAnswerKey,
 } from './live.ts';
 import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
-import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
-import type { SheetItem } from '../../src/lib/sheet/types.ts';
-import { sheetItemsFromSnapshot } from '../../src/lib/sheet/item.ts';
+import type { LiveItemKey, ReceiptAnswerKey } from '../../src/lib/live/protocol.ts';
+import type { SheetItem, SheetNote } from '../../src/lib/sheet/types.ts';
+import { sheetItemFromSnapshot, sheetItemHash, sheetItemsFromSnapshot } from '../../src/lib/sheet/item.ts';
 import { atiEnabled } from '../ati/config.ts';
 import { atiUnitOf, closeAtiLinkIfUnused, ensureAtiLink, loadAtiSettings } from '../ati/links.ts';
 import { loadAtiDashboardLookup, publicAtiInfo } from './ati.ts';
@@ -262,6 +264,107 @@ export function sheetItemsForReceiptRow(row: { snapshot?: unknown; serial_no?: u
   return safe ? sheetItemsFromSnapshot(safe) : {};
 }
 
+// Before printed items identified notes, two different figures could share one prompt-and-choices note.
+// Adopt such a note only when the old receipts agree on what it prints. New issues never alter old mappings.
+const LEGACY_VARIANT_LIMIT = 16;
+
+type StoredNoteSnapshot = ReceiptSnapshot & { variantSheetHash?: string; variantNoteId?: string };
+
+async function snapshotForCaseNote(
+  env: WorkerEnv, storage: DurableObjectStorage, teacherId: string, caseId: string, snapshot: ReceiptSnapshot,
+): Promise<StoredNoteSnapshot> {
+  const item = sheetItemFromSnapshot(snapshot, 'reconstructed');
+  if (!item) return snapshot;
+  const variantSheetHash = sheetItemHash(item);
+  const scope = `/rest/v1/receipts?teacher_id=eq.${encodeURIComponent(teacherId)}&case_id=eq.${encodeURIComponent(caseId)}&live_scope=eq.case&select=snapshot`;
+  async function read(filter: string): Promise<Array<{ snapshot: StoredNoteSnapshot }>> {
+    const res = await sbAdminFetch(env, scope + filter);
+    if (!res.ok) throw new Error(`case note lookup ${res.status}`);
+    const rows = await res.json();
+    if (!Array.isArray(rows)) throw new Error('case note lookup: expected rows');
+    return rows;
+  }
+
+  // Reissues keep their first mapping after a legacy source receipt is removed.
+  const [saved] = await read(`&snapshot->>variantSheetHash=eq.${variantSheetHash}&limit=1`);
+  if (saved?.snapshot.variantNoteId) {
+    return { ...snapshot, variantSheetHash, variantNoteId: saved.snapshot.variantNoteId };
+  }
+
+  // Consider the same bounded inventory for every spelling of the incoming item. Concurrent first issues
+  // resolve identically even when whitespace or inline-choice formatting differs in the raw prompts.
+  const old = await read(`&snapshot->>variantNoteId=is.null&snapshot->reconstructedItem=not.is.null&limit=${LEGACY_VARIANT_LIMIT + 1}`);
+  let variantNoteId = variantSheetHash;
+  if (old.length <= LEGACY_VARIANT_LIMIT) {
+    const eligible = new Set<string>();
+    const conflicting = new Set<string>();
+    for (const { snapshot: previous } of old) {
+      if (!previous.reconstructedItem) continue;
+      const oldId = legacyVariantNoteId(previous.reconstructedItem);
+      const printed = sheetItemsForReceiptRow({ snapshot: previous }).reconstructed;
+      if (printed && sheetItemHash(printed) === variantSheetHash) eligible.add(oldId);
+      else conflicting.add(oldId);
+    }
+    for (const id of conflicting) eligible.delete(id);
+    if (eligible.size === 1) {
+      const [legacyId] = eligible;
+      // During a rolling release, an older Worker can still issue an unmarked receipt. A legacy key
+      // already adopted for another printed sheet cannot be adopted a second time.
+      const [adopted] = await read(`&snapshot->>variantNoteId=eq.${legacyId}&limit=1`);
+      if (!adopted || adopted.snapshot.variantSheetHash === variantSheetHash) {
+        const frozen = await storage.get<SheetNote>(`sh:variant:${legacyId}`);
+        if (frozen !== undefined && (typeof frozen?.hash !== 'string' || !/^[0-9a-f]{16}$/.test(frozen.hash))) {
+          throw new Error('invalid frozen sheet');
+        }
+        if (!frozen || frozen.hash === variantSheetHash) variantNoteId = legacyId;
+      }
+    }
+  }
+  return { ...snapshot, variantNoteId, variantSheetHash };
+}
+
+interface ReceiptInsert {
+  case_id: string | null;
+  teacher_id: string;
+  serial_no: string;
+  stage: HStepsStage;
+  student_label: string;
+  unit_label: string;
+  snapshot: StoredNoteSnapshot;
+  share_enabled: boolean;
+  expires_at: string;
+  memo_enabled: boolean;
+  reveal_answers: boolean;
+  answer_key: ReceiptAnswerKey | null;
+  live_scope: 'case' | 'receipt' | null;
+  ati_enabled?: boolean;
+}
+
+async function insertReceipt(env: WorkerEnv, row: ReceiptInsert): Promise<Response> {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const res = await sbAdminFetch(env, '/rest/v1/receipts', {
+      method: 'POST',
+      headers: { Prefer: 'return=representation' },
+      body: JSON.stringify({ ...row, share_token: generateShortReceiptCode() }),
+    });
+    if (res.ok) return res;
+    if (res.status !== 409) break;
+  }
+  return jsonResponse({ error: '영수증 발급 저장에 실패했습니다.' }, 500);
+}
+
+/** Called inside the case room's issuance queue. The committed receipt row records the decision for the next issue. */
+export async function saveCaseVariant(request: Request, env: WorkerEnv, storage: DurableObjectStorage): Promise<Response> {
+  const row = await request.json() as ReceiptInsert;
+  if (!row.case_id || row.live_scope !== 'case' || !row.snapshot?.reconstructedItem) return new Response('invalid case receipt', { status: 400 });
+  try {
+    row.snapshot = await snapshotForCaseNote(env, storage, row.teacher_id, row.case_id, row.snapshot);
+  } catch {
+    return jsonResponse({ error: '기존 풀이 노트를 확인하지 못했습니다. 잠시 후 다시 발급해 주세요.' }, 503);
+  }
+  return insertReceipt(env, row);
+}
+
 /** The room's last reads, per receipt (contract 4.2-3: repeated proposals within 60 s cost no request). */
 const SHEET_ITEM_TTL_MS = 60_000;
 const SHEET_ITEM_CACHE_MAX = 256;
@@ -366,7 +469,7 @@ export async function handlePublicReceiptRoute(
             memo_enabled: Boolean(row.memo_enabled),
             reveal_answers: Boolean(row.reveal_answers),
             answer_key: null,
-            snapshot: safeReadSnapshot as unknown as Record<string, unknown>,
+            snapshot: row.snapshot,
             ati_enabled: true,
           }).catch(() => undefined)
         : undefined;
@@ -387,7 +490,7 @@ export async function handlePublicReceiptRoute(
             live_scope: row.live_scope ?? null,
             memo_enabled: Boolean(row.memo_enabled),
             reveal_answers: Boolean(row.reveal_answers),
-            snapshot: safeReadSnapshot as unknown as Record<string, unknown>,
+            snapshot: row.snapshot,
           });
           return live ? { live } : {};
         })(),
@@ -590,37 +693,36 @@ export async function handleTeacherReceiptsRoute(
     const answerKey = memoEnabled ? sanitizeAnswerKey(body.answerKey) : null;
     // 문항당 노트: receipts of one student case share their pads (one room per case).
     const liveScope = memoEnabled ? (verifiedCaseId ? 'case' : 'receipt') : null;
-    let res: Response | null = null;
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const shareToken = generateShortReceiptCode();
-      res = await sbAdminFetch(env, '/rest/v1/receipts', {
-        method: 'POST',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({
-          case_id: verifiedCaseId,
-          teacher_id: user.id,
-          share_token: shareToken,
-          serial_no: serialNo,
-          stage,
-          student_label: safeSnapshot.studentLabel,
-          unit_label: safeSnapshot.unitLabel,
-          snapshot: safeSnapshot,
-          share_enabled: true,
-          expires_at: expiresAt,
-          memo_enabled: memoEnabled,
-          reveal_answers: body.revealAnswers === true,
-          answer_key: answerKey,
-          live_scope: liveScope,
-          // The column exists only after migration 0010, which is applied before the link is switched on.
-          ...(atiWanted ? { ati_enabled: true } : {}),
-        }),
-      });
-      if (res.ok || res.status !== 409) break;
+    const insert: ReceiptInsert = {
+      case_id: verifiedCaseId,
+      teacher_id: user.id,
+      serial_no: serialNo,
+      stage,
+      student_label: safeSnapshot.studentLabel,
+      unit_label: safeSnapshot.unitLabel,
+      snapshot: safeSnapshot,
+      share_enabled: true,
+      expires_at: expiresAt,
+      memo_enabled: memoEnabled,
+      reveal_answers: body.revealAnswers === true,
+      answer_key: answerKey,
+      live_scope: liveScope,
+      // The column exists only after migration 0010, which is applied before the link is switched on.
+      ...(atiWanted ? { ati_enabled: true } : {}),
+    };
+    let res: Response;
+    try {
+      res = liveScope === 'case' && verifiedCaseId && safeSnapshot.reconstructedItem
+        ? await saveVariantInCaseRoom(env, verifiedCaseId, JSON.stringify(insert))
+        : await insertReceipt(env, insert);
+    } catch {
+      return jsonResponse({ error: '영수증 발급을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.' }, 503);
     }
-    if (!res || !res.ok) return jsonResponse({ error: '영수증 발급 저장에 실패했습니다.' }, 500);
+    if (!res.ok) return res;
     const rows = (await res.json()) as Array<{
       id: string;
       share_token: string;
+      snapshot: Record<string, unknown>;
       serial_no: string;
       stage: string;
       expires_at: string;
@@ -641,7 +743,7 @@ export async function handleTeacherReceiptsRoute(
           memo_enabled: true,
           reveal_answers: body.revealAnswers === true,
           answer_key: answerKey,
-          snapshot: safeSnapshot as unknown as Record<string, unknown>,
+          snapshot: r.snapshot,
         },
         '/register',
         { method: 'POST' },
@@ -759,7 +861,13 @@ export async function handleTeacherReceiptsRoute(
       `/rest/v1/receipts?teacher_id=eq.${encodeURIComponent(user.id)}&order=created_at.desc&limit=50`,
     );
     if (!res.ok) return jsonResponse({ error: '영수증 목록 조회에 실패했습니다.' }, 500);
-    const rows = await res.json();
+    const rows = await res.json() as Array<{ snapshot?: Record<string, unknown> }>;
+    for (const row of rows) {
+      if (row.snapshot) {
+        delete row.snapshot.variantNoteId;
+        delete row.snapshot.variantSheetHash;
+      }
+    }
     return jsonResponse({ items: rows });
   }
 

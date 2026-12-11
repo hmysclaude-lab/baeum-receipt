@@ -58,13 +58,22 @@ function noteHash(text: string): string {
   return a.toString(16).padStart(8, '0') + b.toString(16).padStart(8, '0');
 }
 
+export function legacyVariantNoteId(item: { prompt?: unknown; choices?: unknown }): string {
+  const choices = Array.isArray(item.choices) ? item.choices.map((c) => String(c?.text ?? '')) : [];
+  return noteHash(JSON.stringify([String(item.prompt ?? ''), choices]));
+}
+
 export function isCaseScoped(row: Pick<LiveReceiptRow, 'case_id' | 'live_scope'>): boolean {
   return row.live_scope === 'case' && typeof row.case_id === 'string' && UUID_RE.test(row.case_id);
 }
 
+function caseRoomName(caseId: string): string {
+  return `case:${caseId}`;
+}
+
 /** Durable Object name: one room per student case for case notes, else one per receipt (pre-0008 receipts). */
 export function roomName(row: Pick<LiveReceiptRow, 'id' | 'case_id' | 'live_scope'>): string {
-  return isCaseScoped(row) ? `case:${row.case_id}` : row.id;
+  return row.case_id && isCaseScoped(row) ? caseRoomName(row.case_id) : row.id;
 }
 
 export function buildRoomMeta(row: LiveReceiptRow): LiveRoomMeta {
@@ -77,8 +86,9 @@ export function buildRoomMeta(row: LiveReceiptRow): LiveRoomMeta {
     if (items.includes('problem')) notes.problem = 'problem';
     if (items.includes('reconstructed')) {
       const r = (snap.reconstructedItem || {}) as { prompt?: unknown; choices?: unknown };
-      const choices = Array.isArray(r.choices) ? r.choices.map((c) => String((c as { text?: unknown })?.text ?? '')) : [];
-      notes.reconstructed = `variant:${noteHash(JSON.stringify([String(r.prompt ?? ''), choices]))}`;
+      const stored = snap.variantNoteId;
+      const id = typeof stored === 'string' && /^[0-9a-f]{16}$/.test(stored) ? stored : legacyVariantNoteId(r);
+      notes.reconstructed = `variant:${id}`;
     }
   }
   return {
@@ -167,9 +177,15 @@ export function liveSocketUrl(request: Request, path: string): string {
   return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}${path}`;
 }
 
-function roomStub(env: WorkerEnv, row: LiveReceiptRow): DurableObjectStub | null {
+function roomStub(env: WorkerEnv, name: string): DurableObjectStub | null {
   if (!env.RECEIPT_ROOM) return null;
-  return env.RECEIPT_ROOM.get(env.RECEIPT_ROOM.idFromName(roomName(row)));
+  return env.RECEIPT_ROOM.get(env.RECEIPT_ROOM.idFromName(name));
+}
+
+export async function saveVariantInCaseRoom(env: WorkerEnv, caseId: string, body: string): Promise<Response> {
+  const stub = roomStub(env, caseRoomName(caseId));
+  if (!stub) throw new Error('case note room unavailable');
+  return stub.fetch('https://room/issue-variant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
 }
 
 /** Sends one request to the room with the receipt facts attached. */
@@ -179,7 +195,7 @@ export async function callRoom(
   path: string,
   init: RequestInit & { role?: 'student' | 'teacher'; upgrade?: Request } = {},
 ): Promise<Response> {
-  const stub = roomStub(env, row);
+  const stub = roomStub(env, roomName(row));
   if (!stub) return jsonResponse({ error: '실시간 서버가 설정되지 않았습니다.' }, 503, NO_STORE);
   const headers = new Headers(init.upgrade ? init.upgrade.headers : init.headers);
   headers.set('x-live-meta', JSON.stringify(buildRoomMeta(row)));

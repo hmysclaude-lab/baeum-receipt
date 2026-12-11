@@ -22,6 +22,16 @@ export const RELEASE_CATEGORIES: readonly ReleaseCategory[] = ['새 기능', '�
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '2026.12.11.4',
+    date: '2026-12-11',
+    category: '오류 수정',
+    title: '문항 그림만 고쳐 다시 발급해도 새 QR에 수정한 문제지가 열립니다',
+    changes: [
+      '발문과 선택지가 같아도 그림이나 조건을 고쳐 새 QR을 발급하면 학생은 수정된 문제지에서 풀이를 시작합니다. 먼저 발급한 QR에는 원래 문제와 필기가 남습니다.',
+      '같은 수정본을 다시 발급하면 학생이 쓴 풀이를 이어서 볼 수 있습니다. 업데이트 전 필기가 어느 문제지에 속하는지 확인하기 어려운 경우에는 새 QR에서 빈 필기장으로 시작하며, 이전 필기는 원래 QR에서 볼 수 있습니다.',
+    ],
+  },
+  {
     version: '2026.12.11.3',
     date: '2026-12-11',
     category: '새 기능',

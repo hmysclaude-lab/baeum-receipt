@@ -61,12 +61,16 @@ function slowAnswer(ms: number, signal?: AbortSignal | null): Promise<void> {
 }
 
 function matches(row: Row, params: URLSearchParams): boolean {
+  const field = (col: string) => col.split(/->>?/).reduce<unknown>((value, key) =>
+    value && typeof value === 'object' ? (value as Row)[key] : undefined, row);
   for (const [col, cond] of params) {
     if (['select', 'order', 'limit', 'on_conflict', 'or'].includes(col)) continue;
     const dot = cond.indexOf('.');
     const op = cond.slice(0, dot);
     const want = cond.slice(dot + 1);
-    const have = row[col];
+    const have = field(col);
+    if (cond === 'is.null' && have != null) return false;
+    if (cond === 'not.is.null' && have == null) return false;
     const text = have === null || have === undefined ? 'null' : String(have);
     if (op === 'in' && !want.replace(/^\(|\)$/g, '').split(',').includes(text)) return false;
     if (op === 'eq' && text !== want) return false;

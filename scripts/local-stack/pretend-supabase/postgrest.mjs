@@ -122,7 +122,9 @@ function likeRegex(pattern, flags) {
 
 /** One condition `col`, `op.value` → row predicate with SQL null logic (a comparison with NULL is never true). */
 function condition(table, column, expr) {
-  const def = requireColumn(table, column);
+  const [base, ...path] = column.split(/->>?/);
+  const def = requireColumn(table, base);
+  const valueAt = (row) => path.reduce((value, field) => value?.[field], row[base]);
   let rest = expr;
   let negate = false;
   if (rest.startsWith('not.')) {
@@ -142,7 +144,7 @@ function condition(table, column, expr) {
   if (op === 'is') {
     if (!['null', 'true', 'false', 'unknown'].includes(want)) throw new PgError(400, 'PGRST100', `"failed to parse filter (${expr})"`);
     test = (row) => {
-      const have = row[column];
+      const have = valueAt(row);
       if (want === 'null' || want === 'unknown') return have === null || have === undefined;
       return have === (want === 'true');
     };
@@ -150,19 +152,19 @@ function condition(table, column, expr) {
   }
   if (op === 'in') {
     const list = splitTop(want.replace(/^\(/, '').replace(/\)$/, '')).map((v) => unquote(v.trim()));
-    test = (row) => list.some((v) => compare(def.type, row[column], v) === 0);
+    test = (row) => list.some((v) => compare(def.type, valueAt(row), v) === 0);
   } else if (op === 'like' || op === 'ilike') {
     const re = likeRegex(want, op === 'ilike' ? 'i' : '');
-    test = (row) => re.test(String(row[column]));
+    test = (row) => re.test(String(valueAt(row)));
   } else {
     const value = unquote(want);
     test = (row) => {
-      const d = compare(def.type, row[column], value);
+      const d = compare(def.type, valueAt(row), value);
       return op === 'eq' ? d === 0 : op === 'neq' ? d !== 0 : op === 'gt' ? d > 0 : op === 'gte' ? d >= 0 : op === 'lt' ? d < 0 : d <= 0;
     };
   }
   return (row) => {
-    if (row[column] === null || row[column] === undefined) return false;
+    if (valueAt(row) === null || valueAt(row) === undefined) return false;
     return negate ? !test(row) : test(row);
   };
 }
