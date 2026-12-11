@@ -197,7 +197,11 @@ async function ringPixels(page, img) {
   const covered = await img.evaluate((el) => {
     const r = el.getBoundingClientRect();
     const spots = [[0.5, 0.5], [0.08, 0.08], [0.92, 0.08], [0.08, 0.92], [0.92, 0.92], [0.5, 0.05], [0.5, 0.95]];
-    return spots.filter(([fx, fy]) => document.elementFromPoint(r.left + fx * r.width, r.top + fy * r.height) !== el).length;
+    const ink = el.closest('.atx-pad-sheet')?.parentElement?.querySelector(':scope > canvas.atx-pad-canvas');
+    return spots.filter(([fx, fy]) => {
+      const top = document.elementFromPoint(r.left + fx * r.width, r.top + fy * r.height);
+      return top !== el && !(ink && top === ink);
+    }).length;
   });
   if (covered) throw new Error(`the figure is partly covered on screen (${covered} of 7 spots), its pixels cannot be read`);
   const geo = await img.evaluate((el) => {
@@ -223,8 +227,13 @@ async function ringPixels(page, img) {
   });
   if (geo.error) throw new Error(geo.error);
   const { box, viewBox } = geo;
-  const scale = box.width / viewBox[2];
-  const centre = { x: (geo.cx - viewBox[0]) * scale, y: (geo.cy - viewBox[1]) * (box.height / viewBox[3]) };
+  // The printed sheet can round its image box to a different aspect ratio from the SVG.
+  // Both renderers center and contain the drawing inside that box.
+  const scale = Math.min(box.width / viewBox[2], box.height / viewBox[3]);
+  const centre = {
+    x: (box.width - viewBox[2] * scale) / 2 + (geo.cx - viewBox[0]) * scale,
+    y: (box.height - viewBox[3] * scale) / 2 + (geo.cy - viewBox[1]) * scale,
+  };
   const R = geo.R * scale;
   const shot = await page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height } });
   const counts = await page.evaluate(
@@ -391,7 +400,10 @@ try {
   const page = () => teacher.page;
   const card = () => page().locator('article.variant-active-card');
   const reviseButton = () => card().locator('[data-item-revise-open]').getByRole('button', { name: '문항 수정하기' });
-  const stem = () => card().locator('.variant-exam-item .exam-stem').first();
+  // An old pad keeps the item above its ink. A fresh pad prints that same item under its canvas.
+  const activeExam = () => card().locator('.variant-exam-item, [data-practice-paper] .atx-pad-sheet .xs1');
+  const stem = () => activeExam().locator('.exam-stem, [data-sheet-part="stem"]');
+  const cardFigure = () => activeExam().locator('figure.ac-figure');
   const dialog = () => page().locator('dialog[data-item-revise-dialog]');
 
   await step('case opened at R on a desktop: 「문항 수정하기」 at the item card’s top right, no overflow', async () => {
@@ -403,16 +415,16 @@ try {
     check(m.modeSwitch && m.button.left >= m.modeSwitch.right - 1, 'on a desktop the button should come after the mode switch');
     await card().scrollIntoViewIfNeeded();
     const file = await save(page(), 'card-desktop-1440', { locator: card().locator('.variant-card-head') });
-    await saveRegion(page(), 'card-desktop-1440-item', card().locator('.variant-card-head'), card().locator('.variant-exam-item'));
+    await saveRegion(page(), 'card-desktop-1440-item', card().locator('.variant-card-head'), activeExam());
     return `${where}; ${file}`;
   });
 
   await step('the ring is white inside on screen (pixels of a screenshot of the card)', async () => {
-    const img = card().locator('.variant-exam-item figure.ac-figure img').first();
+    const img = cardFigure().locator('img');
     await img.waitFor();
     const px = await ringPixels(page(), img);
     const verdict = ringVerdict(px);
-    const file = await save(page(), 'ring-card-desktop', { locator: card().locator('.variant-exam-item figure.ac-figure').first() });
+    const file = await save(page(), 'ring-card-desktop', { locator: cardFigure() });
     return `${verdict}; the shaded path has ${px.geo.subpaths} subpaths (outline + hole); ${file}`;
   });
 
@@ -421,7 +433,7 @@ try {
     // same size, has to come out with its centre shaded.
     const gated = gateFigure(ringFigure(8));
     const url = svgDataUrl(sceneSvg(gated.scene));
-    const size = await card().locator('.variant-exam-item figure.ac-figure img').first().evaluate((el) => el.getBoundingClientRect().width);
+    const size = await cardFigure().locator('img').evaluate((el) => el.getBoundingClientRect().width);
     await page().evaluate(({ url, size }) => {
       const img = document.createElement('img');
       img.id = 'shared-renderer-control';
@@ -681,15 +693,20 @@ try {
     check(!saved.attempt?.strokes?.length && !saved.attempt?.selectedId, 'the old answer or ink is still saved');
     check(row.reflect_state.items[0].id === seeded.items[0].id && row.reflect_state.items[0].prompt === seeded.items[0].prompt, 'the other item changed');
     check(saved.answer?.canonical === '84.78', 'the new answer was not saved');
-    const file = await saveRegion(page(), 'card-after-replace', card().locator('.variant-card-head'), card().locator('.variant-exam-item'));
+    const file = await saveRegion(page(), 'card-after-replace', card().locator('.variant-card-head'), activeExam());
     return `card shows radius 6 with [3점], item 2 of 2 with the same id, no answer picked, pad ink gone, focus on 「문항 수정하기」, saved case updated; ${file}`;
   });
 
   await step('the replaced ring is white inside on screen too', async () => {
-    const img = card().locator('.variant-exam-item figure.ac-figure img').first();
+    const paper = card().locator('[data-practice-paper]');
+    if (await paper.count()) {
+      await paper.locator('.xs1[data-sheet-fonts="ok"] [data-sheet-part="fig"] img').waitFor();
+      check(await activeExam().count() === 1, 'the printed item appears twice');
+    }
+    const img = cardFigure().locator('img');
     const px = await ringPixels(page(), img);
     const verdict = ringVerdict(px);
-    const file = await save(page(), 'ring-after-replace', { locator: card().locator('.variant-exam-item figure.ac-figure').first() });
+    const file = await save(page(), 'ring-after-replace', { locator: cardFigure() });
     const ink = await card().locator('canvas').count();
     return `${verdict}; ${ink} pad canvas(es); ${file}`;
   });
@@ -765,7 +782,7 @@ try {
     await sleep(1500);
     await page().unroute('**/api/ai/redraw-figure');
     // What the card draws: the caption in the SVG's own <title> (the img's alt is the item's label).
-    const drawn = await card().locator('.variant-exam-item figure.ac-figure img').first().evaluate((el) => {
+    const drawn = await cardFigure().locator('img').evaluate((el) => {
       const b64 = (el.getAttribute('src') || '').split(',')[1] || '';
       const text = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
       return new DOMParser().parseFromString(text, 'image/svg+xml').querySelector('title')?.textContent || '';
@@ -815,6 +832,63 @@ try {
     await dialog().getByRole('button', { name: '닫기', exact: true }).click();
     await dialog().waitFor({ state: 'hidden' });
     return 'the editing tab opened with the item unchanged; after a hand edit the earlier revision is dropped with a note and 「바꾸기」 is held';
+  });
+
+  await step('a revision sends its drawing instructions on both repair attempts; closing keeps the original', async () => {
+    const teacherRequest = '안쪽 원을 비우고 반지름 표시는 오른쪽에 놓아 주세요.';
+    const before = await stem().innerText();
+    reviseAnswer = revisionSix({ figure: null, figureRepair: { errors: ['그림의 조건을 다시 확인해 주세요.'] } });
+    const repairs = [];
+    await page().route('**/api/ai/redraw-figure', async (route) => {
+      repairs.push(route.request().postDataJSON());
+      const result = repairs.length === 1 ? { figure: null, note: '다시 그려 주세요.' } : { figure: ringFigure(6) };
+      await route.fulfill({ json: { result, meta: META } });
+    });
+    await reviseButton().click();
+    await dialog().locator('textarea[name="reviseRequest"]').fill(teacherRequest);
+    await dialog().getByRole('button', { name: /수정안 만들기|다시 요청/ }).click();
+    const repaired = dialog().locator('[data-revise-side="revision"] figure.ac-figure img');
+    await repaired.waitFor();
+    check(repairs.length === 2, `expected two drawing attempts, got ${repairs.length}`);
+    for (const [i, body] of repairs.entries()) {
+      check(body.teacherRequest === teacherRequest, `drawing attempt ${i + 1} lost the instructions: ${JSON.stringify(body.teacherRequest)}`);
+    }
+    const verdict = ringVerdict(await ringPixels(page(), repaired));
+    await page().unroute('**/api/ai/redraw-figure');
+    await dialog().getByRole('button', { name: '닫기', exact: true }).click();
+    await dialog().waitFor({ state: 'hidden' });
+    check(await stem().innerText() === before, 'closing the repaired draft changed the card');
+    return `both attempts kept the teacher’s words; ${verdict}; the card is unchanged`;
+  });
+
+  await step('replacing with a figure-free revision removes the printed picture and the saved figure', async () => {
+    const text = '반지름이 6 cm, 3 cm인 두 원의 넓이의 차를 구하시오. 원주율은 3.14이다.';
+    reviseAnswer = revisionSix({ prompt: text, figure: null, figureText: '' });
+    await reviseButton().click();
+    await dialog().locator('textarea[name="reviseRequest"]').fill('그림을 빼고 수만 적어 주세요.');
+    await dialog().getByRole('button', { name: /수정안 만들기|다시 요청/ }).click();
+    const proposed = dialog().locator('[data-revise-side="revision"]');
+    await proposed.getByText(text, { exact: false }).first().waitFor();
+    check(await proposed.locator('figure.ac-figure img').count() === 0, 'the draft still displays the removed figure');
+    await dialog().getByRole('button', { name: '바꾸기', exact: true }).click();
+    await dialog().waitFor({ state: 'hidden' });
+    // Fixed printed lines can put a newline where the card put a space, or omit a
+    // line-end space from textContent. Compare every non-whitespace character.
+    const matchesStem = (actual) => actual.replace(/\s+/g, '').includes(text.replace(/\s+/g, ''));
+    await until(() => stem().innerText(), matchesStem, 'the card did not display the figure-free stem');
+    const paper = card().locator('[data-practice-paper]');
+    if (await paper.count()) {
+      const printed = paper.locator('.xs1[data-sheet-fonts="ok"] [data-sheet-part="stem"]');
+      await until(() => printed.innerText(), matchesStem, 'the paper did not print the figure-free stem');
+    }
+    check(await cardFigure().count() === 0, 'the new card still displays the removed figure');
+    const stored = await until(
+      () => stack.supabase.rows('cases', (r) => r.id === seeded.id)[0]?.reflect_state?.items?.[1],
+      (it) => it?.prompt === text,
+      'the figure-free item was not saved',
+    );
+    check(stored.figure === null, 'the removed figure is still stored');
+    return 'the revision, the replaced card and the saved item have no figure';
   });
 
   await step('no page errors', async () => {

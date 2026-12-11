@@ -695,6 +695,181 @@ input.sr-answer-input {
   min-width: 0;
 }
 
+/* ── 문제지 패드: 문항이 인쇄된 풀이 종이 (SHEET-CONTRACT 5.1, 5.5, 5.9, 5.10) ──────────────
+   Everything here matches only a pad section that prints (or is about to print) the item (.has-sheet-pad,
+   .sr-sheet-pad, the notices), or a page that holds one: blank paper keeps today's screen. */
+
+/* The pad's sticky tool strip stops under the page's own sticky stage tabs. */
+.sr-pad-section {
+  --atx-pad-sticky-top: var(--sr-sticky-top, 0px);
+}
+
+.sr-sheet-pad {
+  min-width: 0;
+}
+
+/* Before the paper is known: a stand-in of the sheet's size (5:3 pages, three of them) on the desk colour, so
+   the page does not jump when the sheet arrives. */
+.sr-paper-placeholder {
+  display: flex;
+  justify-content: center;
+  padding: 64px 0 66px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg, 14px);
+  background: #e9eef5;
+}
+
+.sr-paper-placeholder-sheet {
+  box-sizing: border-box;
+  width: min(100%, 560px);
+  aspect-ratio: 5 / 9;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: var(--spacing-8, 2rem) var(--spacing-3, 0.75rem) 0;
+  background: #ffffff;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+  word-break: keep-all;
+}
+
+.sr-sheet-note {
+  margin: 0;
+  padding: var(--spacing-2, 0.5rem) var(--spacing-3, 0.75rem);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+  background: var(--soft);
+  color: var(--accent-strong);
+  font-size: 0.86rem;
+  font-weight: 650;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.sr-sheet-note-text {
+  margin: 0;
+}
+
+.sr-sheet-changed,
+.sr-sheet-reload {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--spacing-2, 0.5rem);
+}
+
+.sr-sheet-changed {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.sr-sheet-changed-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  padding: 0 var(--spacing-3, 0.75rem);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--warn-line);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 750;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sr-sheet-changed-toggle:hover {
+  background: var(--surface-subtle);
+}
+
+.sr-sheet-changed-body {
+  align-self: stretch;
+  min-width: 0;
+  max-height: 46dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--spacing-3, 0.75rem);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 400;
+}
+
+/* Marks only (5.5): ① ② ③ ④ ⑤ under 「답 고르기」; the choice texts are on the paper. */
+.sr-marks {
+  min-width: 0;
+}
+
+/* Phones and narrow windows (5.1): the pad of a sheet runs from edge to edge of the screen. Its side margins
+   are minus the paddings and borders around it (page, receipt paper, pad section), so `cssW` is the screen's
+   width; those paddings are pinned here to the values the page already has, so nothing else moves. */
+@media (max-width: 600px) {
+  .public-receipt-page.has-live-pad.has-sheet-pad {
+    --sr-edge-page-left: max(var(--spacing-3, 0.75rem), env(safe-area-inset-left, 0px));
+    --sr-edge-page-right: max(var(--spacing-3, 0.75rem), env(safe-area-inset-right, 0px));
+    --sr-edge-paper: 20px;
+    --sr-edge-section: var(--spacing-2, 0.5rem);
+    padding-left: var(--sr-edge-page-left);
+    padding-right: var(--sr-edge-page-right);
+  }
+
+  .public-receipt-page.has-sheet-pad .receipt-paper.has-live-pad {
+    padding-left: var(--sr-edge-paper);
+    padding-right: var(--sr-edge-paper);
+  }
+
+  .public-receipt-page.has-sheet-pad .live-pad-section.sr-pad-section.has-sheet-pad {
+    padding: var(--sr-edge-section);
+  }
+
+  /* 1 px for the receipt paper's border and 1 px for the pad section's. */
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad {
+    margin-left: calc(-1 * (var(--sr-edge-page-left) + var(--sr-edge-paper) + var(--sr-edge-section) + 2px));
+    margin-right: calc(-1 * (var(--sr-edge-page-right) + var(--sr-edge-paper) + var(--sr-edge-section) + 2px));
+  }
+
+  /* With two pads the answer bar sticks to the bottom of its section: as wide as the paper above it, like the
+     fixed bar of a single pad, so no ink shows beside it. */
+  .public-receipt-page.has-sheet-pad .sr-pad-section.has-sheet-pad .live-answer-box.sr-answer-bar.is-sticky-dock {
+    margin: 0 calc(-1 * (var(--sr-edge-page-right) + var(--sr-edge-paper) + var(--sr-edge-section) + 2px))
+      calc(-1 * var(--sr-edge-section))
+      calc(-1 * (var(--sr-edge-page-left) + var(--sr-edge-paper) + var(--sr-edge-section) + 2px));
+    padding-left: max(var(--spacing-3, 0.75rem), env(safe-area-inset-left, 0px));
+    padding-right: max(var(--spacing-3, 0.75rem), env(safe-area-inset-right, 0px));
+    border-radius: 0;
+  }
+
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad .atx-pad,
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad .sr-paper-placeholder {
+    border-left-width: 0;
+    border-right-width: 0;
+    border-radius: 0;
+  }
+
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad .atx-pad[data-sheet] .atx-pad-stage,
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad .atx-pad[data-sheet] .atx-pad-stage:last-child,
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad .atx-pad[data-sheet] .atx-pad-footer {
+    border-radius: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .public-receipt-page.has-live-pad.has-sheet-pad {
+    --sr-edge-page-left: max(var(--spacing-2, 0.5rem), env(safe-area-inset-left, 0px));
+    --sr-edge-page-right: max(var(--spacing-2, 0.5rem), env(safe-area-inset-right, 0px));
+    --sr-edge-paper: 12px;
+  }
+}
+
 @media print {
   .sr-stage-tabs-shell,
   .sr-problem-dock,
@@ -702,5 +877,19 @@ input.sr-answer-input {
   .sr-simple-pad-toggle,
   .live-answer-box.sr-answer-bar {
     display: none !important;
+  }
+
+  /* A sheet pad prints paper, item and ink (1.5); waiting lines and buttons stay off the paper. */
+  .sr-sheet-preparing,
+  .sr-paper-placeholder,
+  .sr-sheet-changed-toggle,
+  .sr-sheet-changed-body,
+  .sr-sheet-reload button {
+    display: none !important;
+  }
+
+  .public-receipt-page.has-sheet-pad .sr-sheet-pad {
+    margin-left: 0;
+    margin-right: 0;
   }
 }

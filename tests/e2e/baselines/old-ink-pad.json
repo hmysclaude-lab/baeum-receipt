@@ -1,0 +1,95 @@
+{
+  "commit": "d9b16ce",
+  "item": "reconstructed",
+  "pages": 1,
+  "studentLabel": "8번",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "deviceScaleFactor": 3,
+  "hasTouch": true,
+  "isMobile": true,
+  "outside": "block",
+  "canvasCss": {
+    "width": 328,
+    "height": 439
+  },
+  "canvasBacking": {
+    "width": 984,
+    "height": 1317
+  },
+  "dpr": 3,
+  "pngBytes": 67444,
+  "pngSha256": "30c724162d78c7b626bdf6f9cab0f45b0acb7c1808841c12e74e8f817b20cbfd",
+  "rgbaSha256": "f32ac9382d1a2f6f2c66cb9d0cffa9fd7c561891e1ae1b90849ed67d70e6d2c4",
+  "deterministicVerified": true,
+  "strokes": [
+    {
+      "id": "old-baseline-s1",
+      "tool": "pen",
+      "color": "#1e1e1e",
+      "width": 4,
+      "author": "student",
+      "t0": 1700000000000,
+      "t1": 1700000000400,
+      "points": [
+        {
+          "x": 180,
+          "y": 160
+        },
+        {
+          "x": 420,
+          "y": 220
+        },
+        {
+          "x": 720,
+          "y": 180
+        }
+      ]
+    },
+    {
+      "id": "old-baseline-s2",
+      "tool": "pen",
+      "color": "#1971c2",
+      "width": 4,
+      "author": "student",
+      "t0": 1700000001000,
+      "t1": 1700000001400,
+      "points": [
+        {
+          "x": 200,
+          "y": 320
+        },
+        {
+          "x": 500,
+          "y": 380
+        },
+        {
+          "x": 800,
+          "y": 320
+        }
+      ]
+    },
+    {
+      "id": "old-baseline-t1",
+      "tool": "pen",
+      "color": "#e03131",
+      "width": 4,
+      "author": "teacher",
+      "t0": 1700000002000,
+      "t1": 1700000002400,
+      "points": [
+        {
+          "x": 220,
+          "y": 440
+        },
+        {
+          "x": 780,
+          "y": 440
+        }
+      ]
+    }
+  ],
+  "capturedAt": "2026-12-10T23:54:25.956Z"
+}

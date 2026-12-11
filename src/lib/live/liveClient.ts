@@ -27,9 +27,11 @@ const FALLBACK_POLL_MS = 3_000;
 
 /**
  * Messages worth keeping while offline (cursor moves are not). Edit ops are also owned by the hook's pending
- * list, which re-sends anything unacknowledged after each `hello`; ops are idempotent on the server.
+ * list, which re-sends anything unacknowledged after each `hello`; ops are idempotent on the server. A sheet
+ * proposal is too (the room answers a repeated one with the sheet it already decided), and it has to be queueable
+ * to travel over the HTTP fallback at all.
  */
-const QUEUEABLE = new Set<ClientMsg['t']>(['op', 'answer', 'submit', 'verdict', 'reveal']);
+const QUEUEABLE = new Set<ClientMsg['t']>(['op', 'sheet', 'answer', 'submit', 'verdict', 'reveal']);
 
 export class LiveClient {
   private ws: WebSocket | null = null;

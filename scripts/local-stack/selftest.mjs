@@ -191,6 +191,26 @@ try {
     return '404 for the student, receipt_solutions row gone';
   });
 
+  await check('pretend PostgREST answers GET /rest/v1/receipts?id=eq.<id>&select=serial_no,snapshot', async () => {
+    const receipt = await h.issueReceiptByApi(stack, session, { item: variantItem() });
+    const q = `/rest/v1/receipts?id=eq.${encodeURIComponent(receipt.id)}&select=serial_no,snapshot`;
+    const res = await fetch(`${stack.supabaseUrl}${q}`, {
+      headers: { apikey: stack.keys.service, Authorization: `Bearer ${stack.keys.service}` },
+    });
+    expect(res.ok, `service select answered ${res.status}`);
+    const rows = await res.json();
+    expect(Array.isArray(rows) && rows.length === 1, `expected 1 row, got ${JSON.stringify(rows).slice(0, 200)}`);
+    expect(Object.keys(rows[0]).sort().join(',') === 'serial_no,snapshot', `unexpected keys: ${Object.keys(rows[0]).join(',')}`);
+    expect(rows[0].serial_no === receipt.row.serial_no && Boolean(rows[0].snapshot?.reconstructedItem?.prompt), 'serial_no or snapshot missing');
+    const missing = await fetch(`${stack.supabaseUrl}/rest/v1/receipts?id=eq.${crypto.randomUUID()}&select=serial_no,snapshot`, {
+      headers: { apikey: stack.keys.service, Authorization: `Bearer ${stack.keys.service}` },
+    });
+    expect(missing.ok && (await missing.json()).length === 0, 'unknown receipt id did not return []');
+    const anon = await fetch(`${stack.supabaseUrl}${q}`, { headers: { apikey: stack.keys.anon } });
+    expect(anon.ok && (await anon.json()).length === 0, 'anon key could read receipts');
+    return `serial ${rows[0].serial_no}, exact columns serial_no,snapshot`;
+  });
+
   await check('practice sign-in in a browser: 「Google 로그인」 → account chooser → signed in', async () => {
     browser = await h.launchBrowser();
     const visitor = await h.newStudentContext(stack, browser, { viewport: h.VIEWPORTS.desktop, label: 'visitor', outside: 'block' });

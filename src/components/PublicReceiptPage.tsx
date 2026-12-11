@@ -8,6 +8,9 @@ import type { LiveItemKey } from '../lib/live/protocol.ts';
 import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
 import { useLiveSolution } from '../lib/live/useLiveSolution.ts';
 import type { PublicAtiInfo } from '../lib/atiApi.ts';
+import { sheetItemFromSnapshot } from '../lib/sheet/item.ts';
+import type { SheetItem } from '../lib/sheet/types.ts';
+import { useLivePadSheet, type PadPaper } from '../lib/sheet/usePadSheet.ts';
 import {
   fetchPublicReceipt,
   updatePublicReceiptChecks,
@@ -15,7 +18,7 @@ import {
 } from '../lib/api.ts';
 import { HStepsIcon, type HStepsIconKey } from './HStepsIcon.tsx';
 import { ReceiptPaperContent } from './ReceiptModal.tsx';
-import { StudentSolutionPad } from './live/StudentSolutionPad.tsx';
+import { StudentSolutionPad, isSheetLayoutMode } from './live/StudentSolutionPad.tsx';
 import { connectionChipInfo } from './live/liveStatus.ts';
 import '../styles/live.css';
 import '../styles/student-receipt.css';
@@ -75,6 +78,41 @@ function normalizeAtiInfo(raw: unknown): PublicAtiInfo | null {
   return { status: rec.status, items };
 }
 
+/** How long a paper placeholder stands alone before the receipt shows the item above it (SHEET-CONTRACT 5.10). */
+export const PAPER_PLACEHOLDER_ITEM_MS = 1500;
+
+/** The pad shows a placeholder for its paper: before the first hello, or while its own sheet is being laid out. */
+export function paperIsPlaceholder(paper: PadPaper): boolean {
+  return paper.mode === 'loading' || (paper.mode === 'preparing' && !paper.sheet);
+}
+
+/**
+ * Whether the receipt leaves a slot's exam item out (SHEET-CONTRACT 5.1): only while the pad body is on screen
+ * and its paper prints the item (a sheet, or the draft being proposed). While a placeholder stands in for the
+ * paper the item stays out for 1.5 s and then comes back above it, so a slow connection can still read the
+ * problem. Blank paper and the refresh line keep the item where it is today.
+ */
+export function receiptLeavesItemOut(paper: PadPaper, bodyShown: boolean, placeholderSlow: boolean): boolean {
+  if (!bodyShown) return false;
+  if (paper.mode === 'sheet' || paper.mode === 'preparing') return paper.sheet ? true : !placeholderSlow;
+  if (paper.mode === 'loading') return !placeholderSlow;
+  return false;
+}
+
+/**
+ * What a slot of this receipt prints (`useLivePadSheet`'s source): undefined while the receipt is not loaded,
+ * null when the slot is not one of its pads or has no item. The room prints its own copy from the same snapshot.
+ */
+function sheetSourceFor(
+  snapshot: ReceiptSnapshot | null,
+  slot: LiveItemKey,
+  liveItems: readonly LiveItemKey[],
+): SheetItem | null | undefined {
+  if (!snapshot) return undefined;
+  if (!liveItems.includes(slot)) return null;
+  return sheetItemFromSnapshot(snapshot, slot);
+}
+
 function resolveSiblingHref(sib: PublicReceiptSibling): string {
   const isLegacyHex = /^[a-f0-9]{32}$/i.test(sib.token);
   const fallback = isLegacyHex ? `/r/${encodeURIComponent(sib.token)}` : `/${encodeURIComponent(sib.token)}`;
@@ -102,6 +140,9 @@ export function PublicReceiptPage({ token }: { token: string }) {
   const [liveReconnecting, setLiveReconnecting] = useState(false);
   const [stageTabsHeight, setStageTabsHeight] = useState(0);
   const [dockHeight, setDockHeight] = useState(0);
+  /** Per slot, whether its pad body is on screen (reported by the pad); a pad that has not said is. */
+  const [padBodyShown, setPadBodyShown] = useState<Partial<Record<LiveItemKey, boolean>>>({});
+  const [placeholderSlow, setPlaceholderSlow] = useState(false);
 
   const stageTabsShellRef = useRef<HTMLDivElement | null>(null);
   const activeTabRef = useRef<HTMLAnchorElement | null>(null);
@@ -257,6 +298,33 @@ export function PublicReceiptPage({ token }: { token: string }) {
   );
   const hasLivePad = Boolean(liveInfo && liveItems.length > 0);
   const hasStageTabs = siblings.length > 0;
+
+  // The paper of each pad (SHEET-CONTRACT 4.3, 5.1): one call per slot, passed down to the pad.
+  const problemSource = useMemo(() => sheetSourceFor(snapshot, 'problem', liveItems), [snapshot, liveItems]);
+  const reconstructedSource = useMemo(
+    () => sheetSourceFor(snapshot, 'reconstructed', liveItems),
+    [snapshot, liveItems],
+  );
+  const problemPaper = useLivePadSheet(live, 'problem', problemSource);
+  const reconstructedPaper = useLivePadSheet(live, 'reconstructed', reconstructedSource);
+  const papers: Readonly<Record<LiveItemKey, PadPaper>> = { problem: problemPaper, reconstructed: reconstructedPaper };
+
+  const bodyShownHandlers = useMemo(() => {
+    const handler = (item: LiveItemKey) => (shown: boolean) =>
+      setPadBodyShown((prev) => (prev[item] === shown ? prev : { ...prev, [item]: shown }));
+    return { problem: handler('problem'), reconstructed: handler('reconstructed') } as const;
+  }, []);
+
+  // A placeholder that lasts longer than 1.5 s brings the item back above it (5.10).
+  const waitingForPaper = hasLivePad && liveItems.some((item) => paperIsPlaceholder(papers[item]));
+  useEffect(() => {
+    if (!waitingForPaper) {
+      setPlaceholderSlow(false);
+      return;
+    }
+    const id = setTimeout(() => setPlaceholderSlow(true), PAPER_PLACEHOLDER_ITEM_MS);
+    return () => clearTimeout(id);
+  }, [waitingForPaper]);
   const hasAnyAti = Boolean(atiInfo && liveItems.some((item) => atiInfo.items.includes(item)));
 
   // Compute live progress status for the current tab once live state has hydrated
@@ -323,6 +391,13 @@ export function PublicReceiptPage({ token }: { token: string }) {
   }
 
   const shortCode = /^[23456789A-HJ-NP-Z]{6}$/i.test(token) ? token.toUpperCase() : null;
+  const sheetSlots: Partial<Record<LiveItemKey, boolean>> = {};
+  if (hasLivePad) {
+    for (const item of liveItems) {
+      if (receiptLeavesItemOut(papers[item], padBodyShown[item] ?? true, placeholderSlow)) sheetSlots[item] = true;
+    }
+  }
+  const hasSheetPad = hasLivePad && liveItems.some((item) => isSheetLayoutMode(papers[item].mode));
   const chip = connectionChipInfo(live.status);
   const singleDocked = liveItems.length === 1;
   const pageStyle = {
@@ -332,7 +407,9 @@ export function PublicReceiptPage({ token }: { token: string }) {
 
   return (
     <main
-      className={`public-receipt-page${hasLivePad ? ' has-live-pad' : ''}${hasStageTabs ? ' has-stage-tabs' : ''}`}
+      className={`public-receipt-page${hasLivePad ? ' has-live-pad' : ''}${hasStageTabs ? ' has-stage-tabs' : ''}${
+        hasSheetPad ? ' has-sheet-pad' : ''
+      }`}
       style={pageStyle}
     >
       {hasStageTabs && (
@@ -434,6 +511,7 @@ export function PublicReceiptPage({ token }: { token: string }) {
         interactiveChecks={checks}
         onToggleCheck={toggleCheck}
         hasLivePad={hasLivePad}
+        sheetSlots={sheetSlots}
         renderItemPad={
           hasLivePad
             ? (item) => {
@@ -468,6 +546,8 @@ export function PublicReceiptPage({ token }: { token: string }) {
                     atiToken={itemHasAti ? token : undefined}
                     atiStatus={itemHasAti ? atiInfo?.status : undefined}
                     onAtiNavigate={itemHasAti ? handleAtiNavigate : undefined}
+                    paper={papers[item]}
+                    onBodyShownChange={bodyShownHandlers[item]}
                   />
                 );
               }

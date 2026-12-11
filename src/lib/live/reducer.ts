@@ -135,7 +135,13 @@ export function roomViewForRole(state: LiveRoomState, role: LiveRole): LiveRoomS
   for (const [k, v] of Object.entries(state.items) as Array<[LiveItemKey, LiveItemState]>) {
     items[k] = itemViewForRole(v, role, state.revealAnswers);
   }
-  return { items, revealAnswers: state.revealAnswers };
+  // The printed item is the same for both roles: it never holds an answer, a hint or an explanation.
+  return {
+    items,
+    revealAnswers: state.revealAnswers,
+    ...(state.sheets ? { sheets: state.sheets } : {}),
+    ...(state.sheetOpen ? { sheetOpen: state.sheetOpen } : {}),
+  };
 }
 
 /* ------------------------------------------------------------------ pad diff */

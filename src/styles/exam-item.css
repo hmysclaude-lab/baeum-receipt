@@ -193,6 +193,84 @@
   cursor: default;
 }
 
+/* Marks only (a sheet pad prints the choice texts on the paper): round ①~⑤ buttons are the answer, ink on the
+   printed choices is not. 44 px, so five marks fit a 360-px phone with room to spare. */
+.exam-marks {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.exam-marks-label {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--ink, #1e2638);
+}
+.exam-marks-help {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--muted, #5b6474);
+}
+.exam-marks-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-top: 0.15rem;
+}
+.exam-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1.5px solid #c8ced8;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--exam-ink);
+  font-family: var(--exam-font);
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.exam-mark:hover:not(:disabled) {
+  border-color: var(--exam-pick);
+}
+.exam-mark:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--exam-pick) 45%, transparent);
+  outline-offset: 2px;
+}
+.exam-mark.is-picked {
+  border-color: var(--exam-pick);
+  background: var(--exam-pick);
+  color: #fff;
+}
+.exam-mark.is-correct {
+  border-color: var(--exam-ok);
+  background: color-mix(in srgb, var(--exam-ok) 14%, #fff);
+  color: var(--exam-ok);
+}
+.exam-mark.is-wrong {
+  border-color: var(--exam-bad);
+  background: color-mix(in srgb, var(--exam-bad) 12%, #fff);
+  color: var(--exam-bad);
+}
+.exam-mark.is-picked.is-correct {
+  background: var(--exam-ok);
+  color: #fff;
+}
+.exam-mark.is-picked.is-wrong {
+  background: var(--exam-bad);
+  color: #fff;
+}
+.exam-mark:disabled {
+  cursor: default;
+}
+
 @media (max-width: 599px) {
   .exam-item {
     font-size: 1rem;
@@ -215,6 +293,9 @@
     background: transparent !important;
     min-height: 0;
     padding: 0;
+  }
+  .exam-marks-help {
+    display: none;
   }
 }
 

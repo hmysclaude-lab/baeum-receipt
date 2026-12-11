@@ -17,10 +17,11 @@
   "dependencies": {
     "@astryxdesign/core": "0.7.17",
     "@astryxdesign/theme-neutral": "0.7.17",
+    "@fontsource/noto-serif-kr": "5.3.2",
     "@supabase/supabase-js": "^2.49.4",
     "cropperjs": "^1.6.2",
     "html2canvas": "^1.4.1",
-    "katex": "^0.16.21",
+    "katex": "0.16.47",
     "lucide-react": "^0.475.0",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",

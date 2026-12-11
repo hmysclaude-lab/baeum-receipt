@@ -1,5 +1,7 @@
 import { getAccessToken } from './supabase.ts';
 import type { ClientMsg, LiveItemKey, LiveLogEntry, LiveRoomState, ServerMsg } from './live/protocol.ts';
+import type { SheetItem } from './sheet/types.ts';
+import { readRoomState } from './live/sheetClient.ts';
 
 /**
  * REST side of live solutions (teacher inbox, workspace + replay log, tickets; student HTTP fallback).
@@ -45,6 +47,12 @@ export interface LiveWorkspace {
   state: LiveRoomState;
   /** Append-only edit history for replay (`buildReplay`). */
   log: LiveLogEntry[];
+  /**
+   * What this receipt prints on a sheet, per pad slot: the item built from the receipt's whitelisted snapshot,
+   * exactly as the room builds its own copy (`source` of `useLivePadSheet` for the teacher; a slot without an item
+   * is missing). The printed sheet itself is `state.sheets[slot]`, which can differ (contract 5.2, 5.10).
+   */
+  sheetItems?: Partial<Record<LiveItemKey, SheetItem>>;
 }
 
 export class LiveApiError extends Error {
@@ -82,9 +90,10 @@ export async function fetchSubmissions(): Promise<SubmissionSummary[]> {
   return res.items || [];
 }
 
-/** Full state + replay log of one receipt, for the teacher view. */
-export function fetchLiveWorkspace(receiptId: string): Promise<LiveWorkspace> {
-  return call<LiveWorkspace>(`/api/receipts/${encodeURIComponent(receiptId)}/live/workspace`);
+/** Full state + replay log of one receipt, for the teacher view. Its sheets are sanitized as the socket's are. */
+export async function fetchLiveWorkspace(receiptId: string): Promise<LiveWorkspace> {
+  const ws = await call<LiveWorkspace>(`/api/receipts/${encodeURIComponent(receiptId)}/live/workspace`);
+  return ws.state && typeof ws.state === 'object' ? { ...ws, state: readRoomState(ws.state) } : ws;
 }
 
 /** Short-lived (60 s) WebSocket URL for the teacher to join a receipt's room. */

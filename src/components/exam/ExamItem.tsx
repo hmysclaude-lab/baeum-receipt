@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import type { ExamBox, ExamPoints } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
 import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
@@ -138,11 +138,55 @@ export interface ExamChoicesProps {
   disabled?: boolean;
   /** Accessible name of the group. */
   label?: string;
+  /**
+   * Marks only (① ② ③ ④ ⑤), for a pad whose sheet already prints the choice texts (contract 5.5): round 44-px
+   * buttons named 「1번」…, under the visible label, with a line saying that ink on the paper is not the answer.
+   */
+  marksOnly?: boolean;
 }
 
+/** Under the marks-only answer control: the answer is chosen here, never by ink on the printed choices. */
+export const MARKS_ONLY_HELP = '답은 여기서 골라 주세요. 문제지 위에 표시한 것은 필기로만 남아요.';
+
 /** ①~⑤ the student or teacher picks (radio group), laid out like the printed ones. */
-export function ExamChoices({ choices, selectedId, onSelect, correctId, wrongId, disabled, label = '답 고르기' }: ExamChoicesProps) {
+export function ExamChoices({ choices, selectedId, onSelect, correctId, wrongId, disabled, label = '답 고르기', marksOnly }: ExamChoicesProps) {
+  const ids = useId();
   if (!choices.length) return null;
+  if (marksOnly) {
+    const labelId = `${ids}-label`;
+    const helpId = `${ids}-help`;
+    return (
+      <div className="exam-marks">
+        <p className="exam-marks-label" id={labelId}>
+          {label}
+        </p>
+        <p className="exam-marks-help" id={helpId}>
+          {MARKS_ONLY_HELP}
+        </p>
+        <div className="exam-marks-row" role="radiogroup" aria-labelledby={labelId} aria-describedby={helpId}>
+          {choices.map((c, i) => {
+            const picked = selectedId === c.id;
+            const state = correctId === c.id ? ' is-correct' : wrongId === c.id ? ' is-wrong' : '';
+            return (
+              <button
+                key={c.id || i}
+                type="button"
+                role="radio"
+                aria-checked={picked}
+                aria-label={`${i + 1}번`}
+                data-choice-id={c.id}
+                className={`exam-mark${picked ? ' is-picked' : ''}${state}`}
+                disabled={disabled || !onSelect}
+                onClick={() => onSelect?.(c.id)}
+              >
+                <span aria-hidden="true">{choiceMark(i)}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
   return (
     <div className={`exam-choices exam-choices--${choiceLayout(choices)} is-interactive`} role="radiogroup" aria-label={label}>
       {choices.map((c, i) => {

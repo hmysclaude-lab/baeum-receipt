@@ -11,6 +11,7 @@ import {
   type ReceiptAnswerKey,
   type ReceiptSibling,
 } from '../../src/lib/live/protocol.ts';
+import type { SheetItem } from '../../src/lib/sheet/types.ts';
 
 /**
  * Live solution routes. The Worker authenticates (receipt token for students, short-lived ticket for teachers),
@@ -20,7 +21,7 @@ import {
  *          POST /api/public/receipts/:token/live   (HTTP fallback batch)
  * Teacher  POST /api/receipts/:id/live/ticket      → { wsUrl }
  *          GET  /api/receipts/:id/live?ticket=…    (WebSocket)
- *          GET  /api/receipts/:id/live/workspace   → state + replay log
+ *          GET  /api/receipts/:id/live/workspace   → state + replay log + what each pad's sheet prints
  *          GET  /api/receipts/submissions          → inbox
  */
 
@@ -371,8 +372,15 @@ export async function handleTeacherLiveRoute(
   env: WorkerEnv,
   user: AuthUser,
   subpath: string,
-  /** `atiUrlFor`: ATIMATH dashboard address of a receipt's pad slot, when that slot has an ATIMATH slide. */
-  opts: { atiUrlFor?: (row: LiveReceiptRow, slot: LiveItemKey) => string | undefined } = {},
+  opts: {
+    /** ATIMATH dashboard address of a receipt's pad slot, when that slot has an ATIMATH slide. */
+    atiUrlFor?: (row: LiveReceiptRow, slot: LiveItemKey) => string | undefined;
+    /**
+     * What a receipt prints on each pad's sheet, from its whitelisted snapshot (worker/routes/receipts.ts passes
+     * it, so this file does not import that one). With it the workspace answer carries `sheetItems`.
+     */
+    sheetItemsFor?: (row: LiveReceiptRow) => Partial<Record<LiveItemKey, SheetItem>>;
+  } = {},
 ): Promise<Response | null> {
   if (subpath === '/submissions' && request.method === 'GET') return listSubmissions(env, user.id, opts.atiUrlFor);
 
@@ -408,6 +416,17 @@ export async function handleTeacherLiveRoute(
     const res = await callRoom(env, row, '/workspace');
     if (!res.ok) return jsonResponse({ error: '풀이 기록을 불러오지 못했습니다.' }, 502, NO_STORE);
     const data = (await res.json()) as { state: unknown; log: unknown };
+    // Only the pads of this receipt, and every one of them, so a missing slot means "no item" to the screen.
+    let sheetItems: Partial<Record<LiveItemKey, SheetItem>> | undefined;
+    if (opts.sheetItemsFor) {
+      sheetItems = {};
+      try {
+        const all = opts.sheetItemsFor(row);
+        for (const slot of meta.items) if (all[slot]) sheetItems[slot] = all[slot];
+      } catch (err) {
+        console.error('live_sheet_items_failed', err);
+      }
+    }
     return jsonResponse(
       {
         receiptId,
@@ -417,6 +436,7 @@ export async function handleTeacherLiveRoute(
         items: meta.items,
         state: data.state,
         log: data.log,
+        ...(sheetItems ? { sheetItems } : {}),
       },
       200,
       NO_STORE,

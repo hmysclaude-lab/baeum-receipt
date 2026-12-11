@@ -7,6 +7,7 @@ import {
   Link2,
   Lock,
   PenTool,
+  RefreshCw,
   XCircle,
 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
@@ -15,8 +16,8 @@ import { Button } from '@astryxdesign/core/Button';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { Switch } from '@astryxdesign/core/Switch';
 import { useMediaQuery } from '@astryxdesign/core/hooks';
-import { emptyItemState, type LiveItemKey } from '../../lib/live/protocol.ts';
-import { useLiveSolution } from '../../lib/live/useLiveSolution.ts';
+import { emptyItemState, type LiveItemKey, type StudentAnswer } from '../../lib/live/protocol.ts';
+import { useLiveSolution, type LiveSolutionApi } from '../../lib/live/useLiveSolution.ts';
 import {
   fetchLiveWorkspace,
   patchReceiptLive,
@@ -24,6 +25,9 @@ import {
   type SubmissionSummary,
 } from '../../lib/liveApi.ts';
 import { revokeShareableReceipt } from '../../lib/api.ts';
+import type { SheetNote } from '../../lib/sheet/types.ts';
+import { useLivePadSheet } from '../../lib/sheet/usePadSheet.ts';
+import { choiceMark } from '../exam/ExamItem.tsx';
 import { VariantScratchpadCanvas } from '../hsteps/VariantScratchpadCanvas.tsx';
 import { MathText } from '../MathText.tsx';
 import { AtiButton } from '../AtiButton.tsx';
@@ -39,6 +43,47 @@ import '../../styles/live.css';
 const TEACHER_PEN_RED = '#e03131';
 const ATI_DASHBOARD_HINT_KEY = 'baeum_ati_dashboard_hint_seen_v1';
 const ATI_HINT_EVENT = 'baeum:ati-dashboard-hint-seen';
+
+/** Texts of the teacher's pads when the item is printed on the paper (SHEET-CONTRACT 5.2, 5.10), for the screen and its tests. */
+export const TEACHER_SHEET_TEXT = Object.freeze({
+  loading: '풀이 종이를 준비하고 있어요',
+  preparing: '문제지를 준비하고 있어요. 곧 쓸 수 있어요.',
+  changed: '이 종이에는 처음 발급한 문항이 인쇄되어 있어요.',
+  reload: '새 문제지를 보려면 화면을 새로 고쳐 주세요.',
+  reloadButton: '새로 고침',
+});
+
+/** File name (without extension) of 「그림으로 저장」 on a teacher pad: `<학생> <핵심 문제|재구성 문항> 풀이` (5.2). */
+export function teacherSheetExportName(studentLabel: string, item: LiveItemKey): string {
+  return `${studentLabel.trim() || '학생'} ${liveItemLabel(item)} 풀이`;
+}
+
+/**
+ * 「학생 답」: the mark and the text of the chosen choice (`③ 12`) when a list of the printed choices knows its id
+ * (give the sheet on the paper first, then the receipt's item: the student picked from the paper's marks), else
+ * `선택지 (id)` as before; then a written answer. Empty when there is no answer.
+ */
+export function studentAnswerText(
+  answer: StudentAnswer | null | undefined,
+  ...choiceLists: Array<ReadonlyArray<{ id: string; text: string }> | null | undefined>
+): string {
+  if (!answer) return '';
+  const parts: string[] = [];
+  if (answer.choiceId) {
+    let chosen = `선택지 (${answer.choiceId})`;
+    for (const list of choiceLists) {
+      if (!Array.isArray(list)) continue;
+      const index = list.findIndex((c) => c?.id === answer.choiceId);
+      if (index < 0) continue;
+      const text = typeof list[index].text === 'string' ? list[index].text.trim() : '';
+      chosen = `${choiceMark(index)} ${text}`.trim();
+      break;
+    }
+    parts.push(chosen);
+  }
+  if (answer.text?.trim()) parts.push(answer.text.trim());
+  return parts.join(' · ');
+}
 
 export function readAtiDashboardHintSeen(): boolean {
   try {
@@ -371,174 +416,22 @@ export function TeacherLiveView({
       )}
 
       <div className="teacher-live-items">
-        {items.map((itemKey) => {
-          const itemState =
-            live.state?.items[itemKey] ?? workspace?.state.items[itemKey] ?? emptyItemState();
-          const strokes = live.state ? live.strokesOf(itemKey) : itemState.strokes;
-          const pages = live.state ? live.pagesOf(itemKey) : itemState.pages;
-          const remoteCursors = live.cursors.filter((c) => c.item === itemKey);
-          const writingNow = isRecentlyWriting(itemState.lastStudentAt, nowTick);
-          const atiUrl = atiUrlByItem.get(itemKey);
-
-          const answerText = (() => {
-            if (!itemState.answer) return '';
-            const parts: string[] = [];
-            if (itemState.answer.choiceId) parts.push(`선택지 (${itemState.answer.choiceId})`);
-            if (itemState.answer.text?.trim()) parts.push(itemState.answer.text.trim());
-            return parts.join(' · ');
-          })();
-
-          return (
-            <article
-              key={itemKey}
-              className="card teacher-live-item-card"
-              data-live-item={itemKey}
-            >
-              <div className="teacher-live-item-head">
-                <div className="teacher-live-item-title">
-                  {mode === 'live' ? (
-                    <PenTool size={17} color="var(--accent)" aria-hidden="true" />
-                  ) : (
-                    <History size={17} color="var(--accent)" aria-hidden="true" />
-                  )}
-                  <h2>{liveItemLabel(itemKey)}</h2>
-                  {itemKey === 'problem' && sharedNoteLabel && (
-                    <span className="shared-note-pill is-compact">
-                      <Link2 size={12} aria-hidden="true" />
-                      <span>{sharedNoteLabel}</span>
-                    </span>
-                  )}
-                  {atiUrl && <AtiTag />}
-                  {writingNow && <Badge label="작성 중" variant="info" />}
-                  {itemState.submitCount > 0 ? (
-                    <Badge
-                      label={`제출 ${itemState.submitCount}회${itemState.submittedAt ? ` · ${formatShortTime(itemState.submittedAt)}` : ''}`}
-                      variant="success"
-                    />
-                  ) : (
-                    <Badge label="미제출" variant="neutral" />
-                  )}
-                </div>
-                {atiUrl && (
-                  <div className="teacher-live-item-actions">
-                    <AtiButton
-                      label="탐구에서 보기"
-                      size="compact"
-                      href={atiUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      ariaLabel={`${liveItemLabel(itemKey)} ATIMATH 탐구에서 보기 (새 탭)`}
-                      dataItem={itemKey}
-                      onClick={dismissAtiHint}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* 학생 답 · 자동 채점 · 정답 · 교사 ○/✕ 판정 */}
-              <div className="teacher-grading-strip">
-                <div className="teacher-answer-summary">
-                  <div className="teacher-answer-field">
-                    <span className="teacher-field-kicker">학생 답</span>
-                    <div className="teacher-answer-val">
-                      {answerText ? <MathText text={answerText} /> : <span className="hint">미입력</span>}
-                    </div>
-                  </div>
-
-                  <div className="teacher-answer-field">
-                    <span className="teacher-field-kicker">자동 채점</span>
-                    <div className="teacher-answer-val">
-                      {itemState.result?.correct === true ? (
-                        <Badge label="○ 정답" variant="success" />
-                      ) : itemState.result?.correct === false ? (
-                        <Badge label="✕ 오답" variant="error" />
-                      ) : itemState.submitCount > 0 ? (
-                        <Badge label="교사 확인 필요" variant="warning" />
-                      ) : (
-                        <span className="hint">제출 전</span>
-                      )}
-                    </div>
-                  </div>
-
-                  {itemState.result?.expected && (
-                    <div className="teacher-answer-field">
-                      <span className="teacher-field-kicker">정답</span>
-                      <div className="teacher-answer-val">
-                        <MathText text={itemState.result.expected} />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="teacher-verdict-group" role="group" aria-label={`${liveItemLabel(itemKey)} 교사 판정`}>
-                  <span className="teacher-field-kicker">교사 판정</span>
-                  <div className="teacher-verdict-btns">
-                    <button
-                      type="button"
-                      className={`teacher-verdict-btn is-correct${itemState.teacherVerdict === 'correct' ? ' is-active' : ''}`}
-                      aria-pressed={itemState.teacherVerdict === 'correct'}
-                      disabled={live.status === 'closed'}
-                      onClick={() =>
-                        live.setVerdict(
-                          itemKey,
-                          itemState.teacherVerdict === 'correct' ? null : 'correct',
-                        )
-                      }
-                    >
-                      <CheckCircle2 size={16} aria-hidden="true" />
-                      <span>○ 맞음</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`teacher-verdict-btn is-wrong${itemState.teacherVerdict === 'wrong' ? ' is-active' : ''}`}
-                      aria-pressed={itemState.teacherVerdict === 'wrong'}
-                      disabled={live.status === 'closed'}
-                      onClick={() =>
-                        live.setVerdict(
-                          itemKey,
-                          itemState.teacherVerdict === 'wrong' ? null : 'wrong',
-                        )
-                      }
-                    >
-                      <XCircle size={16} aria-hidden="true" />
-                      <span>✕ 다시 확인</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {mode === 'live' ? (
-                <div className="teacher-pad-wrap">
-                  <p className="hint teacher-pad-hint">
-                    교사 기본 펜은 빨간색입니다. 교사는 학생 필기와 본인 필기를 모두 지우거나 옮길 수 있습니다.
-                  </p>
-                  <VariantScratchpadCanvas
-                    liveMode
-                    defaultPenColor={TEACHER_PEN_RED}
-                    strokes={strokes}
-                    onChange={(next) => live.commitStrokes(itemKey, next)}
-                    isStrokeEditable={live.isEditable}
-                    pages={pages}
-                    onAddPage={() => live.addPage(itemKey)}
-                    remoteCursors={remoteCursors}
-                    onCursorMove={(x, y) => live.moveCursor(itemKey, x, y)}
-                    onCursorLeave={live.hideCursor}
-                    disabled={live.status === 'closed'}
-                    ariaLabel={`${liveItemLabel(itemKey)} 교사 실시간 동시필기 메모장`}
-                  />
-                </div>
-              ) : (
-                <ReplayPlayer
-                  log={workspace?.log ?? []}
-                  item={itemKey}
-                  pages={pages}
-                  loading={wsLoading}
-                  onRefresh={() => void loadWorkspace()}
-                />
-              )}
-            </article>
-          );
-        })}
+        {items.map((itemKey) => (
+          <TeacherLiveItem
+            key={itemKey}
+            itemKey={itemKey}
+            live={live}
+            workspace={workspace}
+            mode={mode}
+            nowTick={nowTick}
+            studentLabel={studentLabel}
+            sharedNoteLabel={sharedNoteLabel}
+            atiUrl={atiUrlByItem.get(itemKey)}
+            wsLoading={wsLoading}
+            onRefresh={() => void loadWorkspace()}
+            onAtiClick={dismissAtiHint}
+          />
+        ))}
       </div>
     </>
   );
@@ -575,5 +468,286 @@ export function TeacherLiveView({
 
       <div className="teacher-live-scroll">{mainBody}</div>
     </section>
+  );
+}
+
+export interface TeacherLiveItemProps {
+  itemKey: LiveItemKey;
+  live: LiveSolutionApi;
+  /** The workspace answer: the room's state while the socket has none (also for a closed receipt), the replay log, and the receipt's item per slot. */
+  workspace: LiveWorkspace | null;
+  mode: 'live' | 'replay';
+  nowTick: number;
+  studentLabel: string;
+  sharedNoteLabel: string | null;
+  atiUrl?: string;
+  wsLoading: boolean;
+  onRefresh: () => void;
+  onAtiClick: () => void;
+}
+
+/**
+ * One slot of the teacher's view: its own component so the paper hook runs once per slot (SHEET-CONTRACT 5.2).
+ * With a sheet pad the item is on the paper, under the student's and the teacher's ink, in the live pad and in the
+ * replay; nothing else shows the item, so it is never shown twice. A blank pad is today's.
+ */
+export function TeacherLiveItem({
+  itemKey,
+  live,
+  workspace,
+  mode,
+  nowTick,
+  studentLabel,
+  sharedNoteLabel,
+  atiUrl,
+  wsLoading,
+  onRefresh,
+  onAtiClick,
+}: TeacherLiveItemProps) {
+  // The receipt's item for this slot: unknown until the workspace answered, null when the receipt has none.
+  const source = workspace ? workspace.sheetItems?.[itemKey] ?? null : undefined;
+  const paper = useLivePadSheet(live, itemKey, source, { fallbackState: workspace?.state ?? null });
+
+  const itemState = live.state?.items[itemKey] ?? workspace?.state.items[itemKey] ?? emptyItemState();
+  const strokes = live.state ? live.strokesOf(itemKey) : itemState.strokes;
+  const pages = live.state ? live.pagesOf(itemKey) : itemState.pages;
+  const remoteCursors = live.cursors.filter((c) => c.item === itemKey);
+  const writingNow = isRecentlyWriting(itemState.lastStudentAt, nowTick);
+  const isClosed = live.status === 'closed';
+  const exportName = teacherSheetExportName(studentLabel, itemKey);
+  const padAriaLabel = `${liveItemLabel(itemKey)} 교사 실시간 동시필기 메모장`;
+
+  const answerText = studentAnswerText(itemState.answer, paper.sheet?.item.choices, workspace?.sheetItems?.[itemKey]?.choices);
+
+  /** A paper-coloured stand-in where the pad will be, while its paper is decided (5.10). */
+  const placeholder = (text: string | null) => (
+    <div className="teacher-sheet-placeholder" data-paper-placeholder={itemKey}>
+      <div
+        className="teacher-sheet-placeholder-paper"
+        {...(text ? { role: 'status', 'aria-live': 'polite' as const } : { 'aria-hidden': true })}
+      >
+        {text}
+      </div>
+    </div>
+  );
+
+  const reloadLine = (
+    <div className="teacher-sheet-note is-reload" role="status" data-sheet-reload={itemKey}>
+      <p className="teacher-sheet-note-text">{TEACHER_SHEET_TEXT.reload}</p>
+      <Button
+        label={TEACHER_SHEET_TEXT.reloadButton}
+        variant="secondary"
+        size="md"
+        icon={<RefreshCw size={14} />}
+        onClick={() => window.location.reload()}
+      />
+    </div>
+  );
+
+  const changedNotice =
+    paper.mode === 'sheet' && paper.changed ? (
+      <p className="teacher-sheet-note is-changed" data-sheet-changed={itemKey}>
+        {TEACHER_SHEET_TEXT.changed}
+      </p>
+    ) : null;
+
+  const padHint = (
+    <p className="hint teacher-pad-hint">
+      교사 기본 펜은 빨간색입니다. 교사는 학생 필기와 본인 필기를 모두 지우거나 옮길 수 있습니다.
+    </p>
+  );
+
+  const sheetPad = (sheet: SheetNote) => (
+    <VariantScratchpadCanvas
+      key={`sheet-${sheet.hash}`}
+      liveMode
+      defaultPenColor={TEACHER_PEN_RED}
+      sheet={sheet}
+      exportName={exportName}
+      strokes={strokes}
+      onChange={(next) => live.commitStrokes(itemKey, next)}
+      isStrokeEditable={live.isEditable}
+      pages={pages}
+      onAddPage={() => live.addPage(itemKey)}
+      remoteCursors={remoteCursors}
+      onCursorMove={(x, y) => live.moveCursor(itemKey, x, y)}
+      onCursorLeave={live.hideCursor}
+      disabled={isClosed || !paper.canWrite}
+      ariaLabel={padAriaLabel}
+    />
+  );
+
+  const livePad = (() => {
+    switch (paper.mode) {
+      case 'loading':
+        return <div className="teacher-pad-wrap">{placeholder(TEACHER_SHEET_TEXT.loading)}</div>;
+      case 'reload':
+        return <div className="teacher-pad-wrap">{reloadLine}</div>;
+      case 'preparing':
+        return (
+          <div className="teacher-pad-wrap" data-sheet-slot={itemKey}>
+            {paper.sheet && padHint}
+            <p className="teacher-sheet-note is-preparing" role="status" aria-live="polite" data-sheet-preparing={itemKey}>
+              {TEACHER_SHEET_TEXT.preparing}
+            </p>
+            {paper.sheet ? sheetPad(paper.sheet) : placeholder(null)}
+          </div>
+        );
+      case 'sheet':
+        return (
+          <div className="teacher-pad-wrap" data-sheet-slot={itemKey}>
+            {padHint}
+            {changedNotice}
+            {paper.sheet && sheetPad(paper.sheet)}
+          </div>
+        );
+      default:
+        return (
+          <div className="teacher-pad-wrap">
+            {padHint}
+            <VariantScratchpadCanvas
+              key="blank"
+              liveMode
+              defaultPenColor={TEACHER_PEN_RED}
+              strokes={strokes}
+              onChange={(next) => live.commitStrokes(itemKey, next)}
+              isStrokeEditable={live.isEditable}
+              pages={pages}
+              onAddPage={() => live.addPage(itemKey)}
+              remoteCursors={remoteCursors}
+              onCursorMove={(x, y) => live.moveCursor(itemKey, x, y)}
+              onCursorLeave={live.hideCursor}
+              disabled={isClosed || !paper.canWrite}
+              ariaLabel={padAriaLabel}
+            />
+          </div>
+        );
+    }
+  })();
+
+  return (
+    <article className="card teacher-live-item-card" data-live-item={itemKey}>
+      <div className="teacher-live-item-head">
+        <div className="teacher-live-item-title">
+          {mode === 'live' ? (
+            <PenTool size={17} color="var(--accent)" aria-hidden="true" />
+          ) : (
+            <History size={17} color="var(--accent)" aria-hidden="true" />
+          )}
+          <h2>{liveItemLabel(itemKey)}</h2>
+          {itemKey === 'problem' && sharedNoteLabel && (
+            <span className="shared-note-pill is-compact">
+              <Link2 size={12} aria-hidden="true" />
+              <span>{sharedNoteLabel}</span>
+            </span>
+          )}
+          {atiUrl && <AtiTag />}
+          {writingNow && <Badge label="작성 중" variant="info" />}
+          {itemState.submitCount > 0 ? (
+            <Badge
+              label={`제출 ${itemState.submitCount}회${itemState.submittedAt ? ` · ${formatShortTime(itemState.submittedAt)}` : ''}`}
+              variant="success"
+            />
+          ) : (
+            <Badge label="미제출" variant="neutral" />
+          )}
+        </div>
+        {atiUrl && (
+          <div className="teacher-live-item-actions">
+            <AtiButton
+              label="탐구에서 보기"
+              size="compact"
+              href={atiUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              ariaLabel={`${liveItemLabel(itemKey)} ATIMATH 탐구에서 보기 (새 탭)`}
+              dataItem={itemKey}
+              onClick={onAtiClick}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* 학생 답 · 자동 채점 · 정답 · 교사 ○/✕ 판정 */}
+      <div className="teacher-grading-strip">
+        <div className="teacher-answer-summary">
+          <div className="teacher-answer-field">
+            <span className="teacher-field-kicker">학생 답</span>
+            <div className="teacher-answer-val">
+              {answerText ? <MathText text={answerText} /> : <span className="hint">미입력</span>}
+            </div>
+          </div>
+
+          <div className="teacher-answer-field">
+            <span className="teacher-field-kicker">자동 채점</span>
+            <div className="teacher-answer-val">
+              {itemState.result?.correct === true ? (
+                <Badge label="○ 정답" variant="success" />
+              ) : itemState.result?.correct === false ? (
+                <Badge label="✕ 오답" variant="error" />
+              ) : itemState.submitCount > 0 ? (
+                <Badge label="교사 확인 필요" variant="warning" />
+              ) : (
+                <span className="hint">제출 전</span>
+              )}
+            </div>
+          </div>
+
+          {itemState.result?.expected && (
+            <div className="teacher-answer-field">
+              <span className="teacher-field-kicker">정답</span>
+              <div className="teacher-answer-val">
+                <MathText text={itemState.result.expected} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="teacher-verdict-group" role="group" aria-label={`${liveItemLabel(itemKey)} 교사 판정`}>
+          <span className="teacher-field-kicker">교사 판정</span>
+          <div className="teacher-verdict-btns">
+            <button
+              type="button"
+              className={`teacher-verdict-btn is-correct${itemState.teacherVerdict === 'correct' ? ' is-active' : ''}`}
+              aria-pressed={itemState.teacherVerdict === 'correct'}
+              disabled={isClosed}
+              onClick={() => live.setVerdict(itemKey, itemState.teacherVerdict === 'correct' ? null : 'correct')}
+            >
+              <CheckCircle2 size={16} aria-hidden="true" />
+              <span>○ 맞음</span>
+            </button>
+            <button
+              type="button"
+              className={`teacher-verdict-btn is-wrong${itemState.teacherVerdict === 'wrong' ? ' is-active' : ''}`}
+              aria-pressed={itemState.teacherVerdict === 'wrong'}
+              disabled={isClosed}
+              onClick={() => live.setVerdict(itemKey, itemState.teacherVerdict === 'wrong' ? null : 'wrong')}
+            >
+              <XCircle size={16} aria-hidden="true" />
+              <span>✕ 다시 확인</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {mode === 'live' ? (
+        livePad
+      ) : paper.mode === 'reload' ? (
+        reloadLine
+      ) : (
+        <>
+          {changedNotice}
+          <ReplayPlayer
+            log={workspace?.log ?? []}
+            item={itemKey}
+            pages={pages}
+            sheet={paper.mode === 'sheet' ? paper.sheet : null}
+            exportName={exportName}
+            loading={wsLoading}
+            onRefresh={onRefresh}
+          />
+        </>
+      )}
+    </article>
   );
 }

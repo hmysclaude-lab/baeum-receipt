@@ -64,6 +64,13 @@ export class FakeSocket {
   items() {
     return this.sent.filter((m): m is Extract<ServerMsg, { t: 'item' }> => m.t === 'item');
   }
+  /** Every message of one kind, in the order received. */
+  of<T extends ServerMsg['t']>(t: T): Array<Extract<ServerMsg, { t: T }>> {
+    return this.sent.filter((m): m is Extract<ServerMsg, { t: T }> => m.t === t);
+  }
+  last<T extends ServerMsg['t']>(t: T): Extract<ServerMsg, { t: T }> | undefined {
+    return this.of(t).at(-1);
+  }
 }
 
 export const testEnv = { SUPABASE_URL: 'https://test.supabase.co', SUPABASE_ANON_KEY: 'anon', SUPABASE_SERVICE_ROLE_KEY: 'svc' } as WorkerEnv;

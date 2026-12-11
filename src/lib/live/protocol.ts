@@ -1,4 +1,6 @@
 import type { VariantResponseKind, VariantStroke } from '../../types/domain.ts';
+import type { SheetLayout, SheetNote, SheetRefusal } from '../sheet/types.ts';
+import { sanitizeSheetLayout } from '../sheet/v1.ts';
 
 /**
  * Live solution protocol — shared by the Durable Object (worker/live/receiptRoom.ts), the browser client
@@ -66,6 +68,16 @@ export interface LiveItemState {
 export interface LiveRoomState {
   items: Partial<Record<LiveItemKey, LiveItemState>>;
   revealAnswers: boolean;
+  /**
+   * The item printed on a slot's paper (src/lib/sheet), decided once per note by the room. A slot without one is
+   * blank paper. Left out when no slot has one.
+   */
+  sheets?: Partial<Record<LiveItemKey, SheetNote>>;
+  /**
+   * Slots whose note may still take a sheet: a pad of this receipt whose note has no sheet, no stroke and an empty
+   * replay log. Left out when there is none.
+   */
+  sheetOpen?: LiveItemKey[];
 }
 
 /** Edit operations. `author`/`t0`/`t1` on strokes are stamped by the server, never trusted from a client. */
@@ -92,7 +104,13 @@ export interface LiveCursor {
 /* ------------------------------------------------------------------ client → server */
 
 export type ClientMsg =
-  | { t: 'op'; cid: string; op: LiveOp }
+  /**
+   * `sv`: the version of the sheet this client draws on; absent when it draws none. On a note with a sheet the room
+   * refuses an op unless `sv` equals the sheet's version (a tab running old code would write on the item).
+   */
+  | { t: 'op'; cid: string; op: LiveOp; sv?: number }
+  /** A sheet proposed for a note that never held ink: the numbers only, the room prints its own copy of the item. */
+  | { t: 'sheet'; item: LiveItemKey; v: number; hash: string; layout: SheetLayout }
   | { t: 'cursor'; item: LiveItemKey; x: number; y: number }
   | { t: 'cursor-hide' }
   /** Student only. */
@@ -122,6 +140,12 @@ export type ServerMsg =
   | { t: 'cursor'; from: string; by: LiveRole; item: LiveItemKey; x: number; y: number }
   | { t: 'cursor-hide'; from: string }
   | { t: 'reveal'; value: boolean }
+  /**
+   * The note's sheet, decided once by the room: the answer to a proposal, and to every viewer when a note gets its
+   * sheet. `sheet: null` with a `reason`: this proposal was refused; `closed` also goes to every viewer when an open
+   * note takes its first ink without a sheet (it stays blank paper for ever).
+   */
+  | { t: 'sheet'; item: LiveItemKey; sheet: SheetNote | null; reason?: SheetRefusal }
   | { t: 'error'; reason: string }
   | { t: 'pong'; serverNow: number };
 
@@ -179,6 +203,8 @@ export interface ReceiptSibling {
 /* ------------------------------------------------------------------ validation */
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+/** `sheetItemHash`: 16 lowercase hex characters. */
+const SHEET_HASH_RE = /^[0-9a-f]{16}$/;
 const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\))$/;
 const TOOLS = new Set<VariantStroke['tool']>(['pen', 'highlighter', 'line', 'rect', 'diamond', 'ellipse', 'arrow', 'text']);
 
@@ -263,11 +289,40 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case 'op': {
       if (typeof m.cid !== 'string' || !ID_RE.test(m.cid)) return null;
       const op = parseOpInput(m.op);
-      return op ? { t: 'op', cid: m.cid, op } : null;
+      if (!op) return null;
+      const sv = parseSheetVersion(m.sv);
+      return sv === undefined ? { t: 'op', cid: m.cid, op } : { t: 'op', cid: m.cid, op, sv };
     }
+    case 'sheet':
+      return parseSheetProposal(m);
     default:
       return null;
   }
+}
+
+/** `sv` of an op: a layout version (a whole number 1..999); anything else counts as "draws no sheet". */
+function parseSheetVersion(raw: unknown): number | undefined {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 999 ? raw : undefined;
+}
+
+/**
+ * A sheet proposal: the slot, the version, the item's hash and the layout rebuilt from its known keys
+ * (`sanitizeSheetLayout`). Only an unknown slot makes it unreadable. A proposal whose numbers are malformed is
+ * still a proposal, so the room can answer it (`version` or `mismatch`) and its sender stops waiting: a version
+ * that is not a whole number reads as 0, a malformed hash as '', a malformed layout as one with `h` 0, and the room
+ * never accepts any of them.
+ */
+function parseSheetProposal(m: Record<string, unknown>): ClientMsg | null {
+  if (!isLiveItemKey(m.item)) return null;
+  const v = typeof m.v === 'number' && Number.isInteger(m.v) && m.v >= 0 && m.v <= 999 ? m.v : 0;
+  const hash = typeof m.hash === 'string' && SHEET_HASH_RE.test(m.hash) ? m.hash : '';
+  const layout = sanitizeSheetLayout(m.layout) ?? { h: 0, runs: [] };
+  return { t: 'sheet', item: m.item, v, hash, layout };
+}
+
+/** Whether a proposal's own numbers can be a sheet at all (before the room compares them with its item). */
+export function sheetProposalWellFormed(msg: { hash: string; layout: SheetLayout }): boolean {
+  return SHEET_HASH_RE.test(msg.hash) && sanitizeSheetLayout(msg.layout) !== null;
 }
 
 /**

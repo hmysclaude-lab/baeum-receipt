@@ -1,0 +1,365 @@
+/*
+ * The sheet, layout version 1 (SHEET-CONTRACT 3.3-7, 3.3-9, 4.6): the exam item printed on a pad's paper,
+ * drawn by src/components/sheet/ExamSheet.tsx from its stored lines.
+ *
+ * FROZEN once released. A note written on v1 is drawn with exactly these rules for as long as it lives; a change
+ * is a new version (an .xs2 stylesheet in a new file), never an edit here. tests/sheet.test.ts pins this file.
+ *
+ * Every selector is under .xs1. Sizes are px at the logical width of 1000 px (one px per paper unit); the pad
+ * scales the whole block. No rem, no em outside KaTeX, no media query, nothing inherited from the page: the root
+ * sets every inherited text property itself, and every element the sheet prints takes them from the root again
+ * (the page styles some elements by their tag). Every gap of the layout is padding inside a block whose height
+ * is an inline style taken from the stored numbers, never a margin.
+ */
+
+.xs1 {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 1000px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: visible;
+  background: transparent;
+  color: #111;
+  font-family: "BaeumSheetSerif1", "Noto Serif KR", "Nanum Myeongjo", "AppleMyungjo", "Batang", serif;
+  font-size: 36px;
+  line-height: 60px;
+  font-weight: 400;
+  font-style: normal;
+  font-variant: normal;
+  font-stretch: normal;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "kern" 0, "liga" 0, "palt" 0;
+  font-optical-sizing: none;
+  font-size-adjust: none;
+  font-synthesis: none;
+  font-variation-settings: normal;
+  letter-spacing: 0;
+  word-spacing: 0;
+  text-align: left;
+  text-indent: 0;
+  text-transform: none;
+  text-decoration: none;
+  text-shadow: none;
+  text-rendering: geometricPrecision;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  -webkit-font-smoothing: antialiased;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
+  hyphens: none;
+  tab-size: 8;
+  direction: ltr;
+  writing-mode: horizontal-tb;
+  visibility: visible;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/*
+ * Every element the sheet prints takes the root's type again. A rule on an element beats what the element
+ * inherits, and the page has such rules: the app theme's `:where(p)` (Astryx, layer `reset`, inside
+ * [data-astryx-theme]) gives every <p> the app's body face, size, weight, line height and colour, which drew the
+ * stem in the app's sans at 13 px while the proposer had measured it at 36 px in this serif (outside the theme),
+ * and the Astryx reset styles lists, small, sub, sup, code, b, strong, a and buttons by tag. These rules are in
+ * no layer, so they beat every Astryx layer whatever its specificity, and they match by the sheet's own classes,
+ * so a tag the page styles later is covered too. KaTeX's elements carry no xs1- class: KaTeX sets their faces
+ * and sizes itself, in em of the line they sit on. Keep this rule before every other rule under .xs1 (it ties
+ * with them on specificity, and the later rule wins).
+ */
+.xs1 [class^="xs1-"],
+.xs1 [class*=" xs1-"] {
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: inherit;
+  font-style: inherit;
+  font-variant: inherit;
+  font-stretch: inherit;
+  font-kerning: inherit;
+  font-feature-settings: inherit;
+  font-variation-settings: inherit;
+  font-optical-sizing: inherit;
+  font-size-adjust: inherit;
+  font-synthesis: inherit;
+  letter-spacing: inherit;
+  word-spacing: inherit;
+  text-align: inherit;
+  text-indent: inherit;
+  text-transform: inherit;
+  text-shadow: inherit;
+  text-rendering: inherit;
+  -webkit-font-smoothing: inherit;
+  -webkit-text-size-adjust: inherit;
+  text-size-adjust: inherit;
+}
+
+/* Formulas: KaTeX at 1.1 times the text (39.6 px). */
+.xs1 .katex {
+  font-size: 1.1em;
+  text-rendering: inherit;
+}
+.xs1 .katex-display {
+  margin: 0;
+}
+
+/* ── Lines: every line a block of its stored height; units are inline-blocks 11 apart, never a space glyph ── */
+.xs1 .xs1-run {
+  display: block;
+  flex: none;
+  margin: 0;
+  padding: 0;
+}
+.xs1 .xs1-ln {
+  display: block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  white-space: nowrap;
+  overflow: visible;
+}
+.xs1 .xs1-li {
+  display: inline-block;
+  margin: 0;
+  padding: 0;
+  white-space: nowrap;
+  vertical-align: baseline;
+  transform-origin: 0 50%;
+}
+.xs1 .xs1-ln.is-display .xs1-li {
+  display: block;
+  text-align: center;
+}
+.xs1 .xs1-u {
+  display: inline-block;
+  margin: 0;
+  padding: 0;
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+.xs1 .xs1-u.is-display {
+  display: block;
+  text-align: center;
+}
+.xs1 .xs1-m {
+  display: inline-block;
+}
+/* Between two words: a space that keeps the words apart for screen readers and has no width. */
+.xs1 .xs1-g {
+  font-size: 0;
+  line-height: 0;
+}
+.xs1 .xs1-g + .xs1-u {
+  margin-left: 11px;
+}
+
+/* ── The blocks of the item, top to bottom (data-sheet-part) ── */
+.xs1 .xs1-part {
+  display: block;
+  position: relative;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 44px;
+  border: 0;
+  list-style: none;
+  overflow: visible;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+/* Heading: 40 above, a 44-high line of 26 px text, a 3 px rule, 26 under it. No bold anywhere on the sheet. */
+.xs1 .xs1-head {
+  padding: 40px 44px 26px;
+}
+.xs1 .xs1-head-text {
+  display: block;
+  box-sizing: content-box;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 3px solid #111;
+  font-size: 26px;
+  line-height: 44px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Stem: 912 wide, 20 under it. */
+.xs1 .xs1-stem {
+  padding: 0 44px 20px;
+}
+
+/* Box of (가)(나)… or <보 기>: 4 in from the content, 2 of border, 30 at the sides, 20 (30 under the title) on
+   top, 18 at the bottom, 24 under it; marks in a column of 78, text 762 wide. */
+.xs1 .xs1-box-part {
+  padding: 0 48px 24px;
+}
+.xs1 .xs1-box-part.is-titled {
+  padding-top: 34px;
+}
+.xs1 .xs1-box {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 20px 30px 18px;
+  border: 2px solid #222;
+  list-style: none;
+}
+.xs1 .xs1-box-part.is-titled .xs1-box {
+  padding-top: 30px;
+}
+.xs1 .xs1-box-title {
+  position: absolute;
+  top: -30px;
+  left: 50%;
+  display: block;
+  height: 60px;
+  margin: 0;
+  padding: 0 18px;
+  background: #fff;
+  line-height: 60px;
+  letter-spacing: 4px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.xs1 .xs1-box-rows {
+  display: block;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xs1 .xs1-row {
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xs1 .xs1-mark {
+  display: block;
+  flex: none;
+  height: 60px;
+  margin: 0;
+  padding: 0;
+  line-height: 60px;
+  white-space: nowrap;
+}
+.xs1 .xs1-box-mark {
+  width: 78px;
+}
+
+/* Figure: a box of the stored size, centred, 24 under it. The picture fills the box without changing its shape. */
+.xs1 .xs1-fig {
+  padding: 0 0 24px;
+}
+.xs1 .xs1-fig-box {
+  position: relative;
+  display: block;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.xs1 .xs1-fig-box .ac-figure {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+.xs1 .xs1-fig-box .ac-figure img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  object-fit: contain;
+  filter: grayscale(1) contrast(1.05);
+}
+.xs1 .xs1-fig-box .ac-figure figcaption {
+  display: none;
+}
+
+/* Words for a figure that cannot be drawn: 2 of dashed border, 16 × 24 of padding, text 860 wide, 24 under it. */
+.xs1 .xs1-figtext {
+  padding: 0 44px 24px;
+}
+.xs1 .xs1-figtext-box {
+  display: block;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 16px 24px;
+  border: 2px dashed #888;
+}
+
+/* Choices ①~⑤: cells placed by the stored column count, marks in a column of 50, 8 under the last row. */
+.xs1 .xs1-choices {
+  padding: 0;
+}
+.xs1 .xs1-choice {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xs1 .xs1-choice-mark {
+  width: 50px;
+}
+
+/* 「풀이」: 18 above, a 40-high rule; the working room starts under it. */
+.xs1 .xs1-work {
+  padding: 18px 44px 0;
+}
+.xs1 .xs1-work-rule {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 40px;
+  margin: 0;
+  padding: 0;
+  color: #6b7280;
+  font-size: 22px;
+  line-height: 40px;
+  white-space: nowrap;
+}
+.xs1 .xs1-work-rule::after {
+  content: "";
+  flex: 1 1 auto;
+  border: 0;
+  border-top: 2px dashed #b8c0cc;
+}
+
+/* The proposer's measuring box: one unit per row, nothing wraps. */
+.xs1 .xs1-mrow {
+  display: block;
+  margin: 0;
+  padding: 0;
+  white-space: nowrap;
+}
+
+/* Until the sheet's font has settled (at most 3 s) the words are not shown; everything keeps its stored place. */
+.xs1[data-sheet-fonts="wait"] .xs1-head-text,
+.xs1[data-sheet-fonts="wait"] .xs1-ln,
+.xs1[data-sheet-fonts="wait"] .xs1-mark,
+.xs1[data-sheet-fonts="wait"] .xs1-box-title,
+.xs1[data-sheet-fonts="wait"] .xs1-work-rule {
+  visibility: hidden;
+}

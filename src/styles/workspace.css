@@ -2239,6 +2239,89 @@
   }
 }
 
+/* ===== 문제지 연습장 (R 카드, SHEET-CONTRACT 1.5·4.5·5.6) =====
+   A pad whose paper prints the item keeps its tool strip just under the app's sticky bar while the page scrolls.
+   App.tsx measures the bar as --app-topbar-h; screens that scroll inside a sheet of their own set 0 (live.css). */
+.main-content {
+  --atx-pad-sticky-top: var(--app-topbar-h, 60px);
+}
+
+/* The pad with the item on its paper sits above the answer box, in place of the item card. */
+.variant-sheet-area {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.variant-sheet-area .variant-scratchpad-wrap {
+  margin-top: 0;
+}
+
+/* 「문항을 고쳤어요 …」 with 「새 종이로 바꾸기」, and the refresh line of a paper this app cannot draw. */
+.variant-sheet-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--ink);
+}
+
+.variant-sheet-note.is-reload {
+  margin-top: 14px;
+  border-color: var(--line);
+  background: var(--surface-subtle);
+}
+
+.variant-sheet-note-text {
+  flex: 1 1 240px;
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+/* While the paper is laid out: a sheet of paper on the pad's desk, one page high, where the pad will be. */
+.variant-sheet-placeholder {
+  padding: 64px 12px 66px;
+  border-radius: var(--radius-lg);
+  background: #e9eef5;
+}
+
+.variant-sheet-placeholder-paper {
+  display: grid;
+  place-items: center;
+  width: min(100%, 560px);
+  aspect-ratio: 5 / 3;
+  margin: 0 auto;
+  padding: 16px;
+  box-sizing: border-box;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+  word-break: keep-all;
+}
+
+@media (max-width: 599px) {
+  .variant-sheet-note > button {
+    width: 100%;
+  }
+
+  .variant-sheet-placeholder {
+    padding: 64px 0 66px;
+  }
+}
+
 /* ===== The problem photo as it was uploaded, and the request for a figure (StageProblemCard, VariantFigureTools) ===== */
 /* The whole photo, never cropped by the layout: scaled down to fit, larger on 「크게 보기」. */
 .problem-photo {
