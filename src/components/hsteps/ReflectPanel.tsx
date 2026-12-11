@@ -12,6 +12,7 @@ import {
   RefreshCw,
   RotateCcw,
   Square,
+  Wand2,
   XCircle,
 } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
@@ -30,11 +31,12 @@ import type {
   VariantResponseKind,
   VariantStroke,
 } from '../../types/domain.ts';
-import { callReconstructAi, callRedrawFigureAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { callReconstructAi, callRedrawFigureAi, GENERATION_REQUEST_MAX, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { checkedFigure, hasCoreProblem, photoForProblem, pullOriginalIntoReflect, resolveCoreProblem } from '../../lib/coreProblem.ts';
 import { ExamChoices, ExamItem } from '../exam/ExamItem.tsx';
 import { FigureEditDialog } from '../figure/FigureEditDialog.tsx';
 import { OriginalProblemPreview, VariantFigureTools } from './VariantFigureTools.tsx';
+import { applyItemRevision, ItemReviseDialog, withSuggestion } from './ItemReviseDialog.tsx';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { getCurriculumIndex } from '../../lib/curriculum.ts';
 import { createDelayedFollowup } from '../../lib/reviewQueue.ts';
@@ -109,6 +111,57 @@ function practiceSheetNumber(attemptSheet: unknown, position: number): string | 
   return typeof kept === 'string' && kept.trim() ? kept : position;
 }
 
+/** 「요청 사항」's one-press requests (pressing one writes it into the field). Few on purpose; the figure ones included. */
+export const GENERATION_REQUEST_SUGGESTIONS = ['실생활 상황으로 바꾸기', '문장을 짧고 쉽게', '그림에 길이·각도 표시하기', '상황을 그림으로 나타내기'] as const;
+
+/**
+ * 「1주 후 재확인 예약」·「즉시 재확인 예약」: is this item, as it reads now, booked already? A booking keeps a copy of
+ * the item's text (`promptText`) and 「바꾸기」 keeps the item's id, so only the same text (spacing aside) is the same
+ * booking. `booked` is that booking; otherwise `earlier` is an open booking of the same item made before it was
+ * revised, which does not stop booking the revision. Done bookings and the other checkpoint never count.
+ */
+export function followupBookingFor(
+  followups: StudentCase['followups'],
+  item: Pick<ReconstructedItem, 'id' | 'prompt'>,
+  checkpoint: 'immediate' | 'delayed_7d',
+): { booked: StudentCase['followups'][number] | null; earlier: StudentCase['followups'][number] | null } {
+  const words = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+  const open = followups.filter((f) => f.checkpoint === checkpoint && !f.completedAt);
+  const booked = open.find((f) => words(f.promptText) === words(item.prompt)) ?? null;
+  return { booked, earlier: booked ? null : (open.find((f) => f.itemId === item.id) ?? null) };
+}
+
+/** 「12월 18일」 (Korea time), or "" for a date that cannot be read. */
+function bookingDay(iso: string | undefined): string {
+  const d = new Date(iso ?? '');
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', timeZone: 'Asia/Seoul' });
+}
+
+/** What the toast says when a booking is refused or made (`followupBookingFor`), naming the version that is booked. */
+export function followupBookingMessage(
+  checkpoint: 'immediate' | 'delayed_7d',
+  found: ReturnType<typeof followupBookingFor>,
+): { refused: boolean; message: string } {
+  const name = checkpoint === 'delayed_7d' ? '1주 후 지연 재확인' : '즉시 재확인';
+  if (found.booked) {
+    const madeOn = bookingDay(found.booked.createdAt);
+    const due = checkpoint === 'delayed_7d' && bookingDay(found.booked.dueAt) ? `(${bookingDay(found.booked.dueAt)})` : '';
+    return {
+      refused: true,
+      message: `이 문항은 지금 문장 그대로 ${madeOn ? `${madeOn}에 ` : ''}${name}${due}으로 이미 예약되어 있습니다. 문항을 고치면 고친 문장으로 다시 예약할 수 있어요.`,
+    };
+  }
+  const earlier = found.earlier ? bookingDay(found.earlier.createdAt) : '';
+  return {
+    refused: false,
+    message: found.earlier
+      ? `${name} 일정에 예약했습니다. 고치기 전 문장으로 한 예약${earlier ? `(${earlier})` : ''}도 그대로 있어요. 기록·검토큐에서 확인할 수 있습니다.`
+      : checkpoint === 'delayed_7d'
+        ? '1주 후 지연 재확인 일정에 예약했습니다. 기록·검토큐에서 확인할 수 있습니다.'
+        : '즉시 재확인 일정에 추가했습니다. 기록·검토큐에서 확인할 수 있습니다.',
+  };
+}
+
 export function ReflectPanel({
   core,
   studentCase,
@@ -143,9 +196,19 @@ export function ReflectPanel({
   const [batchInterrupted, setBatchInterrupted] = useState(false);
   const [batchStopReason, setBatchStopReason] = useState<string | null>(null);
   const [batchExpanded, setBatchExpanded] = useState(true);
+  /** The 「요청 사항」 the running generation was sent with (the field may be edited meanwhile). */
+  const [sentRequest, setSentRequest] = useState('');
   const batchAbortRef = useRef(false);
   const mountedRef = useRef(true);
   const pillStripRef = useRef<HTMLDivElement | null>(null);
+
+  // 「문항 수정하기」: the dialog is mounted for one item on its first opening and kept (a revision survives 「닫기」).
+  const [revise, setRevise] = useState<{ caseId: string; itemId: string; open: boolean } | null>(null);
+  // Each 「바꾸기」 draws the card anew (the pad's undo history, the figure tools' last try belong to the old item),
+  // and a figure drawing still running from before cannot land on the revision, which keeps the same id.
+  const [revisionRound, setRevisionRound] = useState(0);
+  const revisionRoundRef = useRef(0);
+  const focusReviseButton = useRef(false);
 
   const { unitMap } = getCurriculumIndex(core);
   const curUnit = studentCase.unitId ? unitMap.get(studentCase.unitId) : null;
@@ -153,6 +216,10 @@ export function ReflectPanel({
   const responseKindPref: VariantResponseKind | 'auto' = rf.responseKind || 'auto';
   // 「배점 넣기」: off unless the teacher turned it on for this case. Only items made from now on follow it.
   const includePoints = rf.includePoints === true;
+  // 「요청 사항」: kept per case as typed; every generation (one, the batch of four, 「다른 숫자로 추가 생성」) sends it.
+  const teacherRequest = rf.teacherRequest ?? '';
+  const setTeacherRequest = (next: (prev: string) => string) =>
+    onUpdateCase((prev) => ({ ...prev, reflect: { ...prev.reflect, teacherRequest: next(prev.reflect.teacherRequest ?? '') } }));
 
   const activeItem: ReconstructedItem | null =
     rf.items.find((x) => x.id === rf.selectedItemId) || rf.items[0] || null;
@@ -218,6 +285,41 @@ export function ReflectPanel({
       },
     }));
   };
+
+  /** The figure tools' changes, only while the item is the one they were drawn for (no 「바꾸기」 since). */
+  const patchItemThisRound = (id: string) => {
+    const round = revisionRoundRef.current;
+    return (patch: Partial<ReconstructedItem>) => {
+      if (revisionRoundRef.current === round) updateItem(id, patch);
+    };
+  };
+  /** …and their messages: a drawing for the item before 「바꾸기」 that comes back later says nothing about the new one. */
+  const toastThisRound = () => {
+    const round = revisionRoundRef.current;
+    return (msg: string) => {
+      if (revisionRoundRef.current === round) onToast(msg);
+    };
+  };
+
+  /** 「바꾸기」 in 「문항 수정하기」: the revision takes the item's place (same id, kind, 배점; practice record emptied). */
+  const replaceWithRevision = (itemId: string, revision: ReconstructedItem) => {
+    const targetCaseId = studentCase.id;
+    onUpdateCase((prev) => ({ ...prev, reflect: applyItemRevision(prev.reflect, itemId, revision) }), targetCaseId);
+    revisionRoundRef.current += 1;
+    setRevisionRound(revisionRoundRef.current);
+    focusReviseButton.current = true;
+    setCardMode('solve');
+    setHintOpen(false);
+    setSolutionOpen(false);
+    onToast('문항을 수정안으로 바꿨습니다. 이미 발급한 영수증은 그대로예요.');
+  };
+
+  // After 「바꾸기」 the card is new, so focus goes to its 「문항 수정하기」 (the dialog's own return lands on the old one).
+  useEffect(() => {
+    if (revise?.open || !focusReviseButton.current) return;
+    focusReviseButton.current = false;
+    document.querySelector<HTMLElement>('[data-item-revise-open] button')?.focus();
+  }, [revise?.open, revisionRound]);
 
   const updateAttempt = (itemId: string, patch: Partial<VariantAttemptState>) => {
     onUpdateCase((prev) => ({
@@ -329,6 +431,8 @@ export function ReflectPanel({
       return;
     }
     const targetCaseId = studentCase.id;
+    const request = teacherRequest.trim();
+    setSentRequest(request);
     setLoading(true);
     setError(null);
     try {
@@ -349,6 +453,7 @@ export function ReflectPanel({
         originalFigure: core.figure,
         originalFigureText: core.figureText,
         includePoints,
+        teacherRequest: request,
       });
       const initialized = items.map((it) => ({ ...it, attempt: emptyAttempt() }));
       onUpdateCase((prev) => {
@@ -369,7 +474,7 @@ export function ReflectPanel({
         setHintOpen(false);
         setSolutionOpen(false);
       }
-      onToast(`동형문항 ${initialized.length}개 생성 완료 (Tier ${meta.tier} · ${meta.model})`);
+      onToast(`동형문항 ${initialized.length}개 생성 완료${request ? ' · 요청 사항 반영' : ''} (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -398,6 +503,9 @@ export function ReflectPanel({
     }
 
     const targetCaseId = studentCase.id;
+    // One request for the whole batch: the field as it was when the batch (or 「이어서 만들기」) started.
+    const request = teacherRequest.trim();
+    setSentRequest(request);
     batchAbortRef.current = false;
     setBatchRunning(true);
     setBatchInterrupted(false);
@@ -437,6 +545,7 @@ export function ReflectPanel({
           originalFigure: core.figure,
           originalFigureText: core.figureText,
           includePoints,
+          teacherRequest: request,
         });
         if (!mountedRef.current) break;
         const created = items[0] ? { ...items[0], attempt: emptyAttempt() } : null;
@@ -531,15 +640,10 @@ export function ReflectPanel({
 
   const scheduleFollowup = (item: ReconstructedItem, checkpoint: 'immediate' | 'delayed_7d') => {
     const days = checkpoint === 'delayed_7d' ? 7 : 0;
-    const alreadyExists = studentCase.followups.some(
-      (f) => f.checkpoint === checkpoint && !f.completedAt && (f.itemId === item.id || f.promptText === item.prompt),
-    );
-    if (alreadyExists) {
-      onToast(
-        checkpoint === 'delayed_7d'
-          ? '이 문항은 이미 1주 후 지연 재확인에 예약되어 있습니다.'
-          : '이 문항은 이미 즉시 재확인에 예약되어 있습니다.',
-      );
+    // The same text is the same booking: a booking made before 「바꾸기」 (same id, old text) does not block the revision.
+    const { refused, message } = followupBookingMessage(checkpoint, followupBookingFor(studentCase.followups, item, checkpoint));
+    if (refused) {
+      onToast(message);
       return;
     }
     const fu = createDelayedFollowup(studentCase.id, checkpoint, item.prompt, days, { itemId: item.id });
@@ -547,11 +651,7 @@ export function ReflectPanel({
       ...prev,
       followups: [fu, ...prev.followups],
     }));
-    onToast(
-      checkpoint === 'delayed_7d'
-        ? '1주 후 지연 재확인 일정에 예약했습니다. 기록·검토큐에서 확인할 수 있습니다.'
-        : '즉시 재확인 일정에 추가했습니다. 기록·검토큐에서 확인할 수 있습니다.',
-    );
+    onToast(message);
   };
 
   const handleConfirmAndIssue = (item: ReconstructedItem) => {
@@ -693,7 +793,13 @@ export function ReflectPanel({
           rows={2}
           placeholder="예: (-2/3) ÷ (4/9) 를 계산하시오. 또는 일차함수 y = -2x + 4의 그래프와 두 축으로 둘러싸인 넓이를 구하시오."
         />
-        <OriginalProblemPreview studentCase={studentCase} onUpdateCase={onUpdateCase} onToast={onToast} />
+        <OriginalProblemPreview
+          studentCase={studentCase}
+          onUpdateCase={onUpdateCase}
+          onToast={onToast}
+          photo={fallbackPhoto}
+          unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
+        />
 
         <div className="variant-toolbar-grid">
           <div>
@@ -766,6 +872,52 @@ export function ReflectPanel({
               }
             />
           </div>
+
+          {/* 「요청 사항」: what the teacher wants of the items made from here (AI·배치), kept per case, sent as teacherRequest. */}
+          <div className="reflect-request" style={{ gridColumn: '1 / -1', minWidth: 0 }}>
+            <label htmlFor="reflect-teacher-request" className="field-label">
+              요청 사항 <span className="hint">(선택)</span>
+            </label>
+            <textarea
+              id="reflect-teacher-request"
+              name="teacherRequest"
+              rows={2}
+              maxLength={GENERATION_REQUEST_MAX}
+              value={teacherRequest}
+              aria-describedby="reflect-teacher-request-hint reflect-teacher-request-figure"
+              placeholder="예: 실생활 상황으로 바꾸고 그림에 반지름을 표시 / 그래프 눈금을 1 간격으로, 색칠한 부분만 칠하기 / 선택지는 분수로"
+              onChange={(e) => {
+                const next = e.target.value;
+                setTeacherRequest(() => next);
+              }}
+            />
+            <p
+              id="reflect-teacher-request-hint"
+              className="hint"
+              style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px', margin: '4px 0 0', fontSize: 12.5 }}
+            >
+              <span style={{ minWidth: 0 }}>
+                「AI 동형문항 만들기」와 「배치 미리 만들기 (4종)」 모두 이 요청을 반영해요. 비워 두면 지금처럼 만들어요. 고른
+                재구성 난이도와 정답 검사가 요청보다 먼저이고, 따르지 못한 부분은 문항의 「난이도·조건 유지」에 적혀요.
+              </span>
+              <span aria-hidden="true" style={{ marginLeft: 'auto', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                {teacherRequest.length}/{GENERATION_REQUEST_MAX}
+              </span>
+            </p>
+            <p id="reflect-teacher-request-figure" className="hint" style={{ margin: '2px 0 0', fontSize: 12.5 }}>
+              그림은 평면도형, 좌표평면의 그래프, 각기둥·각뿔 같은 입체의 겨냥도만 그릴 수 있어요. 사람·사물·장면 같은
+              일러스트는 그리지 못해서, 그릴 수 있는 도형·그래프로 바꾸거나 말로 적어 둬요.
+            </p>
+            <div
+              role="group"
+              aria-label="자주 쓰는 요청 (누르면 칸에 적혀요)"
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}
+            >
+              {GENERATION_REQUEST_SUGGESTIONS.map((s) => (
+                <Button key={s} label={s} variant="secondary" size="sm" onClick={() => setTeacherRequest((now) => withSuggestion(now, s))} />
+              ))}
+            </div>
+          </div>
         </div>
 
         <div className="row hsteps-action-row reflect-gen-actions">
@@ -819,6 +971,7 @@ export function ReflectPanel({
               ? 'AI가 4종(숫자만·같은 난이도·유사·심화) 동형문항을 생성·검산 중입니다...'
               : 'AI가 동형문항을 생성·검산 중입니다...'
           }
+          subtitle={sentRequest ? `요청 사항: ${sentRequest}` : undefined}
           stageHint="수식·정답 BigInt 검산과 SVG 도형 좌표 검증까지 자동으로 처리하고 있습니다. (보통 25~60초, 최대 약 3분 30초)"
         />
 
@@ -963,8 +1116,8 @@ export function ReflectPanel({
               </div>
 
               {activeItem && (
-                <article className="variant-card selected variant-active-card">
-                  <div className="row variant-card-head">
+                <article key={revisionRound} className="variant-card selected variant-active-card">
+                  <div className="row variant-card-head variant-card-head--revise">
                     <div className="row variant-card-meta">
                       <Badge label={DIFF_META[activeItem.difficulty]?.label || activeItem.difficulty} variant="info" />
                       <span className="meta-tag muted">
@@ -984,6 +1137,16 @@ export function ReflectPanel({
                         <SegmentedControlItem value="solve" label="문제 풀기 · 연습장" />
                         <SegmentedControlItem value="author" label="문항 편집 · 저작" />
                       </SegmentedControl>
+                    </div>
+                    {/* 「문항 수정하기」 at the card's top right: AI revises the whole item as asked (ItemReviseDialog). */}
+                    <div className="variant-card-revise" data-item-revise-open="">
+                      <Button
+                        label="문항 수정하기"
+                        variant="secondary"
+                        size="md"
+                        icon={<Wand2 size={15} />}
+                        onClick={() => setRevise({ caseId: studentCase.id, itemId: activeItem.id, open: true })}
+                      />
                     </div>
                   </div>
 
@@ -1022,8 +1185,8 @@ export function ReflectPanel({
                         originalFigure={resolveCoreProblem(studentCase, 'reflect').figure}
                         unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
                         caseId={studentCase.id}
-                        onChange={(patch) => updateItem(activeItem.id, patch)}
-                        onToast={onToast}
+                        onChange={patchItemThisRound(activeItem.id)}
+                        onToast={toastThisRound()}
                       />
 
                       {/* 문제지 연습장 (5.6): the notice of an item edited after the paper was printed, then the pad
@@ -1401,6 +1564,23 @@ export function ReflectPanel({
           )}
         </div>
       </div>
+
+      {/* 「문항 수정하기」 → 「바꾸기」. Outside the card, which is drawn anew after 「바꾸기」. */}
+      {revise && activeItem && revise.caseId === studentCase.id && revise.itemId === activeItem.id && (
+        <ItemReviseDialog
+          key={`${studentCase.id}:${activeItem.id}`}
+          isOpen={revise.open}
+          onOpenChange={(open) => setRevise((cur) => (cur ? { ...cur, open } : cur))}
+          item={activeItem}
+          number={rf.items.findIndex((it) => it.id === activeItem.id) + 1}
+          caseId={studentCase.id}
+          unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
+          original={resolveCoreProblem(studentCase, 'reflect')}
+          onReplace={(revision) => replaceWithRevision(activeItem.id, revision)}
+          onEditByHand={() => setCardMode('author')}
+          onPersonalKeyRequired={onPersonalKeyRequired}
+        />
+      )}
     </div>
   );
 }

@@ -9,7 +9,8 @@
  * - Public student receipt `/r/<32hex>` with zero teacher answer leak
  * - Review Queue & 2022 Curriculum Lineage Map
  */
-import { spawn } from 'node:child_process';
+import { startStack } from './local-stack/stack.mjs';
+import { watchNetwork } from '../tests/e2e/local-helpers.mjs';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 
@@ -29,33 +30,18 @@ for (const p of [
 }
 if (!chromium) throw new Error('Playwright not found');
 
-const PORT = 8793;
-const BASE = `http://127.0.0.1:${PORT}`;
-const child = spawn('npx', ['wrangler', 'dev', '--local', '--port', String(PORT), '--ip', '127.0.0.1'], {
-  stdio: ['ignore', 'pipe', 'pipe'],
-});
-
-async function waitUp() {
-  for (let i = 0; i < 60; i += 1) {
-    try {
-      const r = await fetch(`${BASE}/api/health`);
-      if (r.ok) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 350));
-  }
-  throw new Error('workerd did not start');
-}
+const stack = await startStack();
+const BASE = stack.origin;
+let browser;
 
 const cspViolations = [];
 const pageErrors = [];
 const consoleErrors = [];
 
 try {
-  await waitUp();
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 920 } });
+  await watchNetwork(ctx, 'csp', { outside: 'block' });
   const page = await ctx.newPage();
 
   page.on('pageerror', (e) => pageErrors.push(String(e)));
@@ -158,6 +144,7 @@ try {
 
   // 5. Verify mobile 390x844 has zero horizontal overflow across views
   const mCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await watchNetwork(mCtx, 'mobile-csp', { outside: 'block' });
   const mPage = await mCtx.newPage();
   await mPage.goto(BASE, { waitUntil: 'networkidle' });
   const mobileOverflows = [];
@@ -182,7 +169,6 @@ try {
   }
 
   const domCspEvents = await page.evaluate(() => window.__cspEvents || []);
-  await browser.close();
 
   console.log(
     'E2E_SUMMARY:',
@@ -198,13 +184,14 @@ try {
 
   if (cspViolations.length || domCspEvents.length || rCspEvents.length) {
     console.error('CSP VIOLATIONS:', { cspViolations, domCspEvents, rCspEvents });
-    process.exit(1);
+    process.exitCode = 1;
   }
   if (pageErrors.length || consoleErrors.length) {
     console.error('ERRORS:', { pageErrors, consoleErrors });
-    process.exit(1);
+    process.exitCode = 1;
   }
-  console.log('ALL LIVE WORKERD + STRICT-CSP PLAYWRIGHT E2E CHECKS PASSED!');
+  if (!process.exitCode) console.log('ALL LIVE WORKERD + STRICT-CSP PLAYWRIGHT E2E CHECKS PASSED!');
 } finally {
-  child.kill('SIGTERM');
+  await browser?.close();
+  await stack.stop();
 }

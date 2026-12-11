@@ -17,6 +17,7 @@ import * as supabaseMod from '../src/lib/supabase.ts';
 import { createBlankCase } from '../src/lib/offlineHsteps.ts';
 import { defaultPoints, parseExamPoints, pointsForNewItem, POINTS_OPTIONS, pointsOptionValue, receiptItemFromVariant } from '../src/lib/variant.ts';
 import { gateFigure } from '../src/lib/figure/gate.ts';
+import { gateAiFigure } from '../src/lib/figure/normalize.ts';
 import type { CurriculumCoreData, ReceiptSnapshot, ReconstructedItem, ReflectState, StudentCase, VariantDifficulty } from '../src/types/domain.ts';
 import type { WorkerEnv } from '../worker/env.ts';
 
@@ -53,6 +54,12 @@ const env = {
 } as WorkerEnv;
 const FIG = (() => {
   const g = gateFigure(PROMPT_FIGURE_EXEMPLAR);
+  if (!g.ok) throw new Error('exemplar');
+  return g.spec;
+})();
+/** What the AI routes keep: the same figure through the repairing gate (the origin's second "O" is left to the axes). */
+const AI_FIG = (() => {
+  const g = gateAiFigure(PROMPT_FIGURE_EXEMPLAR);
   if (!g.ok) throw new Error('exemplar');
   return g.spec;
 })();
@@ -99,7 +106,7 @@ describe('AI reads the problem from a photo and it is kept (S and E)', () => {
   it('returns what it read, with the figure only when it passes the gate', async () => {
     mockAi([{ problemSummary: '요약', steps: [], prereq: [], questions: [], sourceProblem: { text: '그림과 같이 $x$의 값은?', figure: PROMPT_FIGURE_EXEMPLAR, figureText: '' } }]);
     const res = (await (await ai('/scan', { problem: '', image: PHOTO })).json()) as { result: { sourceProblem: Record<string, unknown> } };
-    expect(res.result.sourceProblem).toMatchObject({ text: '그림과 같이 $x$의 값은?', figure: FIG });
+    expect(res.result.sourceProblem).toMatchObject({ text: '그림과 같이 $x$의 값은?', figure: AI_FIG });
 
     mockAi([{ transcript: '', sourceProblem: { text: '풀이 사진 속 문제', figure: BAD_FIG, figureText: '' } }]);
     const bad = (await (await ai('/express', { problem: '', image: PHOTO })).json()) as { result: { sourceProblem: Record<string, unknown> } };
@@ -138,7 +145,7 @@ describe('variants: 수능 style, numbers only, figures that follow the numbers'
     const [it0] = res.result.items;
     expect(it0.box).toEqual({ kind: 'conditions', items: ['A는 x축 위의 점', 'B는 y축 위의 점'] });
     expect('points' in it0).toBe(false); // 배점 was not asked for: the 4 the model wrote is left out
-    expect(it0.figure).toEqual(FIG);
+    expect(it0.figure).toEqual(AI_FIG);
     expect(it0.figureRepair).toBeUndefined();
   });
 
@@ -157,7 +164,7 @@ describe('variants: 수능 style, numbers only, figures that follow the numbers'
   it('redraws one figure: kept when it passes and does not show the answer', async () => {
     mockAi([{ figure: PROMPT_FIGURE_EXEMPLAR, note: '' }]);
     const ok = (await (await ai('/redraw-figure', { prompt: '삼각형의 넓이는?', difficulty: 'numbers', answer: { canonical: '12' }, errors: ['길이 글자'] })).json()) as { result: Record<string, unknown> };
-    expect(ok.result.figure).toEqual(FIG);
+    expect(ok.result.figure).toEqual(AI_FIG);
 
     mockAi([{ figure: BAD_FIG, note: '' }]);
     const bad = (await (await ai('/redraw-figure', { prompt: '삼각형의 넓이는?', answer: { canonical: '12' } })).json()) as { result: Record<string, unknown> };
@@ -300,13 +307,16 @@ describe('figures a model writes (found on a real run with Claude, 2026-12-11)',
     expect(res.result.items[0].figureRepair).toBeUndefined();
   });
 
-  it('tells the model how to write a plane figure: ATIMATH’s rules and an example that passes the gate', async () => {
+  it('tells the model how to write a plane figure: the figure library’s rules and an example that passes the gate', async () => {
     expect(gateFigure(PROMPT_GEOMETRY_EXEMPLAR).ok).toBe(true);
     const prompts = mockAi([{ original: 'o', items: [] }]);
     await ai('/reconstruct', { originalProblem: '원본', difficulty: 'same', count: 1 });
-    expect(prompts[0]).toContain('kind=geometry이면 axes는 모두 0');
-    expect(prompts[0]).toContain('유효한 JSON 예시(geometry)');
-    expect(prompts[0]).toContain('여덟 개를 **모두** 쓴다');
+    const text = (JSON.parse(prompts[0]) as Array<{ content: Array<{ type: string; text?: string }> }>)[0].content.find((c) => c.type === 'text')!.text!;
+    expect(text).toContain('kind는 geometry(좌표축 없는 평면도형');
+    // The keys that hold their default may be left out now: the repairing gate fills them in (axes of a plane figure).
+    const example = /^ {3}- 예시\(geometry\): (.+)$/m.exec(text);
+    expect(example).not.toBeNull();
+    expect(gateAiFigure(JSON.parse(example![1])).ok).toBe(true);
   });
 });
 
@@ -484,7 +494,7 @@ describe('배점: POST /api/ai/reconstruct', () => {
     const prompts = mockAi([{ figure: PROMPT_FIGURE_EXEMPLAR, note: '', points: 4 }], T);
     const res = (await (await ai('/redraw-figure', { prompt: '삼각형의 넓이는?', difficulty: 'same', answer: { canonical: '12' }, points: 4 })).json()) as { result: Record<string, unknown> };
     expect(Object.keys(res.result).sort()).toEqual(['figure', 'note']);
-    expect(res.result.figure).toEqual(FIG);
+    expect(res.result.figure).toEqual(AI_FIG);
     expect(prompts[0]).not.toContain('배점');
   });
 });

@@ -2321,3 +2321,122 @@
     padding: 64px 0 66px;
   }
 }
+
+/* ===== The problem photo as it was uploaded, and the request for a figure (StageProblemCard, VariantFigureTools) ===== */
+/* The whole photo, never cropped by the layout: scaled down to fit, larger on 「크게 보기」. */
+.problem-photo {
+  margin: 0 0 0.75rem;
+  min-width: 0;
+}
+
+.problem-photo-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin-bottom: 8px;
+}
+
+.problem-photo-open {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.problem-photo-open:hover {
+  border-color: var(--accent);
+}
+
+.problem-photo-open img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(60vh, 440px);
+  margin-inline: auto;
+  object-fit: contain;
+}
+
+/* Under the photo, never over it: a thin strip of a one-line problem keeps every word visible. */
+.problem-photo-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.problem-photo-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* What AI read sits under the photo, set apart by a hairline. */
+.stage-problem-card[data-has-photo] .problem-photo + .stage-problem-head,
+.stage-problem-card[data-has-photo] .problem-photo + .original-photo-only {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--hairline);
+}
+
+.original-photo-only {
+  margin: 0;
+}
+
+.stage-problem-card .original-figure-tools {
+  margin: 0.75rem 0 0;
+}
+
+.figure-make-hint {
+  margin: 0;
+}
+
+.figure-request {
+  min-width: 0;
+}
+
+.figure-request .field-label {
+  margin-bottom: 4px;
+}
+
+.variant-figure-tools textarea.figure-request-input {
+  min-height: 64px;
+}
+
+.figure-request-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+.figure-request-count {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 599px) {
+  .problem-photo-acts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .problem-photo-acts button {
+    width: 100%;
+  }
+}

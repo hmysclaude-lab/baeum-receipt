@@ -26,7 +26,7 @@ const BASELINE_PNG = path.join(BASELINE_DIR, 'old-ink-pad.png');
 const BASELINE_JSON = path.join(BASELINE_DIR, 'old-ink-pad.json');
 const SHOTS_DIR =
   process.env.SHEET_SHOTS_DIR ||
-  path.resolve(REPO_ROOT, '../baeum-receipt/.unlazy/baeum-sheet-20261211/reports/leaf-1.2.6-shots');
+  path.resolve(REPO_ROOT, '.unlazy/baeum-sheet-20261211/reports/leaf-1.2.6-shots');
 
 const ITEM = 'reconstructed';
 const TARGET_CHOICE_INDEX = '2'; // ③ (0-indexed data-sheet-choice)

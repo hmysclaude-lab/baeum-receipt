@@ -5,6 +5,7 @@ import { figureSelectionHandles, nearestFigureSelection, selectionKey, selection
 import type { FigureItem } from '../../lib/figure/spec.ts';
 import { gateFigure } from '../../lib/figure/gate.ts';
 import { sceneSvg, svgDataUrl } from '../../lib/figure/render.ts';
+import { cutNestedFills } from '../../lib/figure/baeumScene.ts';
 import { figureRaster } from '../../lib/figure/raster.ts';
 import { applyFigurePresentation, emptyFigurePresentation, readFigurePresentation, rebindFigurePresentation, type FigurePresentation } from '../../lib/figure/presentation.ts';
 import './FigureEditDialog.css';
@@ -59,7 +60,8 @@ export function FigureEditDialog({ figure, presentation, name, dependencyNotice,
   const alive = useRef(false), generation = useRef(0), gesture = useRef<Gesture | null>(null);
   const past = useRef<Snapshot[]>([]), future = useRef<Snapshot[]>([]);
   const display = useMemo(() => scene ? applyFigurePresentation(scene, draft) : null, [scene, draft]);
-  const preview = useMemo(() => display ? svgDataUrl(sceneSvg(display)) : '', [display]);
+  // Same picture as the item card: a filled shape inside another filled shape is drawn as a hole (baeumScene.ts).
+  const preview = useMemo(() => display ? svgDataUrl(sceneSvg(cutNestedFills(display))) : '', [display]);
   const handles = useMemo(() => scene ? figureSelectionHandles(scene, draft) : [], [scene, draft]);
   const tabStop = handles.find(item => selected && selectionKey(item.selection) === selectionKey(selected))?.selection ?? handles[0]?.selection;
   const label = selected?.kind === 'label' ? scene?.labels.find(item => item.id === selected.id) : undefined;

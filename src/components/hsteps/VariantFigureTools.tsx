@@ -1,21 +1,131 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
-import { PenLine, RefreshCw, Shapes } from 'lucide-react';
+import { MessageSquarePlus, PenLine, RefreshCw, Shapes, Sparkles } from 'lucide-react';
 import type { ReconstructedItem, StudentCase } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
+import type { CroppedImageResult } from '../ImageCropModal.tsx';
 import { callRedrawFigureAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { checkedFigure, resolveCoreProblem } from '../../lib/coreProblem.ts';
+import { needsFigure } from '../../lib/figure/needsFigure.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { ExamItem } from '../exam/ExamItem.tsx';
 import { FigureEditDialog } from '../figure/FigureEditDialog.tsx';
+import { AiProgressBanner } from './AiProgressBanner.tsx';
+import { ProblemPhoto } from './StageProblemCard.tsx';
+
+/** The teacher's words for the next drawing: what the server keeps of `teacherRequest` (it cuts at 200 too). */
+const REQUEST_MAX = 200;
+
+/** What a drawing that did not pass left behind, sent with the next try so AI fixes exactly that. */
+type FailedTry = { errors: string[]; failed?: unknown };
+
+/** Control characters out, spaces collapsed, at most 200 characters; empty means "no request" (draw as before). */
+function cleanRequest(text: string | undefined): string {
+  return (text ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, REQUEST_MAX);
+}
+
+/** Does the problem need a drawing? A reading that throws never hides the tools: it only makes the button quieter. */
+function figureWanted(input: Parameters<typeof needsFigure>[0]): boolean {
+  try {
+    return needsFigure(input);
+  } catch {
+    return false;
+  }
+}
+
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in map)) return map;
+  const next = { ...map };
+  delete next[key];
+  return next;
+}
+
+/**
+ * One AI drawing (「그림 만들기」 or 「그림 다시 그리기」): the last try's failed figure and reasons go with it, and
+ * what did not pass comes back as the next try's `FailedTry` (AI's note, then the checker's reasons).
+ */
+async function drawOnce(
+  params: Omit<Parameters<typeof callRedrawFigureAi>[0], 'teacherRequest' | 'failed' | 'errors'>,
+  request: string,
+  previous: FailedTry | null | undefined,
+): Promise<{ figure: FigureSpec | null; note: string; next: FailedTry | null }> {
+  const res = await callRedrawFigureAi({
+    ...params,
+    ...(request ? { teacherRequest: request } : {}),
+    ...(previous?.failed != null ? { failed: previous.failed } : {}),
+    ...(previous?.errors?.length ? { errors: previous.errors } : {}),
+  });
+  if (res.figure) return { figure: res.figure, note: '', next: null };
+  // As the automatic retries keep it (src/lib/api.ts): the note first (it is what the warning shows), then the
+  // checker's reasons; a try that wrote no figure keeps the one that failed before.
+  const reasons = Array.isArray(res.errors) ? res.errors.map((e) => String(e)).filter(Boolean) : [];
+  const errors = [res.note, ...reasons.filter((e) => e !== res.note)].filter(Boolean).slice(0, 8);
+  const failed = res.failed != null && typeof res.failed === 'object' ? res.failed : previous?.failed;
+  return { figure: null, note: res.note, next: { errors, ...(failed != null ? { failed } : {}) } };
+}
+
+function aiErrorText(err: unknown, fallback: string): string {
+  if (err instanceof PersonalKeyRequiredClientError) return err.message;
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+/**
+ * The teacher's request for the drawing, in their own words (optional; empty draws as before).
+ * A real label, the limit told to screen readers in the hint, the count shown on screen.
+ */
+function FigureRequestField({
+  id,
+  value,
+  onChange,
+  inputRef,
+}: {
+  id: string;
+  value: string;
+  onChange: (next: string) => void;
+  inputRef?: (el: HTMLTextAreaElement | null) => void;
+}) {
+  const hintId = `${id}-hint`;
+  return (
+    <div className="figure-request" data-figure-request>
+      <label htmlFor={id} className="field-label">
+        그림 요청 <span className="hint">(선택)</span>
+      </label>
+      <textarea
+        id={id}
+        ref={inputRef}
+        name="teacherRequest"
+        className="figure-request-input"
+        rows={2}
+        maxLength={REQUEST_MAX}
+        value={value}
+        placeholder="예: 작은 원은 흰색으로 비우고 나머지만 색칠 / 반지름 표시를 왼쪽으로"
+        aria-describedby={hintId}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <p id={hintId} className="hint figure-request-hint">
+        <span>비워 두면 문항대로 그려요. 발문의 조건과 어긋나는 요청은 따르지 않아요. 200자까지 적을 수 있어요.</span>
+        <span className="figure-request-count" aria-hidden="true">
+          {value.length}/{REQUEST_MAX}
+        </span>
+      </p>
+    </div>
+  );
+}
 
 /**
  * What a teacher can do about a variant's figure:
+ * - 「그림 다시 그리기」: AI draws it again, told what the checker found last time and what the teacher asked.
+ * - 「그림 만들기」: an item with no figure (and no failed one) gets one; the main button when the problem needs it.
  * - 「그림 편집」: labels, marks and 「수치 바꾸기」 on the figure it has (ATIMATH's figure editor).
- * - 「그림 다시 그리기」: AI draws it again, told what the checker found.
  * - 「원본 그림으로 그리기」: start from the original problem's figure and change its numbers to this variant's.
- * A figure that was expected but did not pass the check (`figureRepair`) is said plainly, never hidden.
+ * The request field (「그림 요청」, sent as `teacherRequest`) sits with the AI button. A figure that was expected but
+ * did not pass the check (`figureRepair`) is said plainly, never hidden; a redraw of a drawn figure that does not
+ * pass keeps the figure it had, and its reasons go with the next press.
  */
 export function VariantFigureTools({
   item,
@@ -32,9 +142,24 @@ export function VariantFigureTools({
   onChange: (patch: Partial<ReconstructedItem>) => void;
   onToast: (msg: string) => void;
 }) {
+  const fieldId = useId();
   const [editing, setEditing] = useState<null | 'own' | 'original'>(null);
-  const [redrawing, setRedrawing] = useState(false);
+  // Kept per item id: the R card shows one item at a time through the same tools.
+  const [busy, setBusy] = useState<Record<string, 'make' | 'redraw'>>({});
+  const [requests, setRequests] = useState<Record<string, string>>({});
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  /** A redraw of a drawn figure that did not pass: the figure stays, the reasons go with the next try. */
+  const [lastTry, setLastTry] = useState<Record<string, FailedTry>>({});
+  const focusField = useRef(false);
+
   const missing = !item.figure && Boolean(item.figureRepair);
+  const wanted = figureWanted({ stem: item.prompt, box: item.box, figureText: item.figureText, hasOriginalFigure: Boolean(originalFigure) });
+  const action: 'make' | 'redraw' = item.figure || missing ? 'redraw' : 'make';
+  const running = busy[item.id];
+  const request = requests[item.id] ?? '';
+  const failedRedraw = item.figure ? lastTry[item.id] : undefined;
+  // The request field is out whenever a drawing matters; for a problem with nothing to draw it opens on 「요청 적기」.
+  const showField = Boolean(item.figure) || missing || wanted || Boolean(opened[item.id]) || Boolean(request);
 
   const keep = (figure: unknown, presentation?: unknown) => {
     const kept = checkedFigure(figure);
@@ -44,6 +169,7 @@ export function VariantFigureTools({
     }
     const leak = figureRevealsAnswer(kept, {
       prompt: item.prompt,
+      box: item.box ?? null,
       choices: item.choices ?? [],
       answer: { choiceId: item.answer.choiceId || '', canonical: item.answer.canonical, acceptable: item.answer.acceptable ?? [] },
     });
@@ -56,27 +182,47 @@ export function VariantFigureTools({
     return true;
   };
 
-  const redraw = async () => {
-    if (redrawing) return;
-    setRedrawing(true);
+  const draw = async () => {
+    const id = item.id;
+    if (busy[id]) return;
+    const kind = action;
+    const hadFigure = Boolean(item.figure);
+    setBusy((b) => ({ ...b, [id]: kind }));
     try {
-      const { figure, note } = await callRedrawFigureAi({ caseId, unitLabel, item, originalFigure });
+      const previous = hadFigure ? lastTry[id] : item.figureRepair;
+      const { figure, note, next } = await drawOnce({ caseId, unitLabel, item, originalFigure }, cleanRequest(requests[id]), previous);
       if (figure) {
-        keep(figure);
-        onToast('그림을 다시 그렸습니다.');
+        if (keep(figure)) onToast(kind === 'make' ? '그림을 만들었습니다.' : '그림을 다시 그렸습니다.');
+        setLastTry((t) => without(t, id));
+      } else if (hadFigure) {
+        // The figure the teacher has stays; what went wrong is carried into the next press.
+        if (next) setLastTry((t) => ({ ...t, [id]: next }));
+        onToast(`지금 그림은 그대로 두었어요. ${note}`);
       } else {
-        onChange({ figureRepair: { errors: [note, ...(item.figureRepair?.errors ?? [])].slice(0, 8), failed: item.figureRepair?.failed } });
+        onChange({ figureRepair: next ?? { errors: [note] } });
         onToast(note);
       }
     } catch (err) {
-      onToast(err instanceof PersonalKeyRequiredClientError ? err.message : err instanceof Error ? err.message : '그림을 다시 그리지 못했습니다.');
+      onToast(aiErrorText(err, kind === 'make' ? '그림을 만들지 못했습니다.' : '그림을 다시 그리지 못했습니다.'));
     } finally {
-      setRedrawing(false);
+      setBusy((b) => without(b, id));
     }
   };
 
+  const drawLabel = running
+    ? running === 'make'
+      ? '그림 만드는 중…'
+      : '그림 다시 그리는 중…'
+    : action === 'make'
+      ? '그림 만들기'
+      : '그림 다시 그리기';
+
   return (
-    <div className="variant-figure-tools" data-figure-state={item.figure ? 'drawn' : missing ? 'missing' : 'none'}>
+    <div
+      className="variant-figure-tools"
+      data-figure-state={item.figure ? 'drawn' : missing ? 'missing' : 'none'}
+      data-figure-wanted={wanted ? 'true' : undefined}
+    >
       {missing && (
         <Banner
           status="warning"
@@ -84,24 +230,74 @@ export function VariantFigureTools({
           description={`${item.figureRepair?.errors[0] || '문항의 수치와 그림이 맞지 않았습니다.'} 다시 그리거나${originalFigure ? ' 원본 그림에서 수치를 바꿔' : ''} 직접 맞춰 주세요.`}
         />
       )}
+      {failedRedraw && !running && (
+        <Banner
+          status="warning"
+          title="다시 그린 그림은 쓰지 않았어요"
+          description={`${failedRedraw.errors[0] || '검사를 통과하지 못했습니다.'} 지금 그림은 그대로예요. 다시 누르면 이 사유를 고쳐 그립니다.`}
+        />
+      )}
       {item.figure && item.figureGuardWarning && <Banner status="warning" title="그림 확인" description={item.figureGuardWarning} />}
       {!item.figure && !missing && item.figureGuardWarning && <Banner status="warning" title="도형 정답 노출 차단" description={item.figureGuardWarning} />}
+      {!item.figure && !missing && wanted && (
+        <p className="hint figure-make-hint">이 문항은 그림이 있어야 풀기 쉬워요. 「그림 만들기」로 그림을 넣을 수 있어요.</p>
+      )}
+      {showField && (
+        <FigureRequestField
+          id={fieldId}
+          value={request}
+          onChange={(next) => setRequests((r) => ({ ...r, [item.id]: next }))}
+          inputRef={(el) => {
+            if (el && focusField.current) {
+              focusField.current = false;
+              el.focus();
+            }
+          }}
+        />
+      )}
       <div className="row variant-figure-actions">
-        {item.figure && <Button label="그림 편집" variant="secondary" size="lg" icon={<PenLine size={15} />} onClick={() => setEditing('own')} />}
-        {(missing || item.figure) && (
+        <Button
+          label={drawLabel}
+          variant={missing || (action === 'make' && wanted) ? 'primary' : action === 'make' ? 'ghost' : 'secondary'}
+          size="lg"
+          icon={action === 'make' ? <Sparkles size={15} /> : <RefreshCw size={15} />}
+          isLoading={Boolean(running)}
+          onClick={() => void draw()}
+        />
+        {!showField && (
           <Button
-            label={redrawing ? '그림 다시 그리는 중…' : '그림 다시 그리기'}
-            variant={missing ? 'primary' : 'ghost'}
+            label="요청 적기"
+            variant="ghost"
             size="lg"
-            icon={<RefreshCw size={15} />}
-            isDisabled={redrawing}
-            onClick={() => void redraw()}
+            icon={<MessageSquarePlus size={15} />}
+            onClick={() => {
+              focusField.current = true;
+              setOpened((o) => ({ ...o, [item.id]: true }));
+            }}
           />
         )}
+        {/* Hand edits wait while AI draws, so the drawing that comes back cannot overwrite them. */}
+        {item.figure && (
+          <Button label="그림 편집" variant="secondary" size="lg" icon={<PenLine size={15} />} isDisabled={Boolean(running)} onClick={() => setEditing('own')} />
+        )}
         {!item.figure && originalFigure && (
-          <Button label="원본 그림으로 그리기" variant="secondary" size="lg" icon={<Shapes size={15} />} onClick={() => setEditing('original')} />
+          <Button
+            label="원본 그림으로 그리기"
+            variant="secondary"
+            size="lg"
+            icon={<Shapes size={15} />}
+            isDisabled={Boolean(running)}
+            onClick={() => setEditing('original')}
+          />
         )}
       </div>
+      <AiProgressBanner
+        active={Boolean(running)}
+        feature="reconstruct"
+        title={running === 'make' ? 'AI가 그림을 만들고 있어요' : 'AI가 그림을 다시 그리고 있어요'}
+        subtitle={cleanRequest(request) ? `요청: ${cleanRequest(request)}` : undefined}
+        stageHint="문항의 수치와 조건에 맞게 그리고, 길이·각도·좌표가 맞는지 검사하고 있어요. 통과하지 못하면 그 사유를 알려 드려요."
+      />
       {editing && (editing === 'own' ? item.figure : originalFigure) && (
         <FigureEditDialog
           figure={editing === 'own' ? item.figure : originalFigure}
@@ -111,6 +307,7 @@ export function VariantFigureTools({
           onApply={({ figure, presentation }) => {
             if (keep(figure, presentation)) {
               setEditing(null);
+              setLastTry((t) => without(t, item.id));
               onToast('문항 그림을 적용했습니다.');
             }
           }}
@@ -120,51 +317,198 @@ export function VariantFigureTools({
   );
 }
 
-/** Under the original-problem field in R: the original as an exam item, and its figure (edit / remove). */
+const sameText = (a: string | undefined, b: string | undefined) => (a ?? '').replace(/\s+/g, ' ').trim() === (b ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Under the original-problem field in R: the photo the teacher uploaded first, as it is (press to see it large),
+ * then the original as an exam item under 「AI가 읽은 내용」 (later stages build on it, so it stays), and its figure
+ * (edit / remove, or 「그림 만들기」 when the words are there but the figure is not). Without a photo (none, expired
+ * or deleted) it is the reading alone, as before. Teacher screens only: the photo is never part of a receipt.
+ */
 export function OriginalProblemPreview({
   studentCase,
   onUpdateCase,
   onToast,
+  photo,
+  unitLabel = '',
 }: {
   studentCase: StudentCase;
   onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onToast: (msg: string) => void;
+  /**
+   * The photo the original problem came from, while the browser still has it: the store's `CroppedImageResult`
+   * (`useCaseStore`: `scanPhoto`, else `expressPhoto`, which ReflectPanel holds as `fallbackPhoto`). Null or left
+   * out: no photo, the reading alone.
+   */
+  photo?: CroppedImageResult | null;
+  /** The case's unit (e.g. 「중1 원과 부채꼴」), told to AI by 「그림 만들기」. */
+  unitLabel?: string;
 }) {
+  const fieldId = useId();
   const [editing, setEditing] = useState(false);
+  /** The case whose original AI is drawing now (another case opened meanwhile is not shown as busy). */
+  const [makingFor, setMakingFor] = useState<string | null>(null);
+  const [request, setRequest] = useState('');
+  const [opened, setOpened] = useState(false);
+  const [lastTry, setLastTry] = useState<FailedTry | null>(null);
+  // The request and the last failure belong to one case's original: another case starts clean.
+  const [stateFor, setStateFor] = useState(studentCase.id);
+  if (stateFor !== studentCase.id) {
+    setStateFor(studentCase.id);
+    setRequest('');
+    setOpened(false);
+    setLastTry(null);
+  }
+  const focusField = useRef(false);
+  const making = makingFor === studentCase.id;
   const core = resolveCoreProblem(studentCase, 'reflect');
-  if (!core.text && !core.figure && !core.figureText) return null;
+  const hasProblem = Boolean(core.text || core.figure || core.figureText);
+  if (!hasProblem && !photo) return null;
   const from = core.source === 'reflect' ? '' : core.source === 'express' ? 'E 단계의 문제' : 'S 단계의 핵심 문제';
-  // Editing the figure makes it R's own copy (with the words it belongs to).
+  // Editing the figure makes it R's own copy (with the words it belongs to, the figure's description included).
   const setFigure = (figure: FigureSpec | null, presentation?: unknown) =>
     onUpdateCase((prev) => {
-      const reflect = { ...prev.reflect, originalProblem: prev.reflect.originalProblem.trim() ? prev.reflect.originalProblem : core.text, originalFigure: figure };
+      const ownText = prev.reflect.originalProblem.trim();
+      const reflect = {
+        ...prev.reflect,
+        originalProblem: ownText ? prev.reflect.originalProblem : core.text,
+        originalFigure: figure,
+        ...(!ownText && !(prev.reflect.originalFigureText || '').trim() && core.figureText ? { originalFigureText: core.figureText } : {}),
+      };
       if (figure && presentation !== undefined) reflect.originalFigurePresentation = presentation;
       else delete reflect.originalFigurePresentation;
       return { ...prev, reflect };
     }, studentCase.id);
+
+  // What sits under the photo is AI's reading unless the teacher wrote it: R copies the words when items are made,
+  // so a copy is AI's when the stage it came from was read by AI, or when no stage has it (read from the photo then).
+  const stagesWithIt = core.text ? [studentCase.scan, studentCase.express].filter((s) => sameText(s.problem, core.text)) : [];
+  const readByAi =
+    Boolean(photo) &&
+    (core.origin === 'ai' || stagesWithIt.some((s) => s.problemOrigin === 'ai') || (core.source === 'reflect' && stagesWithIt.length === 0));
+  const unconfirmed = core.origin === 'ai' && !core.confirmed;
+
+  const canMake = Boolean(core.text) && !core.figure;
+  const wanted = canMake && figureWanted({ stem: core.text, figureText: core.figureText });
+  const showField = canMake && (wanted || opened || Boolean(request));
+
+  const make = async () => {
+    if (makingFor || !core.text) return;
+    setMakingFor(studentCase.id);
+    try {
+      const { figure, note, next } = await drawOnce(
+        {
+          caseId: studentCase.id,
+          unitLabel,
+          // The original has no answer to hide and no choices of its own: the figure follows its words.
+          item: { prompt: core.text, box: null, choices: [], answer: { canonical: '' }, figureText: core.figureText, difficulty: 'same', responseKind: 'text-input' },
+          originalFigure: null,
+        },
+        cleanRequest(request),
+        lastTry,
+      );
+      const kept = figure ? checkedFigure(figure) : null;
+      if (kept) {
+        setFigure(kept);
+        setLastTry(null);
+        onToast('원본 문항에 그림을 넣었습니다. 재구성 문항이 이 그림을 따릅니다.');
+      } else {
+        setLastTry(next ?? { errors: [note || '그림 검사를 통과하지 못했습니다.'] });
+        onToast(note || '그림 검사를 통과하지 못해 적용하지 않았습니다.');
+      }
+    } catch (err) {
+      onToast(aiErrorText(err, '그림을 만들지 못했습니다.'));
+    } finally {
+      setMakingFor(null);
+    }
+  };
+
+  // Beside the photo the words are what AI read (or, when the teacher wrote them, the problem as an item).
+  const headTitle = `${photo ? (readByAi ? 'AI가 읽은 내용' : '문항으로 보기') : '원본 문항'}${from ? ` · ${from}` : ''}`;
   return (
-    <div className="stage-problem-card" data-stage-problem="reflect">
-      <div className="stage-problem-head">
-        <span className="stage-problem-title">원본 문항{from ? ` · ${from}` : ''}</span>
-        {core.origin === 'ai' && !core.confirmed && <span className="stage-problem-badge is-ai">AI가 사진에서 읽음 · 확인 전</span>}
-        <div className="stage-problem-actions">
-          {core.figure && (
-            <>
-              <Button label="그림 편집" variant="secondary" size="lg" icon={<PenLine size={15} />} onClick={() => setEditing(true)} />
-              <Button
-                label="그림 빼기"
-                variant="ghost"
-                size="lg"
-                onClick={() => {
-                  setFigure(null);
-                  onToast('원본 그림을 뺐습니다. 재구성 문항은 그림 없이 만들어집니다.');
-                }}
+    <div className="stage-problem-card" data-stage-problem="reflect" data-has-photo={photo ? 'true' : undefined}>
+      {photo && <ProblemPhoto photo={photo} alt="원본 문제 사진" title="원본 문항 · 처음 올린 사진" />}
+      {!hasProblem ? (
+        <p className="hint original-photo-only">아직 글로 옮기지 않았어요. 재구성 문항을 만들 때 AI가 이 사진에서 문제를 읽습니다.</p>
+      ) : (
+        <>
+          <div className="stage-problem-head">
+            <span className="stage-problem-title">{headTitle}</span>
+            {unconfirmed && <span className="stage-problem-badge is-ai">{readByAi ? '확인 전' : 'AI가 사진에서 읽음 · 확인 전'}</span>}
+            <div className="stage-problem-actions">
+              {core.figure && (
+                <>
+                  <Button label="그림 편집" variant="secondary" size="lg" icon={<PenLine size={15} />} onClick={() => setEditing(true)} />
+                  <Button
+                    label="그림 빼기"
+                    variant="ghost"
+                    size="lg"
+                    onClick={() => {
+                      setFigure(null);
+                      onToast('원본 그림을 뺐습니다. 재구성 문항은 그림 없이 만들어집니다.');
+                    }}
+                  />
+                </>
+              )}
+            </div>
+          </div>
+          <ExamItem stem={core.text || '(문제 글 없음)'} figure={core.figure} figurePresentation={core.figurePresentation} figureText={core.figureText} label="원본 문항" />
+          {canMake && (
+            <div className="variant-figure-tools original-figure-tools" data-figure-state="none" data-figure-wanted={wanted ? 'true' : undefined}>
+              {lastTry && !making && (
+                <Banner
+                  status="warning"
+                  title="그림이 검사를 통과하지 못했어요"
+                  description={`${lastTry.errors[0] || '문제의 수치와 그림이 맞지 않았습니다.'} 다시 누르면 이 사유를 고쳐 그립니다.`}
+                />
+              )}
+              {wanted && !lastTry && <p className="hint figure-make-hint">원본 문항에 그림이 없어요. 그림을 넣으면 재구성 문항도 그 그림을 따라 그려요.</p>}
+              {showField && (
+                <FigureRequestField
+                  id={fieldId}
+                  value={request}
+                  onChange={setRequest}
+                  inputRef={(el) => {
+                    if (el && focusField.current) {
+                      focusField.current = false;
+                      el.focus();
+                    }
+                  }}
+                />
+              )}
+              <div className="row variant-figure-actions">
+                <Button
+                  label={making ? '그림 만드는 중…' : '그림 만들기'}
+                  variant={wanted || lastTry ? 'primary' : 'ghost'}
+                  size="lg"
+                  icon={<Sparkles size={15} />}
+                  isLoading={making}
+                  onClick={() => void make()}
+                />
+                {!showField && (
+                  <Button
+                    label="요청 적기"
+                    variant="ghost"
+                    size="lg"
+                    icon={<MessageSquarePlus size={15} />}
+                    onClick={() => {
+                      focusField.current = true;
+                      setOpened(true);
+                    }}
+                  />
+                )}
+              </div>
+              <AiProgressBanner
+                active={making}
+                feature="reconstruct"
+                title="AI가 원본 문항의 그림을 만들고 있어요"
+                subtitle={cleanRequest(request) ? `요청: ${cleanRequest(request)}` : undefined}
+                stageHint="문제에 적힌 수치와 조건에 맞게 그리고, 길이·각도·좌표가 맞는지 검사하고 있어요."
               />
-            </>
+            </div>
           )}
-        </div>
-      </div>
-      <ExamItem stem={core.text || '(문제 글 없음)'} figure={core.figure} figurePresentation={core.figurePresentation} figureText={core.figureText} label="원본 문항" />
+        </>
+      )}
       {editing && core.figure && (
         <FigureEditDialog
           figure={core.figure}

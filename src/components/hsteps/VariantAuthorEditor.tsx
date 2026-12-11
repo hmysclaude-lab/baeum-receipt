@@ -13,7 +13,7 @@ import type {
 import { verifyCalculationDetailed, verifyCalculationExpr } from '../../lib/math.ts';
 import { DIFF_OPTIONS, parseExamPoints, POINTS_OPTIONS, pointsOptionValue, RESPONSE_KIND_OPTIONS } from '../../lib/variant.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
-import { FigureView } from '../../lib/figure/FigureView.tsx';
+import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
 import type { ExamBox } from '../../types/domain.ts';
 import { VariantFigureTools } from './VariantFigureTools.tsx';
@@ -89,8 +89,9 @@ export function VariantAuthorEditor({
       prompt: item.prompt,
       choices: item.choices,
       answer: item.answer,
+      box: item.box ?? null,
     });
-  }, [item.figure, item.prompt, item.choices, item.answer]);
+  }, [item.figure, item.prompt, item.choices, item.answer, item.box]);
 
   const emitWithGuards = (patch: Partial<ReconstructedItem>, markPromptRecheck = false) => {
     const nextPrompt = patch.prompt !== undefined ? patch.prompt : item.prompt;
@@ -105,6 +106,7 @@ export function VariantAuthorEditor({
         prompt: nextPrompt,
         choices: nextChoices,
         answer: nextAnswer,
+        box: patch.box !== undefined ? patch.box : item.box ?? null,
       });
       nextFigureGuardWarning = leak ? `정답 노출 경고: ${leak}` : null;
     }
@@ -410,7 +412,7 @@ export function VariantAuthorEditor({
             />
           )}
           <div style={{ marginTop: 10 }}>
-            <FigureView figure={item.figure} presentation={item.figurePresentation} fallbackUrl="" caption="" />
+            <BaeumFigureView figure={item.figure} presentation={item.figurePresentation} fallbackUrl="" caption="" />
           </div>
         </section>
       )}

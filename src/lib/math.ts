@@ -1,4 +1,5 @@
 import katex from 'katex';
+import { normalizeMathTypography } from './mathTypography.ts';
 
 export {
   evalRational,
@@ -93,15 +94,43 @@ export function splitMathSegments(input: string): MathSegment[] {
   return out;
 }
 
+const KATEX_OPTIONS = {
+  throwOnError: false,
+  strict: 'ignore',
+  trust: false,
+  maxExpand: 100,
+} as const;
+
+/** KaTeX answers a formula it cannot parse with one span of this class instead of throwing. */
+const isKatexError = (html: string) => html.startsWith('<span class="katex-error"');
+
+/** KaTeX copies its input into a MathML annotation, escaped like this. */
+const ANNOTATION = /(<annotation encoding="application\/x-tex">)[^]*?(<\/annotation>)/;
+const ANNOTATION_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#x27;' };
+const annotationText = (tex: string) => tex.replace(/[&<>"']/g, (ch) => ANNOTATION_ESCAPES[ch]);
+
+/**
+ * The one place where LaTeX becomes HTML, for every screen, print and PNG.
+ *
+ * The formula is drawn from its display form (capitals and units upright, see mathTypography.ts). `tex` itself is
+ * not changed: the MathML annotation KaTeX writes next to the drawing still carries the author's LaTeX, and if the
+ * display form does not parse, the formula is drawn (or its error shown) exactly as it was before this rule existed.
+ */
 export function renderLatexToHtml(tex: string, displayMode: boolean): string {
+  const options = { ...KATEX_OPTIONS, displayMode };
   try {
-    return katex.renderToString(tex, {
-      displayMode,
-      throwOnError: false,
-      strict: 'ignore',
-      trust: false,
-      maxExpand: 100,
-    });
+    const display = normalizeMathTypography(tex);
+    if (display !== tex) {
+      const html = katex.renderToString(display, options);
+      if (!isKatexError(html)) {
+        return html.replace(ANNOTATION, (_match, open: string, close: string) => open + annotationText(tex) + close);
+      }
+    }
+  } catch {
+    // Whatever went wrong with the display form, the formula is still drawn from what the author wrote.
+  }
+  try {
+    return katex.renderToString(tex, options);
   } catch {
     return escapeHtml(tex);
   }

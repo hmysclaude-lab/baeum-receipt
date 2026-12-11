@@ -8,6 +8,12 @@
  * triangle was refused for the missing axes, every time. Only what is absent is filled in, with the value the
  * spec itself prescribes for "nothing here"; nothing the model wrote is changed, and the gate still checks the
  * mathematics. A graph without axes is left alone: there is no honest default for its ranges.
+ *
+ * Superseded by `gateAiFigure` in ./normalize.ts, which repairs the other ways a model writes the same figure
+ * (`{name, x, y}` points, numbers as text, LaTeX in labels, other spellings, a wrapper) and fits a graph's frame
+ * from what it draws. This function is kept exactly as it was — callers that still use it see no change, and its
+ * behaviour is the "before" that tests/figureNormalize.test.ts and the release checks measure against. New code
+ * should call `gateAiFigure(raw)` instead of `gateFigure(completeFigureDraft(raw))`.
  */
 
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);

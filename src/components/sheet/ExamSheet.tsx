@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type NamedExoticComponent, type ReactNode } from 'react';
 import { gateFigure } from '../../lib/figure/gate.ts';
-import { FigureView } from '../../lib/figure/FigureView.tsx';
+import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
 import { SHEET_LOGICAL_W, type SheetItem, type SheetLayout, type SheetNote } from '../../lib/sheet/types.ts';
 import { SHEET_V1, sheetParts, sheetRuns, sheetUnits, type SheetPart } from '../../lib/sheet/v1.ts';
 import { SHEET_FONT, isDisplayLine, runLines, sheetLineHtml, sheetLineUnits, sheetPrintedText } from './sheetMarkup.ts';
@@ -173,7 +173,7 @@ function Part({ model, part }: { model: SheetModel; part: SheetPart }): ReactNod
       return (
         <div className="xs1-part xs1-fig" data-sheet-part="fig" style={style}>
           <div className="xs1-fig-box" style={{ width: fig.w, height: fig.h, marginLeft: (SHEET_LOGICAL_W - fig.w) / 2 }}>
-            {model.figureOk && <FigureView figure={item.figure} presentation={item.figurePresentation} fallbackUrl="" caption="" />}
+            {model.figureOk && <BaeumFigureView figure={item.figure} presentation={item.figurePresentation} fallbackUrl="" caption="" />}
           </div>
         </div>
       );
