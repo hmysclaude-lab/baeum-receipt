@@ -1,6 +1,7 @@
 import type { WorkerEnv } from './env.ts';
 import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, verifyTeacherAuth } from './auth.ts';
 import { buildSecurityHeaders, jsonResponse, readBodyCapped, redactPublicTokens } from './securityHeaders.ts';
+import { handleAiJobsRoute } from './routes/aiJobs.ts';
 import { handleAiRoute } from './routes/ai.ts';
 import { sweepAbandonedReservations } from './ai/waterfall.ts';
 import { handleSettingsRoute } from './routes/settings.ts';
@@ -12,6 +13,7 @@ import { handleVoiceLiveSocket, handleVoiceRoute } from './routes/voice.ts';
 import { handleAtiIntegrationRoute, handlePublicAtiOpen, sweepAtiLinks } from './routes/ati.ts';
 
 export { sweepAbandonedReservations };
+export { TeacherAiJobs } from './ai/jobs.ts';
 export { ReceiptRoom } from './live/receiptRoom.ts';
 
 const TEACHER_LIVE_SOCKET_RE = /^\/api\/receipts\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/live$/i;
@@ -86,6 +88,14 @@ export default {
             // ignore malformed csp report
           }
           return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+        }
+
+        const jobsSub = matchPrefix(pathname, '/api/ai/jobs');
+        if (jobsSub !== null) {
+          const result = await handleAiJobsRoute(request, env, jobsSub);
+          const headers = new Headers(result.headers);
+          headers.set('Cache-Control', 'private, no-store');
+          return new Response(result.body, {status:result.status,headers});
         }
 
         const aiSub = matchPrefix(pathname, '/api/ai');

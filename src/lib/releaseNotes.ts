@@ -22,6 +22,16 @@ export const RELEASE_CATEGORIES: readonly ReleaseCategory[] = ['새 기능', '�
 
 export const RELEASE_NOTES: readonly ReleaseNote[] = [
   {
+    version: '2026.12.11.5',
+    date: '2026-12-11',
+    category: '개선',
+    title: '화면을 떠난 뒤에도 AI 결과를 알림에서 확인할 수 있습니다',
+    changes: [
+      'AI 작업을 접수하면 서버가 계속 처리합니다. 다른 학생 사례를 열거나 로그아웃한 뒤에도 같은 교사 계정의 오른쪽 위 종 아이콘에서 최근 7일의 결과를 확인할 수 있습니다.',
+      '알림을 누르면 요청한 사례와 단계가 열립니다. 작업 중에 원본을 고쳤으면 결과를 확인한 뒤 적용할 수 있고, 문항 수정안은 현재 문항과 비교한 뒤 바꿀 수 있습니다.',
+    ],
+  },
+  {
     version: '2026.12.11.4',
     date: '2026-12-11',
     category: '오류 수정',

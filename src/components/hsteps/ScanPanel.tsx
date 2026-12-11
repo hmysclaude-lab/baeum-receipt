@@ -1,3 +1,5 @@
+import { runCaseAiJob } from '../../lib/aiJobClient.ts';
+import { caseAiTarget } from '../../lib/aiJobApply.ts';
 import { useRef, useState } from 'react';
 import { ArrowDownCircle, Camera, Compass, ExternalLink, Image as ImageIcon, Receipt, Scissors } from 'lucide-react';
 import { Banner } from '@astryxdesign/core/Banner';
@@ -12,7 +14,7 @@ import type {
   SupportLevel,
 } from '../../types/domain.ts';
 import { formatUnitCatalogForPrompt, getCurriculumIndex } from '../../lib/curriculum.ts';
-import { callScanAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineScan, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import { isCommitEnter } from '../../lib/variant.ts';
 import {
@@ -28,7 +30,7 @@ import { MathText } from '../MathText.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
 import { StageProblemCard } from './StageProblemCard.tsx';
-import { applyReadProblem, withTeacherProblemText } from '../../lib/coreProblem.ts';
+import { withTeacherProblemText } from '../../lib/coreProblem.ts';
 
 const SUPPORT_OPTIONS: Array<{ value: SupportLevel; label: string }> = [
   { value: 'unselected', label: '도움 조건 선택' },
@@ -92,33 +94,19 @@ export function ScanPanel({
       onToast('핵심 문제를 적거나 문제 사진을 넣어 주세요.');
       return;
     }
-    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
       const cat = formatUnitCatalogForPrompt(core, curUnit.id);
-      const { result, meta } = await callScanAi({
+      await runCaseAiJob(caseAiTarget(studentCase, 'scan', 'scan'), {
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         unitId: curUnit.id,
         standardsText: cat.standardsText,
         problem: scan.problem.trim(),
         prereqCatalog: cat.prereqCatalog,
         bankReference: cat.bankReference,
-        image: photo ? { base64: photo.base64, mimeType: photo.mimeType } : null,
+        image: photo ? { base64: photo.base64, mimeType: photo.mimeType, ...(scan.photoId ? { photoId: scan.photoId } : {}) } : null,
       });
-      // What AI read from the photo is kept in the case for every later stage (src/lib/coreProblem.ts).
-      onUpdateCase((prev) => applyReadProblem({
-        ...prev,
-        scan: {
-          ...prev.scan,
-          result,
-          basicMode: false,
-          selectedIds: result.questions.map((q) => q.id),
-          marks: {},
-        },
-      }, 'scan', result.sourceProblem), targetCaseId);
-      onToast(`선수 진단 질문 완성 (Tier ${meta.tier} · ${meta.model})`);
-      if (result.sourceProblem?.figureNote) onToast(result.sourceProblem.figureNote);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -173,36 +161,23 @@ export function ScanPanel({
   const handleSimpler = async (q: DiagnosticQuestion) => {
     if (!curUnit) return;
     const targetCaseId = studentCase.id;
+    let accepted = false;
     setSimplerBusyId(q.id);
     try {
       const cat = formatUnitCatalogForPrompt(core, curUnit.id);
-      const { question, meta } = await callSimplerQuestionAi({
+      await runCaseAiJob(caseAiTarget(studentCase, 'scan', 'simpler-question', q.id), {
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         originalQuestion: q.text,
         studentResponse: q.studentResponse || '막힘',
         prereqCatalog: cat.prereqCatalog,
         depth: (q.simplerDepth || 0) + 1,
         parentQuestionId: q.id,
-      });
-      onUpdateCase((prev) => {
-        if (!prev.scan.result) return prev;
-        const idx = prev.scan.result.questions.findIndex((x) => x.id === q.id);
-        if (idx < 0) return prev;
-        const nextQs = [...prev.scan.result.questions];
-        nextQs.splice(idx + 1, 0, question);
-        return {
-          ...prev,
-          scan: {
-            ...prev.scan,
-            result: { ...prev.scan.result, questions: nextQs },
-            selectedIds: [...prev.scan.selectedIds, question.id],
-          },
-        };
-      }, targetCaseId);
-      onToast(`한 단계 쉬운 질문을 추가했습니다 (Tier ${meta.tier}).`);
+      }, () => { accepted = true; });
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
+      } else if (accepted) {
+        onToast(err instanceof Error ? err.message : 'AI 알림에서 요청 결과를 확인해 주세요.');
       } else {
         const fallbackText = q.ifStuck || '더 작은 자연수 예시로 먼저 뜻을 말해 볼까요?';
         const simplerQ: DiagnosticQuestion = {

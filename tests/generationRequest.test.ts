@@ -1,3 +1,4 @@
+import { connectSsrAiJobs } from './helpers/ssrAiJobs.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -378,6 +379,7 @@ function screen(reflect: Partial<ReflectState> = {}, over: Partial<StudentCase> 
     case: { ...blank, ...over, reflect: { ...blank.reflect, originalProblem: '$2x+3=7$일 때, $x$의 값은?', ...reflect } },
     toasts: [],
   };
+  connectSsrAiJobs(state);
   rendered.buttons.clear();
   const noop = () => undefined;
   const html = renderToStaticMarkup(
@@ -451,7 +453,8 @@ describe('the R screen: 「요청 사항」 in the generation settings', () => {
     expect(view.state.case.reflect.items).toHaveLength(1);
     expect(view.state.case.reflect.items[0].keptCondition).toBe('요청: 실생활 상황(꽃밭)으로 바꿈'); // where the model says what it did with the request
     expect(view.state.case.reflect.teacherRequest).toBe(`  ${ASK}  `);
-    expect(view.state.toasts.at(-1)).toContain('요청 사항 반영');
+    // The app's job notification reports completion; the panel only submits and displays the result.
+    expect(view.state.toasts).toHaveLength(0);
   });
 
   it('「배치 미리 만들기 (4종)」 sends it with each of the four kinds', async () => {
@@ -468,7 +471,7 @@ describe('the R screen: 「요청 사항」 in the generation settings', () => {
     const one = mockApp([{ original: 'o', items: [plain()] }]);
     await single.press('AI 동형문항 만들기');
     expect('teacherRequest' in one.bodies[0]).toBe(false);
-    expect(single.state.toasts.at(-1)).not.toContain('요청 사항');
+    expect(single.state.toasts).toHaveLength(0);
 
     const batch = screen();
     const four = mockApp([1, 2, 3, 4].map(() => ({ original: 'o', items: [plain()] })));

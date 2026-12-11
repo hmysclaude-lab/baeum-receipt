@@ -1,3 +1,4 @@
+import { connectSsrAiJobs } from './helpers/ssrAiJobs.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -569,6 +570,7 @@ describe('배점: the R screen (ReflectPanel) and the item editor', () => {
   function screen(reflect: Partial<ReflectState> = {}) {
     const blank = createBlankCase(UNIT.id);
     const state: { case: StudentCase } = { case: { ...blank, reflect: { ...blank.reflect, originalProblem: '$2x+3=7$일 때, $x$의 값은?', ...reflect } } };
+    connectSsrAiJobs(state);
     rendered.buttons.clear();
     rendered.switches.clear();
     const noop = () => undefined;

@@ -19,9 +19,15 @@
   },
   // Live solution pads: one room per receipt (WebSocket hibernation, SQLite-backed storage)
   "durable_objects": {
-    "bindings": [{ "name": "RECEIPT_ROOM", "class_name": "ReceiptRoom" }]
+    "bindings": [
+      { "name": "RECEIPT_ROOM", "class_name": "ReceiptRoom" },
+      { "name": "AI_JOBS", "class_name": "TeacherAiJobs" }
+    ]
   },
-  "migrations": [{ "tag": "v1-receipt-room", "new_sqlite_classes": ["ReceiptRoom"] }],
+  "migrations": [
+    { "tag": "v1-receipt-room", "new_sqlite_classes": ["ReceiptRoom"] },
+    { "tag": "v2-teacher-ai-jobs", "new_sqlite_classes": ["TeacherAiJobs"] }
+  ],
   "vars": {
     "APP_ENV": "production",
     "MASTER_EMAILS": "hotdeli88@gmail.com",

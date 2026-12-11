@@ -15,11 +15,12 @@ import { DIFF_OPTIONS, parseExamPoints, POINTS_OPTIONS, pointsOptionValue, RESPO
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
-import type { ExamBox } from '../../types/domain.ts';
+import type { ExamBox, StudentCase } from '../../types/domain.ts';
 import { VariantFigureTools } from './VariantFigureTools.tsx';
 import { MathText } from '../MathText.tsx';
 
 export interface VariantAuthorEditorProps {
+  studentCase?: StudentCase;
   item: ReconstructedItem;
   onChange: (patch: Partial<ReconstructedItem>) => void;
   onDone: () => void;
@@ -64,6 +65,7 @@ function MathPreviewBox({ text, label }: { text: string; label?: string }) {
 }
 
 export function VariantAuthorEditor({
+  studentCase,
   item,
   onChange,
   onDone,
@@ -385,6 +387,7 @@ export function VariantAuthorEditor({
       <section className="variant-author-section">
         <div className="field-label">그림</div>
         <VariantFigureTools
+          studentCase={studentCase}
           item={item}
           originalFigure={originalFigure ?? null}
           unitLabel={unitLabel ?? ''}

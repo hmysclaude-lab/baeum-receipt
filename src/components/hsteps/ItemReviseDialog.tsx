@@ -1,3 +1,5 @@
+import { runCaseAiJob, commitAiRevision, getAiJobIdForResult, listAiJobs, getAiJob } from '../../lib/aiJobClient.ts';
+import { caseAiTarget, revisionReviewKey, type RecoveredRevision } from '../../lib/aiJobApply.ts';
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
 import { Banner } from '@astryxdesign/core/Banner';
@@ -5,10 +7,10 @@ import { Button } from '@astryxdesign/core/Button';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { useMediaQuery } from '@astryxdesign/core/hooks';
 import { PenLine, Replace, Sparkles } from 'lucide-react';
-import type { ReconstructedItem, ReflectState } from '../../types/domain.ts';
+import type { ReconstructedItem, StudentCase } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
-import { callReviseItemAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
-import { emptyAttempt } from '../../lib/variant.ts';
+import { PersonalKeyRequiredClientError } from '../../lib/api.ts';
+export { revisedItemFor, applyItemRevision } from '../../lib/itemRevision.ts';
 import { choiceMark, ExamItem } from '../exam/ExamItem.tsx';
 import { MathText } from '../MathText.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
@@ -92,48 +94,6 @@ export function workOnItem(item: Pick<ReconstructedItem, 'attempt'>): { answered
 
 const json = (value: unknown) => JSON.stringify(value ?? null);
 
-/**
- * The revision as it goes in the item's place: the same id, kind (difficulty), 배점, original problem and creation
- * time as the item (the item editor never changes `createdAt` either), a fresh practice record (the old answer and
- * ink belong to the old item), label positions only for the very same figure, and no 「예시」 or 「본문 수정됨」 marks
- * (a revision made by AI is checked like a new item; a revised sample is the teacher's own).
- */
-export function revisedItemFor(current: ReconstructedItem, revision: ReconstructedItem): ReconstructedItem {
-  const {
-    __sample: _sample,
-    needsRecheck: _recheck,
-    attempt: _attempt,
-    points: _points,
-    figurePresentation: _labels,
-    createdAt: revisionCreatedAt,
-    ...content
-  } = revision;
-  const sameFigure = Boolean(revision.figure) && json(revision.figure) === json(current.figure);
-  const createdAt = current.createdAt ?? revisionCreatedAt;
-  return {
-    ...content,
-    id: current.id,
-    difficulty: current.difficulty,
-    originalProblem: current.originalProblem,
-    ...(current.points !== undefined ? { points: current.points } : {}),
-    ...(createdAt ? { createdAt } : {}),
-    ...(sameFigure && current.figurePresentation !== undefined ? { figurePresentation: current.figurePresentation } : {}),
-    attempt: emptyAttempt(),
-  };
-}
-
-/**
- * 「바꾸기」 on the case: the item with `itemId` becomes the revision, in the same place of the list, and stays
- * selected if it was. An item that is no longer there (deleted meanwhile) changes nothing: the same state comes back.
- */
-export function applyItemRevision(reflect: ReflectState, itemId: string, revision: ReconstructedItem): ReflectState {
-  const index = reflect.items.findIndex((it) => it.id === itemId);
-  if (index < 0) return reflect;
-  const items = reflect.items.slice();
-  items[index] = revisedItemFor(reflect.items[index], revision);
-  return { ...reflect, items };
-}
-
 /** What a revision changed, in the teacher's words and in the order they read an item. */
 export function revisionChanges(before: ReconstructedItem, after: ReconstructedItem): string[] {
   const words = (s: string | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
@@ -150,12 +110,6 @@ export function revisionChanges(before: ReconstructedItem, after: ReconstructedI
   if (words(before.explanation) !== words(after.explanation) || json(before.solutionSteps.map(words)) !== json(after.solutionSteps.map(words))) changed.push('해설');
   if (words(before.hint) !== words(after.hint)) changed.push('힌트');
   return changed;
-}
-
-/** The item as the revision was asked for (practice record left out: solving it after asking does not make the revision stale). */
-function contentKey(item: ReconstructedItem): string {
-  const { attempt: _attempt, ...content } = item;
-  return json(content);
 }
 
 /** 「③ 150.72」 for ①~⑤, the written answer otherwise. */
@@ -243,11 +197,11 @@ function ItemSide({
   );
 }
 
-type Draft = { item: ReconstructedItem; figureNote?: string; base: string; request: string };
+type Draft = { item: ReconstructedItem; figureNote?: string; base: string; request: string; jobId?: string };
 
 /**
  * The dialog. Mounted for one item (ReflectPanel keys it by the item's id) and kept while closed, so a revision
- * survives 「닫기」 and is shown again on reopening, unless the item was changed meanwhile.
+ * survives 「닫기」 and is shown again on reopening, with a warning and a comparison if the item was changed meanwhile.
  *
  * Accessibility: on a wide screen focus starts in the request field (on a phone the title, so the keyboard does
  * not cover the dialog at once); Escape and 「닫기」 close it and focus goes back to 「문항 수정하기」 (Astryx
@@ -260,6 +214,8 @@ export function ItemReviseDialog({
   item,
   number,
   caseId,
+  studentCase,
+  recovered,
   unitLabel,
   original,
   onReplace,
@@ -273,11 +229,13 @@ export function ItemReviseDialog({
   /** Its number in the list (1-based), as on the card. */
   number: number;
   caseId: string;
+  studentCase: StudentCase;
+  recovered?: RecoveredRevision | null;
   unitLabel: string;
   /** The original problem (words, figure, figure in words), sent so a revision keeps to what was asked first. */
   original: { text: string; figure: FigureSpec | null; figureText: string };
   /** 「바꾸기」: put this revision in the item's place (see `applyItemRevision`). The dialog closes itself. */
-  onReplace: (revision: ReconstructedItem) => void;
+  onReplace: (revision: ReconstructedItem, saved?: boolean) => void;
   /** 「직접 고치기」: open the 「문항 편집 · 저작」 tab. The dialog closes itself. */
   onEditByHand: () => void;
   onPersonalKeyRequired: (tiers: string[], msg: string) => void;
@@ -295,9 +253,9 @@ export function ItemReviseDialog({
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [confirming, setConfirming] = useState(false);
-  /** A revision made for the item as it was before someone changed it was dropped: said once, until the next request. */
-  const [staleNotice, setStaleNotice] = useState(false);
-  /** Bumped on every request and on closing: an answer that comes back for an older one is dropped. */
+  const [saving, setSaving] = useState(false);
+  const reviewedKey = useRef('');
+  /** Tracks the request shown in this dialog. Earlier results remain in the teacher’s AI notifications. */
   const generation = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -308,14 +266,46 @@ export function ItemReviseDialog({
     };
   }, []);
 
-  const base = contentKey(item);
-  const live = draft && draft.base === base ? draft : null;
+  const target = caseAiTarget(studentCase, 'reflect', 'revise-item', item.id);
+  const live = draft;
+  const sourceChanged = Boolean(live && live.base !== target.sourceKey);
   useEffect(() => {
-    if (draft && draft.base !== base) {
-      setDraft(null);
-      setStaleNotice(true);
+    if (!recovered || recovered.job.targetId !== item.id || recovered.job.caseId !== caseId) return;
+    ++generation.current;
+    setBusy(false);
+    setError(null);
+    setConfirming(false);
+    setRequest(recovered.result.request || '');
+    setDraft({ item: recovered.result.item, figureNote: recovered.result.figureNote,
+      request: recovered.result.request || '', base: recovered.job.sourceKey, jobId: recovered.job.id });
+  }, [recovered, caseId, item.id]);
+  useEffect(() => {
+    if (!isOpen || recovered) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const ticket = generation.current;
+    async function restore() {
+      if (cancelled || ticket !== generation.current) return;
+      try {
+        const jobs = (await listAiJobs()).filter(j => j.kind === 'revise-item' && j.caseId === caseId && j.targetId === item.id && !j.applied && !((studentCase.reflect as { appliedAiJobs?: string[] }).appliedAiJobs || []).includes(j.id));
+        const latest = jobs.filter(j => j.status === 'completed').sort((a,b) => b.createdAt - a.createdAt)[0];
+        if (latest) {
+          const detail = await getAiJob(latest.id);
+          if (cancelled || ticket !== generation.current) return;
+          const out = detail.result as RecoveredRevision['result'] | undefined;
+          if (!detail.job.applied && out?.item) {
+            setDraft({ item: out.item, figureNote: out.figureNote, request: out.request || '', base: latest.sourceKey, jobId: latest.id });
+            setRequest(typed => typed || out.request || '');
+          }
+        }
+        if (!cancelled && ticket === generation.current && jobs.some(j => j.status === 'running' || j.status === 'queued')) {
+          timer = setTimeout(restore,2500);
+        }
+      } catch { /* The bell can retry when the browser reconnects. The request field stays usable. */ }
     }
-  }, [draft, base]);
+    void restore();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [isOpen, recovered, caseId, item.id]);
   const changes = live ? revisionChanges(item, live.item) : [];
   const explanationShown = changes.includes('해설') || changes.includes('정답');
   const work = workOnItem(item);
@@ -323,11 +313,6 @@ export function ItemReviseDialog({
   const cleaned = cleanReviseRequest(request);
 
   const close = () => {
-    // A revision still on its way is dropped: 「닫기」 changes nothing, now or when the answer arrives.
-    if (busy) {
-      generation.current += 1;
-      setBusy(false);
-    }
     setConfirming(false);
     onOpenChange(false);
   };
@@ -343,22 +328,22 @@ export function ItemReviseDialog({
     const ticket = ++generation.current;
     setMissing(false);
     setError(null);
-    setStaleNotice(false);
     setPending(text);
     setBusy(true);
-    const asked = contentKey(item);
+    const asked = target.sourceKey;
     try {
-      const res = await callReviseItemAi({
+      const { attempt: _practiceRecord, ...question } = item;
+      const res = await runCaseAiJob(target, {
         caseId,
         unitLabel,
-        item,
+        item: question,
         teacherRequest: text,
         originalProblem: original.text || undefined,
         originalFigure: original.figure,
         originalFigureText: original.figureText || undefined,
       });
       if (!mounted.current || ticket !== generation.current) return;
-      setDraft({ item: res.item, ...(res.figureNote ? { figureNote: res.figureNote } : {}), base: asked, request: text });
+      setDraft({ item: res.item, ...(res.figureNote ? { figureNote: res.figureNote } : {}), base: asked, request: text, jobId: getAiJobIdForResult(res) ?? undefined });
     } catch (err) {
       if (!mounted.current || ticket !== generation.current) return;
       if (err instanceof PersonalKeyRequiredClientError) {
@@ -373,18 +358,37 @@ export function ItemReviseDialog({
     }
   };
 
-  const commit = () => {
-    if (!live) return;
-    onReplace(live.item);
-    setDraft(null);
-    setRequest('');
+  const commit = async () => {
+    if (!live || saving) return;
+    setSaving(true);
     setConfirming(false);
-    onOpenChange(false);
+    setError(null);
+    try {
+      if (live.jobId) {
+        const state = await commitAiRevision(live.jobId, reviewedKey.current);
+        if (!mounted.current) return;
+        if (state !== 'applied') {
+          setError(state === 'changed'
+            ? '다른 편집이 저장되어 현재 문항을 다시 불러왔어요. 수정안과 비교한 뒤 바꾸기를 눌러 주세요.'
+            : '대상 문항이 삭제되어 수정안을 적용할 수 없습니다.');
+          return;
+        }
+      }
+      onReplace(live.item, Boolean(live.jobId));
+      setDraft(null);
+      setRequest('');
+      onOpenChange(false);
+    } catch (err) {
+      if (mounted.current) setError(err instanceof Error ? err.message : '수정안을 저장하지 못했습니다. 다시 시도해 주세요.');
+    } finally {
+      if (mounted.current) setSaving(false);
+    }
   };
 
   const replace = () => {
-    if (!live || busy) return;
-    if (work.answered || work.ink) setConfirming(true);
+    if (!live || busy || saving) return;
+    reviewedKey.current = revisionReviewKey(studentCase, item.id);
+    if (sourceChanged || work.answered || work.ink) setConfirming(true);
     else commit();
   };
 
@@ -462,7 +466,7 @@ export function ItemReviseDialog({
                   label={s}
                   variant="secondary"
                   size="sm"
-                  isDisabled={busy}
+                  isDisabled={busy || saving}
                   onClick={() => {
                     setRequest((now) => withSuggestion(now, s));
                     setMissing(false);
@@ -479,6 +483,7 @@ export function ItemReviseDialog({
                 size="lg"
                 icon={<Sparkles size={15} />}
                 isLoading={busy}
+                isDisabled={saving}
                 onClick={() => void run()}
               />
             </div>
@@ -499,8 +504,8 @@ export function ItemReviseDialog({
           </div>
         )}
 
-        {staleNotice && !busy && !live && (
-          <p className="hint item-revise-stale">그동안 문항이 바뀌어서 전에 만든 수정안은 지웠어요. 다시 요청해 주세요.</p>
+        {sourceChanged && (
+          <Banner status="warning" title="요청 후 원본 문항이 바뀌었어요" description="현재 문항과 이전 원본으로 만든 수정안을 비교한 뒤 바꿀 수 있어요." />
         )}
 
         <p className="sr-only" role="status" aria-live="polite">
@@ -564,7 +569,7 @@ export function ItemReviseDialog({
             variant="primary"
             size="lg"
             icon={<Replace size={15} />}
-            isDisabled={!live || busy}
+            isDisabled={!live || busy || saving}
             onClick={replace}
           />
         </div>
@@ -575,8 +580,12 @@ export function ItemReviseDialog({
           if (!open) setConfirming(false);
         }}
         title="수정안으로 바꿀까요?"
-        description={`지금 이 문항에 ${workWords} 있어요. ${REVISE_WORK_WARNING} ${REVISE_RECEIPT_NOTE}`}
-        actionLabel="지우고 바꾸기"
+        description={[
+          sourceChanged ? '요청 뒤에 편집한 현재 문항을 이 수정안으로 바꿉니다.' : '',
+          work.answered || work.ink ? `지금 이 문항에 ${workWords} 있어요. ${REVISE_WORK_WARNING}` : '',
+          REVISE_RECEIPT_NOTE,
+        ].filter(Boolean).join(' ')}
+        actionLabel={work.answered || work.ink ? '지우고 바꾸기' : '현재 문항 바꾸기'}
         cancelLabel="취소"
         onAction={commit}
       />

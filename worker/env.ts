@@ -31,6 +31,9 @@ export interface WorkerEnv {
   PUBLIC_RECEIPT_ORIGIN?: string;
   // Live solution pads: one Durable Object room per receipt (worker/live/receiptRoom.ts)
   RECEIPT_ROOM?: DurableObjectNamespace;
+  AI_JOBS?: DurableObjectNamespace;
+  /** Local browser-test provider. Accepted only in local-stack with a loopback destination. */
+  LOCAL_AI_FIXTURE_URL?: string;
   // ATIMATH 탐구 link (worker/ati/config.ts, docs/integration/ATI-BAEUM-LINK-v1.md). Off unless
   // ATI_LINK_ENABLED is "1" AND the shared secret (same value as ATIMATH's Edge secret) is set.
   ATI_LINK_ENABLED?: string;

@@ -1,3 +1,5 @@
+import { runCaseAiJob } from '../../lib/aiJobClient.ts';
+import { caseAiTarget } from '../../lib/aiJobApply.ts';
 import { useState } from 'react';
 import { ListChecks, Receipt, X } from 'lucide-react';
 import { Badge } from '@astryxdesign/core/Badge';
@@ -6,7 +8,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { HStack } from '@astryxdesign/core/HStack';
 import type { CurriculumCoreData, StudentCase } from '../../types/domain.ts';
-import { callFeedbackAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { getCurriculumIndex } from '../../lib/curriculum.ts';
 import { splitMathSegments } from '../../lib/math.ts';
 import { buildOfflineFeedback, SAMPLE_CASE_DATA, STRATEGIES_CATALOG } from '../../lib/offlineHsteps.ts';
@@ -106,11 +108,10 @@ export function FeedbackPanel({
       onToast('먼저 E(사고 드러내기) 단계에서 풀이를 진단해 주세요.');
       return;
     }
-    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
-      const { result, meta } = await callFeedbackAi({
+      await runCaseAiJob(caseAiTarget(studentCase, 'feedback', 'feedback'), {
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         problem: studentCase.express.problem.trim() || studentCase.scan.problem.trim(),
         transcript: ex.transcript,
@@ -123,12 +124,6 @@ export function FeedbackPanel({
         scanMarksSummary: scanSignals.map((s) => `[${s.sym}] ${s.text}`).join(' / ') || '기록 없음',
         supportSummary: supportSummary || '기록 없음',
       });
-      onUpdateCase((prev) => ({
-        ...prev,
-        staleStages: prev.staleStages.filter((s) => s !== 'feedback'),
-        feedback: { ...prev.feedback, result },
-      }), targetCaseId);
-      onToast(`맞춤 해결 전략 생성 완료 (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
