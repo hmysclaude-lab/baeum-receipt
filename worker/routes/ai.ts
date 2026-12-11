@@ -402,6 +402,14 @@ export async function handleAiRoute(
     return jsonResponse({ error: '잘못된 JSON 요청입니다.' }, 400);
   }
 
+  return processAiOperation(env, teacherId, user.role, subpath, body, waitUntil);
+}
+
+/** Execute one validated provider operation after its caller established the teacher identity. */
+export async function processAiOperation(
+  env: WorkerEnv, teacherId: string, role: 'master' | 'teacher', subpath: string, body: Record<string, unknown>,
+  waitUntil?: (p: Promise<unknown>) => void,
+): Promise<Response> {
   try {
     if (subpath === '/scan') {
       const prompt = buildScanPrompt({
@@ -416,7 +424,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'scan',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -444,7 +452,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'express',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -473,7 +481,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'feedback',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -494,7 +502,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'simpler_question',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -544,7 +552,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson<{ original?: string; items?: Array<Record<string, unknown>> }>({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'reconstruct',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -608,7 +616,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson<{ figure?: unknown; note?: unknown }>({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'reconstruct',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,
@@ -656,7 +664,7 @@ export async function handleAiRoute(
       const { data, meta } = await runWaterfallJson<{ item?: unknown; items?: unknown }>({
         env,
         teacherId,
-        userRole: user.role,
+        userRole: role,
         feature: 'reconstruct',
         system: SHARED_SYSTEM_PROMPT,
         userPrompt: prompt,

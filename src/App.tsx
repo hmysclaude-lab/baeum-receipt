@@ -53,6 +53,9 @@ import {
   saveTeacherPreferences,
   uploadShortTermPhoto,
 } from './lib/api.ts';
+import { AiJobNotifications } from './components/AiJobNotifications.tsx';
+import { configureAiJobClient, trackAiPhotoUpload } from './lib/aiJobClient.ts';
+import type { RecoveredRevision } from './lib/aiJobApply.ts';
 import { useCaseStore } from './hooks/useCaseStore.ts';
 import { computeReviewReasons } from './lib/reviewQueue.ts';
 import { createBlankCase, haeyo, RESULT_STYLES, SAMPLE_CASE_DATA } from './lib/offlineHsteps.ts';
@@ -220,6 +223,9 @@ function TeacherWorkspaceApp() {
   const [pendingMemberCount, setPendingMemberCount] = useState<number | null>(null);
   const [core, setCore] = useState<CurriculumCoreData | null>(null);
   const [aiStatus, setAiStatus] = useState<AiProviderStatus>(DEFAULT_AI_STATUS);
+  const [jobOwner, setJobOwner] = useState('');
+  const previousOwner = useRef('');
+  const [recoveredRevision, setRecoveredRevision] = useState<RecoveredRevision | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userDisplayName, setUserDisplayName] = useState<string | null>(null);
   const [localTeachingLink, setLocalTeachingLink] = useState<{ url: string; label: string }>(() =>
@@ -287,7 +293,7 @@ function TeacherWorkspaceApp() {
     startNewCase,
     deleteCase,
     resetOnSignOut,
-    persistImmediate,
+    persistImmediate, prepareCaseForAi, runAiCaseChange, receiveAiCase, commitReviewedRevision, casesRef,
   } = useCaseStore(showToast);
 
   useEffect(() => {
@@ -479,7 +485,20 @@ function TeacherWorkspaceApp() {
 
     const sb = getSupabase();
     if (sb) {
-      const applyUserMeta = (user: { email?: string; user_metadata?: Record<string, unknown> } | null | undefined) => {
+      const applyUserMeta = (user: { id:string; email?: string; user_metadata?: Record<string, unknown> } | null | undefined) => {
+        const nextOwner = user?.id ?? '';
+        if (nextOwner && previousOwner.current && previousOwner.current !== nextOwner) {
+          clearLocalStudentCache();
+          resetOnSignOut();
+          setRecoveredRevision(null);
+          setLiveTarget(null);
+          setCaseSolutionsTarget(null);
+          setSubmissions([]);
+          setAtiSettings(null);
+        }
+        previousOwner.current = nextOwner;
+        configureAiJobClient(nextOwner, prepareCaseForAi, commitReviewedRevision);
+        setJobOwner(nextOwner);
         setUserEmail(user?.email || null);
         const meta = user?.user_metadata || {};
         const name =
@@ -507,6 +526,7 @@ function TeacherWorkspaceApp() {
         if (event === 'SIGNED_OUT') {
           clearLocalStudentCache();
           resetOnSignOut();
+          setRecoveredRevision(null);
           setAtiSettings(null);
           setSubmissions([]);
           setLiveTarget(null);
@@ -538,7 +558,7 @@ function TeacherWorkspaceApp() {
     void reloadCases();
     void refreshStatus();
     return () => window.removeEventListener('pageshow', onPageShow);
-  }, [refreshStatus, reloadCases, resetOnSignOut, showToast]);
+  }, [refreshStatus, reloadCases, resetOnSignOut, showToast, prepareCaseForAi, commitReviewedRevision]);
 
   const closeAccountMenu = useCallback((returnFocus = false) => {
     setAccountMenuOpen(false);
@@ -731,14 +751,17 @@ function TeacherWorkspaceApp() {
     else setExpressPhoto(res);
     showToast('사진 영역을 적용했습니다.');
 
-    if (userEmail) {
+    if (jobOwner) {
       try {
-        const uploaded = await uploadShortTermPhoto({
+        const upload = uploadShortTermPhoto({
+          owner: jobOwner,
           caseId: targetCaseId,
           slot,
           base64: res.base64,
           mimeType: res.mimeType,
         });
+        trackAiPhotoUpload(res.base64,upload);
+        const uploaded = await upload;
         if (uploaded && activeRef.current.id === targetCaseId) {
           if (slot === 'express') setExpressPhotoExpiresAt(uploaded.expiresAt);
           updateActiveCase(
@@ -1140,6 +1163,15 @@ function TeacherWorkspaceApp() {
                 autoComplete="off"
               />
             </div>
+            {jobOwner && !isUnauthorizedAccount && <AiJobNotifications key={jobOwner} owner={jobOwner}
+              workspaceCaseId={nav === 'workspace' ? activeCase.id : null} cases={cases}
+              receive={receiveAiCase} runCaseChange={runAiCaseChange} workspaceStage={activeCase.currentStage}
+              findCase={id => activeRef.current.id === id ? activeRef.current : casesRef.current.find(c => c.id === id)}
+              open={(record,stage,revision) => {
+                setRecoveredRevision(revision ?? null);
+                openCase(record,stage);
+                setNav('workspace');
+              }}/>}
             {!userEmail ? (
               <button
                 type="button"
@@ -1441,6 +1473,7 @@ function TeacherWorkspaceApp() {
 
               {nav === 'workspace' && (
                 <WorkspaceFlow
+                  recoveredRevision={recoveredRevision?.job.caseId === activeCase.id ? recoveredRevision : null}
                   core={core}
                   studentCase={activeCase}
                   scanPhoto={scanPhoto}

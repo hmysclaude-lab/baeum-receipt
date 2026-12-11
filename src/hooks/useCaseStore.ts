@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { HStepsStage, StudentCase } from '../types/domain.ts';
 import { deleteCaseRecord, fetchShortTermPhoto, loadCases, saveCaseRecord } from '../lib/api.ts';
+import { hasAppliedAiJob, applyJobToSavedCase, reconcileAiCase } from '../lib/aiJobCase.ts';
+import type { AiJobDetail, AiJobSummary } from '../lib/aiJobsTypes.ts';
+import { deleteCaseAiJobs } from '../lib/aiJobClient.ts';
 import { createBlankCase } from '../lib/offlineHsteps.ts';
 import type { CroppedImageResult } from '../components/ImageCropModal.tsx';
 
@@ -31,6 +34,9 @@ export function useCaseStore(onToast: (msg: string) => void) {
   const pendingRef = useRef<Map<string, PendingSave>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<void>>>(new Map());
   const latestSeqRef = useRef<Map<string, number>>(new Map());
+  const synced = useRef(new Map<string, StudentCase>());
+  const saveErrors = useRef(new Map<string, Error>());
+  const authGeneration = useRef(0);
   const deletedIdsRef = useRef<Set<string>>(new Set());
 
   activeRef.current = activeCase;
@@ -48,15 +54,30 @@ export function useCaseStore(onToast: (msg: string) => void) {
   const executeSave = useCallback(
     (record: StudentCase, seq: number) => {
       const id = record.id;
+      const generation = authGeneration.current;
       const prevChain = inFlightRef.current.get(id) ?? Promise.resolve();
       const nextChain = prevChain.then(async () => {
-        if (deletedIdsRef.current.has(id)) return;
+        if (generation !== authGeneration.current || deletedIdsRef.current.has(id)) return;
         const currentLatestSeq = latestSeqRef.current.get(id) ?? 0;
         if (seq < currentLatestSeq) return; // superseded by newer edit
         try {
-          const saved = await saveCaseRecord(record);
+          const base = synced.current.get(id);
+          const saved = await saveCaseRecord(record, () => authGeneration.current === generation && !deletedIdsRef.current.has(id), base);
+          if (generation !== authGeneration.current) return;
+          saveErrors.current.delete(id);
           if (deletedIdsRef.current.has(id) || deletedIdsRef.current.has(saved.id)) return;
-          if ((latestSeqRef.current.get(id) ?? 0) > seq) return; // stale response; newer edit already queued
+          if ((latestSeqRef.current.get(id) ?? 0) > seq) {
+            // A new row has now been created. Later queued edits must use conditional UPDATE even if
+            // they were made before this first INSERT returned.
+            if (!base) synced.current.set(id,saved);
+            return;
+          }
+          synced.current.set(saved.id,saved);
+          if (activeRef.current.id === id) {
+            const visible = {...saved,currentStage:activeRef.current.currentStage};
+            activeRef.current = visible;
+            setActiveCaseState(visible);
+          }
           setCases((prev) => {
             const idx = prev.findIndex((x) => x.id === saved.id || x.id === id);
             if (idx >= 0) {
@@ -67,7 +88,9 @@ export function useCaseStore(onToast: (msg: string) => void) {
             return [saved, ...prev];
           });
         } catch (err) {
-          onToast(err instanceof Error ? err.message : '사례 저장 중 오류가 발생했습니다.');
+          if (generation !== authGeneration.current) return;
+          saveErrors.current.set(id, err instanceof Error ? err : new Error('사례 저장 중 오류가 발생했습니다.'));
+          onToast(saveErrors.current.get(id)!.message);
         }
       });
       inFlightRef.current.set(id, nextChain);
@@ -125,8 +148,17 @@ export function useCaseStore(onToast: (msg: string) => void) {
   }, [flushPendingSaves]);
 
   const reloadCases = useCallback(async () => {
+    const generation = authGeneration.current;
     try {
-      const list = await loadCases();
+      const seqs = new Map(latestSeqRef.current);
+      const list = await loadCases(remote => {
+        if (generation !== authGeneration.current) return;
+        for (const c of remote) {
+          if (seqs.get(c.id) !== latestSeqRef.current.get(c.id) || pendingRef.current.has(c.id)) continue;
+          if (c.id !== activeRef.current.id || !synced.current.has(c.id)) synced.current.set(c.id,c);
+        }
+      });
+      if (generation !== authGeneration.current) return;
       // Preserve any locally-pending unsaved edits over older remote snapshots
       const merged = list.map((rc) => pendingRef.current.get(rc.id)?.latest ?? rc);
       for (const [id, entry] of pendingRef.current.entries()) {
@@ -174,6 +206,94 @@ export function useCaseStore(onToast: (msg: string) => void) {
     [schedulePersist],
   );
 
+  function latestLocal(id: string) {
+    return activeRef.current.id === id ? activeRef.current : casesRef.current.find(c => c.id === id);
+  }
+
+  // Synchronously enqueue the ordinary pending save so a result can never overtake an older full-case write.
+  const flushForAi = useCallback((id: string) => {
+    if (deletedIdsRef.current.has(id)) throw new Error('이미 삭제된 사례입니다.');
+    const pending = pendingRef.current.get(id);
+    if (pending) {
+      if (pending.timer) clearTimeout(pending.timer);
+      pendingRef.current.delete(id);
+      void executeSave(pending.latest,pending.seq);
+    } else {
+      const local = latestLocal(id);
+      if (local && (saveErrors.current.has(id) || (!inFlightRef.current.has(id) && !casesRef.current.some(c => c.id === id)))) {
+        schedulePersist(local,true);
+      }
+    }
+  }, [executeSave,schedulePersist]);
+
+  const prepareCaseForAi = useCallback(async (id: string) => {
+    const generation = authGeneration.current;
+    do {
+      flushForAi(id);
+      const waiting = inFlightRef.current.get(id);
+      await waiting;
+      if (authGeneration.current !== generation || deletedIdsRef.current.has(id)) throw new Error('이 사례를 더 이상 열 수 없습니다.');
+      const failure = saveErrors.current.get(id);
+      if (failure) throw failure;
+      if (waiting === inFlightRef.current.get(id) && !pendingRef.current.has(id)) break;
+    } while (true);
+  }, [flushForAi]);
+
+  const runAiCaseChange = useCallback(<T,>(id: string, operation: () => Promise<T>): Promise<T> => {
+    const generation = authGeneration.current;
+    function enqueue(): Promise<T> {
+      if (generation !== authGeneration.current) return Promise.reject(new Error('로그인 계정이 변경되었습니다.'));
+      flushForAi(id);
+      const seq = latestSeqRef.current.get(id);
+      const previous = inFlightRef.current.get(id) ?? Promise.resolve();
+      const result = previous.then(async () => {
+        if (authGeneration.current !== generation || deletedIdsRef.current.has(id)) throw new Error('이 사례를 더 이상 열 수 없습니다.');
+        // A newer user edit may have superseded the save that was ahead of us. Release this turn and
+        // take a fresh place behind that save rather than reading the previous remote snapshot.
+        if (seq !== latestSeqRef.current.get(id)) return { retry: true as const };
+        const failure = saveErrors.current.get(id);
+        if (failure) throw failure;
+        return { retry: false as const, value: await operation() };
+      });
+      inFlightRef.current.set(id,result.then(() => undefined, () => undefined));
+      return result.then(out => out.retry ? enqueue() : out.value);
+    }
+    return enqueue();
+  }, [flushForAi]);
+
+  const receiveAiCase = useCallback((record: StudentCase, initial: StudentCase | undefined,
+    applied?: {job:AiJobSummary;before?:StudentCase}) => {
+    if (deletedIdsRef.current.has(record.id)) throw new Error('이미 삭제된 사례입니다.');
+    const local = latestLocal(record.id);
+    synced.current.set(record.id,record);
+    const merged = {...reconcileAiCase(record,initial,local,applied)};
+    if (activeRef.current.id === merged.id) {
+      if (local) merged.currentStage = local.currentStage;
+      activeRef.current = merged;
+      setActiveCaseState(merged);
+    }
+    casesRef.current = [merged,...casesRef.current.filter(c => c.id !== merged.id)];
+    setCases(casesRef.current);
+    // This new sequence supersedes a pre-merge snapshot, even if its debounce timer already put it into the queue.
+    if (local && initial && local !== initial) schedulePersist(merged,true);
+    return merged;
+  }, [schedulePersist]);
+
+  const commitReviewedRevision = useCallback((detail: AiJobDetail, owner: string, key: string) => {
+    const generation = authGeneration.current;
+    return runAiCaseChange(detail.job.caseId, async () => {
+      const initial = latestLocal(detail.job.caseId);
+      const saved = await applyJobToSavedCase(detail, owner, undefined, key);
+      if (generation !== authGeneration.current) throw new Error('로그인 계정이 변경되었습니다.');
+      if (!saved.record) return 'missing' as const;
+      const merged = receiveAiCase(saved.record, initial, {
+        job: detail.job, before: saved.state === 'applied' ? saved.before : undefined,
+      });
+      if (detail.job.applied || hasAppliedAiJob(merged, detail.job)) return 'applied' as const;
+      return saved.state === 'unavailable' ? 'missing' as const : 'changed' as const;
+    });
+  }, [runAiCaseChange,receiveAiCase]);
+
   const openCase = useCallback(
     (target: StudentCase, stage?: HStepsStage) => {
       flushPendingSaves();
@@ -201,10 +321,12 @@ export function useCaseStore(onToast: (msg: string) => void) {
 
   const deleteCase = useCallback(
     async (id: string) => {
+      const generation = authGeneration.current;
       const pending = pendingRef.current.get(id);
       if (pending?.timer) clearTimeout(pending.timer);
       pendingRef.current.delete(id);
       deletedIdsRef.current.add(id);
+      synced.current.delete(id);
 
       setCases((prev) => prev.filter((x) => x.id !== id));
       if (activeRef.current.id === id) {
@@ -214,7 +336,11 @@ export function useCaseStore(onToast: (msg: string) => void) {
         clearPhotos();
       }
       try {
+        await inFlightRef.current.get(id);
+        if (generation !== authGeneration.current) return;
         await deleteCaseRecord(id);
+        if (generation !== authGeneration.current) return;
+        await deleteCaseAiJobs(id);
         onToast('사례를 삭제했습니다.');
       } catch (err) {
         onToast(err instanceof Error ? err.message : '사례 삭제 중 오류가 발생했습니다.');
@@ -227,11 +353,16 @@ export function useCaseStore(onToast: (msg: string) => void) {
     for (const entry of pendingRef.current.values()) {
       if (entry.timer) clearTimeout(entry.timer);
     }
+    authGeneration.current++;
+    saveErrors.current.clear();
+    synced.current.clear();
+    inFlightRef.current.clear();
     pendingRef.current.clear();
     latestSeqRef.current.clear();
     deletedIdsRef.current.clear();
     const blank = createBlankCase();
     activeRef.current = blank;
+    casesRef.current = [];
     setActiveCaseState(blank);
     setCases([]);
     clearPhotos();
@@ -309,5 +440,6 @@ export function useCaseStore(onToast: (msg: string) => void) {
     resetOnSignOut,
     persistImmediate: (c: StudentCase) => schedulePersist(c, true),
     flushPendingSaves,
+    prepareCaseForAi, runAiCaseChange, receiveAiCase, commitReviewedRevision, casesRef,
   };
 }

@@ -5,7 +5,10 @@ import { MessageSquarePlus, PenLine, RefreshCw, Shapes, Sparkles } from 'lucide-
 import type { ReconstructedItem, StudentCase } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
-import { callRedrawFigureAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { runCaseAiJob } from '../../lib/aiJobClient.ts';
+import type { AiJobInputs } from '../../lib/aiJobExecute.ts';
+import { caseAiTarget } from '../../lib/aiJobApply.ts';
+import { PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { checkedFigure, resolveCoreProblem } from '../../lib/coreProblem.ts';
 import { needsFigure } from '../../lib/figure/needsFigure.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
@@ -50,11 +53,13 @@ function without<T>(map: Record<string, T>, key: string): Record<string, T> {
  * what did not pass comes back as the next try's `FailedTry` (AI's note, then the checker's reasons).
  */
 async function drawOnce(
-  params: Omit<Parameters<typeof callRedrawFigureAi>[0], 'teacherRequest' | 'failed' | 'errors'>,
+  c: StudentCase,
+  targetId: string,
+  params: Omit<AiJobInputs['redraw-figure'], 'teacherRequest' | 'failed' | 'errors'>,
   request: string,
   previous: FailedTry | null | undefined,
 ): Promise<{ figure: FigureSpec | null; note: string; next: FailedTry | null }> {
-  const res = await callRedrawFigureAi({
+  const res = await runCaseAiJob(caseAiTarget(c, 'reflect', 'redraw-figure', targetId), {
     ...params,
     ...(request ? { teacherRequest: request } : {}),
     ...(previous?.failed != null ? { failed: previous.failed } : {}),
@@ -128,6 +133,7 @@ function FigureRequestField({
  * pass keeps the figure it had, and its reasons go with the next press.
  */
 export function VariantFigureTools({
+  studentCase,
   item,
   originalFigure,
   unitLabel,
@@ -135,6 +141,7 @@ export function VariantFigureTools({
   onChange,
   onToast,
 }: {
+  studentCase?: StudentCase;
   item: ReconstructedItem;
   originalFigure: FigureSpec | null;
   unitLabel: string;
@@ -185,21 +192,22 @@ export function VariantFigureTools({
   const draw = async () => {
     const id = item.id;
     if (busy[id]) return;
+    if (!studentCase) { onToast('사례를 연 뒤 그림을 요청해 주세요.'); return; }
     const kind = action;
     const hadFigure = Boolean(item.figure);
     setBusy((b) => ({ ...b, [id]: kind }));
     try {
       const previous = hadFigure ? lastTry[id] : item.figureRepair;
-      const { figure, note, next } = await drawOnce({ caseId, unitLabel, item, originalFigure }, cleanRequest(requests[id]), previous);
+      const { prompt, box, choices, answer, figureText, difficulty, responseKind, figureRepair } = item;
+      const drawingSource = { prompt, box, choices, answer, figureText, difficulty, responseKind, figureRepair, figure: item.figure };
+      const { figure, note, next } = await drawOnce(studentCase, id, { caseId, unitLabel, item: drawingSource, originalFigure }, cleanRequest(requests[id]), previous);
       if (figure) {
-        if (keep(figure)) onToast(kind === 'make' ? '그림을 만들었습니다.' : '그림을 다시 그렸습니다.');
         setLastTry((t) => without(t, id));
       } else if (hadFigure) {
         // The figure the teacher has stays; what went wrong is carried into the next press.
         if (next) setLastTry((t) => ({ ...t, [id]: next }));
         onToast(`지금 그림은 그대로 두었어요. ${note}`);
       } else {
-        onChange({ figureRepair: next ?? { errors: [note] } });
         onToast(note);
       }
     } catch (err) {
@@ -396,7 +404,7 @@ export function OriginalProblemPreview({
     if (makingFor || !core.text) return;
     setMakingFor(studentCase.id);
     try {
-      const { figure, note, next } = await drawOnce(
+      const { figure, note, next } = await drawOnce(studentCase, 'original',
         {
           caseId: studentCase.id,
           unitLabel,
@@ -409,9 +417,7 @@ export function OriginalProblemPreview({
       );
       const kept = figure ? checkedFigure(figure) : null;
       if (kept) {
-        setFigure(kept);
         setLastTry(null);
-        onToast('원본 문항에 그림을 넣었습니다. 재구성 문항이 이 그림을 따릅니다.');
       } else {
         setLastTry(next ?? { errors: [note || '그림 검사를 통과하지 못했습니다.'] });
         onToast(note || '그림 검사를 통과하지 못해 적용하지 않았습니다.');

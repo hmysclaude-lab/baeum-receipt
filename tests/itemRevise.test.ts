@@ -560,7 +560,7 @@ describe('「문항 수정하기」 on the screen (server-rendered markup)', () 
   it('opens with a required request field (label, hint, limit), the one-press requests, the item as it is, and 「바꾸기」 held until there is a revision', () => {
     const html = renderToStaticMarkup(
       createElement(ItemReviseDialog, {
-        isOpen: true, onOpenChange: noop, item: stored(), number: 1, caseId: 'case-1', unitLabel: '중1 원의 넓이',
+        isOpen: true, onOpenChange: noop, item: stored(), studentCase: createBlankCase(UNIT.id), number: 1, caseId: 'case-1', unitLabel: '중1 원의 넓이',
         original: { text: '원본 문제', figure: null, figureText: '' }, onReplace: noop, onEditByHand: noop, onPersonalKeyRequired: noop,
       }),
     );

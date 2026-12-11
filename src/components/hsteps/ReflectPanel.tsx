@@ -31,7 +31,9 @@ import type {
   VariantResponseKind,
   VariantStroke,
 } from '../../types/domain.ts';
-import { callReconstructAi, callRedrawFigureAi, GENERATION_REQUEST_MAX, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { runCaseAiJob, stopAiJob } from '../../lib/aiJobClient.ts';
+import { caseAiTarget, type RecoveredRevision } from '../../lib/aiJobApply.ts';
+import { GENERATION_REQUEST_MAX, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { checkedFigure, hasCoreProblem, photoForProblem, pullOriginalIntoReflect, resolveCoreProblem } from '../../lib/coreProblem.ts';
 import { ExamChoices, ExamItem } from '../exam/ExamItem.tsx';
 import { FigureEditDialog } from '../figure/FigureEditDialog.tsx';
@@ -65,6 +67,8 @@ import { usePracticeSheet } from '../../lib/sheet/usePadSheet.ts';
 import { VariantAuthorEditor } from './VariantAuthorEditor.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
+
+const openedRevisions = new WeakSet<RecoveredRevision>();
 
 type BatchSlotState = 'waiting' | 'working' | 'done' | 'failed';
 
@@ -166,6 +170,9 @@ export function ReflectPanel({
   core,
   studentCase,
   fallbackPhoto,
+  fallbackPhotoSlot,
+  fallbackPhotoId,
+  recoveredRevision,
   onSelectUnit,
   onUpdateCase,
   onOpenUnitPicker,
@@ -176,6 +183,9 @@ export function ReflectPanel({
   core: CurriculumCoreData;
   studentCase: StudentCase;
   fallbackPhoto: CroppedImageResult | null;
+  fallbackPhotoId?: string | null;
+  fallbackPhotoSlot?: 'scan' | 'express';
+  recoveredRevision?: RecoveredRevision | null;
   onSelectUnit: (u: CurriculumUnit) => void;
   onUpdateCase: (updater: (prev: StudentCase) => StudentCase, forCaseId?: string) => void;
   onOpenUnitPicker: () => void;
@@ -198,7 +208,7 @@ export function ReflectPanel({
   const [batchExpanded, setBatchExpanded] = useState(true);
   /** The 「요청 사항」 the running generation was sent with (the field may be edited meanwhile). */
   const [sentRequest, setSentRequest] = useState('');
-  const batchAbortRef = useRef(false);
+  const [batchJobId, setBatchJobId] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const pillStripRef = useRef<HTMLDivElement | null>(null);
 
@@ -206,6 +216,7 @@ export function ReflectPanel({
   const [revise, setRevise] = useState<{ caseId: string; itemId: string; open: boolean } | null>(null);
   // Each 「바꾸기」 draws the card anew (the pad's undo history, the figure tools' last try belong to the old item),
   // and a figure drawing still running from before cannot land on the revision, which keeps the same id.
+  const [openedRevision, setOpenedRevision] = useState<RecoveredRevision | null>(null);
   const [revisionRound, setRevisionRound] = useState(0);
   const revisionRoundRef = useRef(0);
   const focusReviseButton = useRef(false);
@@ -224,18 +235,22 @@ export function ReflectPanel({
   const activeItem: ReconstructedItem | null =
     rf.items.find((x) => x.id === rf.selectedItemId) || rf.items[0] || null;
 
-  // Abort in-flight batch loop cleanly on unmount or case switch
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      batchAbortRef.current = true;
-    };
+    return () => { mountedRef.current = false; };
   }, []);
 
   useEffect(() => {
-    batchAbortRef.current = true;
-  }, [studentCase.id]);
+    if (recoveredRevision?.job.caseId !== studentCase.id || !recoveredRevision.job.targetId || openedRevisions.has(recoveredRevision)) return;
+    const itemId = recoveredRevision.job.targetId;
+    if (!studentCase.reflect.items.some((it) => it.id === itemId)) return;
+    openedRevisions.add(recoveredRevision);
+    if (studentCase.reflect.selectedItemId !== itemId) {
+      onUpdateCase((prev) => ({ ...prev, reflect: { ...prev.reflect, selectedItemId: itemId } }), studentCase.id);
+    }
+    setOpenedRevision(recoveredRevision);
+    setRevise({ caseId: studentCase.id, itemId, open: true });
+  }, [studentCase.id, studentCase.reflect, recoveredRevision, onUpdateCase]);
 
   // Always reset reveal toggles when active item changes (including after deletion)
   // and scroll the active variant pill smoothly into view on horizontal mobile strip
@@ -302,9 +317,10 @@ export function ReflectPanel({
   };
 
   /** 「바꾸기」 in 「문항 수정하기」: the revision takes the item's place (same id, kind, 배점; practice record emptied). */
-  const replaceWithRevision = (itemId: string, revision: ReconstructedItem) => {
+  const replaceWithRevision = (itemId: string, revision: ReconstructedItem, saved = false) => {
     const targetCaseId = studentCase.id;
-    onUpdateCase((prev) => ({ ...prev, reflect: applyItemRevision(prev.reflect, itemId, revision) }), targetCaseId);
+    if (!saved) onUpdateCase((prev) => ({ ...prev, reflect: applyItemRevision(prev.reflect, itemId, revision) }), targetCaseId);
+    setOpenedRevision(null);
     revisionRoundRef.current += 1;
     setRevisionRound(revisionRoundRef.current);
     focusReviseButton.current = true;
@@ -416,65 +432,47 @@ export function ReflectPanel({
     onToast('새 동형문항 초안을 열었습니다. 바로 편집해 보세요.');
   };
 
-  const runReconstruct = async () => {
+  function generationInput(difficulty: VariantDifficulty, count: number) {
     if (!curUnit) {
       onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
-      return;
+      return null;
     }
-    // The problem as every stage sees it (words and figure), and the photo only when the words are missing.
-    const core = resolveCoreProblem(studentCase, 'reflect');
-    const orig = core.text;
-    const sourcePhoto = photoForProblem(core, fallbackPhoto, null);
-    if (!hasCoreProblem(core) && !fallbackPhoto) {
+    const original = resolveCoreProblem(studentCase, 'reflect');
+    const sourcePhoto = photoForProblem(original, fallbackPhoto, null);
+    if (!hasCoreProblem(original) && !fallbackPhoto) {
       onToast('처음 문제를 적거나 E·S 단계에 문제·풀이 사진을 넣어 주세요.');
-      return;
+      return null;
     }
-    const targetCaseId = studentCase.id;
-    const request = teacherRequest.trim();
-    setSentRequest(request);
+    return {
+      caseId: studentCase.id,
+      unitId: studentCase.unitId,
+      standardIds: studentCase.standardIds,
+      unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
+      originalProblem: original.text,
+      diagnosis: studentCase.express.result?.diagnosis,
+      correctAnswer: studentCase.express.result?.correctAnswer,
+      difficulty, responseKind: responseKindPref, count,
+      existingSummaries: rf.items.map((it) => `${it.title}: ${it.prompt.slice(0, 90)}`),
+      image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType, slot: fallbackPhotoSlot || 'scan', ...(fallbackPhotoId ? { photoId: fallbackPhotoId } : {}) } : null,
+      originalFigure: original.figure, originalFigureText: original.figureText,
+      includePoints, teacherRequest: teacherRequest.trim(),
+    };
+  }
+
+  const runReconstruct = async () => {
+    const input = generationInput(rf.difficulty, rf.batchCount);
+    if (!input) return;
+    setSentRequest(input.teacherRequest);
     setLoading(true);
     setError(null);
     try {
-      const existingSummaries = rf.items.map((it) => `${it.title}: ${it.prompt.slice(0, 90)}`);
-      const { original, items, meta } = await callReconstructAi({
-        caseId: targetCaseId,
-        unitId: studentCase.unitId,
-        standardIds: studentCase.standardIds,
-        unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
-        originalProblem: orig,
-        diagnosis: studentCase.express.result?.diagnosis,
-        correctAnswer: studentCase.express.result?.correctAnswer,
-        difficulty: rf.difficulty,
-        responseKind: responseKindPref,
-        count: rf.batchCount,
-        existingSummaries,
-        image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType } : null,
-        originalFigure: core.figure,
-        originalFigureText: core.figureText,
-        includePoints,
-        teacherRequest: request,
-      });
-      const initialized = items.map((it) => ({ ...it, attempt: emptyAttempt() }));
-      onUpdateCase((prev) => {
-        const merged = [...initialized, ...prev.reflect.items].slice(0, 20);
-        return {
-          ...prev,
-          reflect: {
-            ...prev.reflect,
-            originalProblem: orig || original,
-            ...(prev.reflect.originalProblem.trim() ? {} : { originalFigure: core.figure, originalFigureText: core.figureText }),
-            items: merged,
-            selectedItemId: initialized[0]?.id || merged[0]?.id || null,
-          },
-        };
-      }, targetCaseId);
+      await runCaseAiJob(caseAiTarget(studentCase, 'reflect', 'reconstruct'), input);
       if (mountedRef.current) {
         setCardMode('solve');
         setHintOpen(false);
         setSolutionOpen(false);
       }
-      onToast(`동형문항 ${initialized.length}개 생성 완료${request ? ' · 요청 사항 반영' : ''} (Tier ${meta.tier} · ${meta.model})`);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -486,113 +484,37 @@ export function ReflectPanel({
     }
   };
 
-  // Atimath VariantBatchPanel pattern: sequential 3-tier batch (same -> similar -> harder) with Stop & Resume
-  const executeBatchSlots = async (initialSlots: BatchSlot[]) => {
-    if (!curUnit) {
-      onToast('먼저 단원을 선택해 주세요.');
-      onOpenUnitPicker();
-      return;
-    }
-    // The problem as every stage sees it (words and figure), and the photo only when the words are missing.
-    const core = resolveCoreProblem(studentCase, 'reflect');
-    const orig = core.text;
-    const sourcePhoto = photoForProblem(core, fallbackPhoto, null);
-    if (!hasCoreProblem(core) && !fallbackPhoto) {
-      onToast('처음 문제를 적거나 E·S 단계에 문제·풀이 사진을 넣어 주세요.');
-      return;
-    }
-
-    const targetCaseId = studentCase.id;
-    // One request for the whole batch: the field as it was when the batch (or 「이어서 만들기」) started.
-    const request = teacherRequest.trim();
-    setSentRequest(request);
-    batchAbortRef.current = false;
+  // All remaining slots are submitted together. The server advances the batch while this page is closed.
+  const executeBatchSlots = async (initial: BatchSlot[]) => {
+    const todo = initial.filter((s) => s.state !== 'done');
+    if (!todo.length) return;
+    const input = generationInput(todo[0].difficulty, 1);
+    if (!input) return;
+    setSentRequest(input.teacherRequest);
     setBatchRunning(true);
+    setBatchJobId(null);
     setBatchInterrupted(false);
     setBatchStopReason(null);
     setBatchExpanded(true);
-
-    let slots = [...initialSlots];
-    const runningSummaries = rf.items.map((it) => `${it.title}: ${it.prompt.slice(0, 90)}`);
-
-    for (let i = 0; i < slots.length; i += 1) {
-      if (slots[i].state === 'done') continue;
-      if (batchAbortRef.current || !mountedRef.current) {
-        if (mountedRef.current) {
-          setBatchInterrupted(true);
-          setBatchStopReason('사용자 요청으로 배치 생성을 잠시 멈췄습니다.');
-        }
-        break;
-      }
-
-      slots = slots.map((s, idx) => (idx === i ? { ...s, state: 'working', message: undefined } : s));
-      if (mountedRef.current) setBatchSlots(slots);
-
-      try {
-        const { original, items } = await callReconstructAi({
-          caseId: targetCaseId,
-          unitId: studentCase.unitId,
-          standardIds: studentCase.standardIds,
-          unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
-          originalProblem: orig,
-          diagnosis: studentCase.express.result?.diagnosis,
-          correctAnswer: studentCase.express.result?.correctAnswer,
-          difficulty: slots[i].difficulty,
-          responseKind: responseKindPref,
-          count: 1,
-          existingSummaries: runningSummaries,
-          image: sourcePhoto ? { base64: sourcePhoto.base64, mimeType: sourcePhoto.mimeType } : null,
-          originalFigure: core.figure,
-          originalFigureText: core.figureText,
-          includePoints,
-          teacherRequest: request,
-        });
-        if (!mountedRef.current) break;
-        const created = items[0] ? { ...items[0], attempt: emptyAttempt() } : null;
-        if (created) {
-          runningSummaries.push(`${created.title}: ${created.prompt.slice(0, 90)}`);
-          onUpdateCase((prev) => {
-            const merged = [created, ...prev.reflect.items].slice(0, 20);
-            return {
-              ...prev,
-              reflect: {
-                ...prev.reflect,
-                originalProblem: orig || original,
-                ...(prev.reflect.originalProblem.trim() ? {} : { originalFigure: core.figure, originalFigureText: core.figureText }),
-                items: merged,
-                selectedItemId: prev.reflect.selectedItemId || created.id,
-              },
-            };
-          }, targetCaseId);
-          slots = slots.map((s, idx) =>
-            idx === i ? { ...s, state: 'done', title: created.title, createdItemId: created.id } : s,
-          );
-          if (mountedRef.current) setBatchSlots(slots);
-        } else {
-          slots = slots.map((s, idx) =>
-            idx === i ? { ...s, state: 'failed', message: '생성 결과가 비어 있습니다.' } : s,
-          );
-          if (mountedRef.current) setBatchSlots(slots);
-        }
-      } catch (err) {
-        if (!mountedRef.current) break;
-        if (err instanceof PersonalKeyRequiredClientError) {
-          onPersonalKeyRequired(err.tiersAttempted, err.message);
-          slots = slots.map((s, idx) =>
-            idx === i ? { ...s, state: 'failed', message: 'AI 크레딧 한도 도달' } : s,
-          );
-          setBatchSlots(slots);
-          setBatchInterrupted(true);
-          setBatchStopReason(err.message);
-          break;
-        }
-        const msg = err instanceof Error ? err.message : '생성 실패';
-        slots = slots.map((s, idx) => (idx === i ? { ...s, state: 'failed', message: msg } : s));
-        setBatchSlots(slots);
-      }
+    setBatchSlots(initial);
+    try {
+      const result = await runCaseAiJob(caseAiTarget(studentCase, 'reflect', 'batch'), {
+        slots: todo.map((s) => ({ ...input, difficulty: s.difficulty })),
+      }, (job) => { if (mountedRef.current) setBatchJobId(job.id); });
+      if (!mountedRef.current) return;
+      setBatchSlots(initial.map((slot) => {
+        const finished = result.slots.find((s) => s.difficulty === slot.difficulty);
+        return finished ? { ...slot, ...finished, title: finished.title || slot.title } : slot;
+      }));
+      setBatchInterrupted(result.slots.some((s) => s.state === 'waiting'));
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof PersonalKeyRequiredClientError) onPersonalKeyRequired(err.tiersAttempted, err.message);
+      setBatchInterrupted(true);
+      setBatchStopReason(err instanceof Error ? err.message : '문항 생성을 마치지 못했습니다.');
+    } finally {
+      if (mountedRef.current) setBatchRunning(false);
     }
-
-    if (mountedRef.current) setBatchRunning(false);
   };
 
   const startThreeTierBatch = () => {
@@ -994,9 +916,10 @@ export function ReflectPanel({
                     variant="secondary"
                     size="md"
                     icon={<Square size={13} />}
-                    onClick={() => {
-                      batchAbortRef.current = true;
-                    }}
+                    isDisabled={!batchJobId}
+                    onClick={() => { if (batchJobId) void stopAiJob(batchJobId).then(() => {
+                      onToast('현재 문항을 마치면 남은 문항 생성을 멈춥니다.');
+                    }).catch((err) => onToast(err instanceof Error ? err.message : '중지 요청을 보내지 못했습니다.')); }}
                   />
                 )}
                 {!batchRunning && batchRemaining > 0 && (
@@ -1145,13 +1068,14 @@ export function ReflectPanel({
                         variant="secondary"
                         size="md"
                         icon={<Wand2 size={15} />}
-                        onClick={() => setRevise({ caseId: studentCase.id, itemId: activeItem.id, open: true })}
+                        onClick={() => { setOpenedRevision(null); setRevise({ caseId: studentCase.id, itemId: activeItem.id, open: true }); }}
                       />
                     </div>
                   </div>
 
                   {cardMode === 'author' ? (
                     <VariantAuthorEditor
+                      studentCase={studentCase}
                       key={activeItem.id}
                       item={activeItem}
                       onChange={(patch) => updateItem(activeItem.id, patch)}
@@ -1181,6 +1105,7 @@ export function ReflectPanel({
                         />
                       )}
                       <VariantFigureTools
+                        studentCase={studentCase}
                         item={activeItem}
                         originalFigure={resolveCoreProblem(studentCase, 'reflect').figure}
                         unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
@@ -1570,13 +1495,15 @@ export function ReflectPanel({
         <ItemReviseDialog
           key={`${studentCase.id}:${activeItem.id}`}
           isOpen={revise.open}
+          studentCase={studentCase}
+          recovered={openedRevision?.job.targetId === activeItem.id ? openedRevision : null}
           onOpenChange={(open) => setRevise((cur) => (cur ? { ...cur, open } : cur))}
           item={activeItem}
           number={rf.items.findIndex((it) => it.id === activeItem.id) + 1}
           caseId={studentCase.id}
           unitLabel={curUnit ? `${curUnit.gradeLabel} ${curUnit.name}` : ''}
           original={resolveCoreProblem(studentCase, 'reflect')}
-          onReplace={(revision) => replaceWithRevision(activeItem.id, revision)}
+          onReplace={(revision, saved) => replaceWithRevision(activeItem.id, revision, saved)}
           onEditByHand={() => setCardMode('author')}
           onPersonalKeyRequired={onPersonalKeyRequired}
         />

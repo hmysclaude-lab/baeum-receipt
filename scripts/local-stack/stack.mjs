@@ -45,9 +45,11 @@ export const PORT_SLOTS = Object.freeze([
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The Worker's whole set of variables. Every value is a dummy made for this stack. */
-export function workerVars({ supabaseUrl }) {
+export function workerVars({ supabaseUrl, aiFixtureUrl }) {
+  if (aiFixtureUrl && new URL(aiFixtureUrl).hostname !== "127.0.0.1") throw new Error("AI fixture must use local loopback");
   return {
     APP_ENV: 'local-stack',
+    ...(aiFixtureUrl ? { LOCAL_AI_FIXTURE_URL: aiFixtureUrl } : {}),
     SUPABASE_URL: supabaseUrl,
     SUPABASE_ANON_KEY: DUMMY_KEYS.anon,
     SUPABASE_SERVICE_ROLE_KEY: DUMMY_KEYS.service,
@@ -336,7 +338,7 @@ function productionWorkerShape() {
   };
 }
 
-function writeRunFiles({ runDir, ports, supabaseUrl, clientDir, watch }) {
+function writeRunFiles({ runDir, ports, supabaseUrl, clientDir, watch, aiFixtureUrl }) {
   fs.mkdirSync(runDir, { recursive: true });
   let main = path.join(REPO_ROOT, 'worker/index.ts');
   if (!watch) {
@@ -359,7 +361,7 @@ function writeRunFiles({ runDir, ports, supabaseUrl, clientDir, watch }) {
   };
   const configPath = path.join(runDir, 'wrangler.jsonc');
   fs.writeFileSync(configPath, `// Written by scripts/local-stack/stack.mjs for this run. No variables here: see worker.vars.\n${JSON.stringify(config, null, 2)}\n`);
-  const vars = workerVars({ supabaseUrl });
+  const vars = workerVars({ supabaseUrl, aiFixtureUrl });
   const varsPath = path.join(runDir, 'worker.vars');
   fs.writeFileSync(
     varsPath,
@@ -503,7 +505,7 @@ export async function proveIsolation(stack) {
   //    values of workerVars(), the configuration has no variables of its own, and nothing else that wrangler
   //    would read as variables lies next to them.
   const written = fs.readFileSync(stack.varsPath, 'utf8').split('\n').filter((line) => line && !line.startsWith('#')).sort();
-  const intended = Object.entries(workerVars({ supabaseUrl })).map(([key, value]) => `${key}="${value}"`).sort();
+  const intended = Object.entries(workerVars({ supabaseUrl, aiFixtureUrl: stack.aiFixtureUrl })).map(([key, value]) => `${key}="${value}"`).sort();
   if (JSON.stringify(written) !== JSON.stringify(intended)) fail('the variables file is not what the stack wrote');
   if (Object.hasOwn(JSON.parse(fs.readFileSync(stack.configPath, 'utf8').replace(/^\/\/.*\n/, '')), 'vars')) fail('the wrangler configuration carries variables');
   const stray = fs.readdirSync(stack.runDir).filter((name) => name === '.dev.vars' || name.startsWith('.dev.vars.') || name === '.env' || name.startsWith('.env.'));
@@ -636,7 +638,7 @@ function installGuards() {
  *   waitForSlotMs  how long to wait for a slot when all are in use (default 3 minutes; 0 = fail at once)
  *   log      called with one-line progress messages
  */
-export async function startStack({ slot, build = 'auto', watch = false, waitForSlotMs = 180_000, log = () => {} } = {}) {
+export async function startStack({ slot, build = 'auto', aiFixtureUrl, watch = false, waitForSlotMs = 180_000, log = () => {} } = {}) {
   installGuards();
   if (slot !== undefined && !PORT_SLOTS[slot]) throw new Error(`slot must be 0, 1 or 2 (got ${slot})`);
   sweepDeadStacks();
@@ -670,6 +672,7 @@ export async function startStack({ slot, build = 'auto', watch = false, waitForS
   let listening = false;
   const stack = {
     slot: chosen,
+    aiFixtureUrl,
     ports,
     origin,
     supabaseUrl,
@@ -706,7 +709,7 @@ export async function startStack({ slot, build = 'auto', watch = false, waitForS
     listening = true;
 
     for (let attempt = 1; ; attempt += 1) {
-      const files = writeRunFiles({ runDir, ports, supabaseUrl, clientDir: client.dir, watch });
+      const files = writeRunFiles({ runDir, ports, supabaseUrl, clientDir: client.dir, watch, aiFixtureUrl });
       Object.assign(stack, { configPath: files.configPath, varsPath: files.varsPath, vars: files.vars, workerMain: files.main });
       stack.bindingNames = ['ASSETS', ...(productionWorkerShape().durable_objects?.bindings || []).map((bind) => bind.name)];
       fs.rmSync(path.join(runDir, 'state'), { recursive: true, force: true }); // rooms start empty, like the pretend database

@@ -4,9 +4,8 @@
  * on the local stack (scripts/local-stack), with no production contact:
  *   node tests/e2e/local-revise.mjs        (from the repository root; builds, starts the stack, runs, stops)
  *
- * The local Worker has no AI key, so the two AI answers this needs are given in the browser: the request to
- * /api/ai/revise-item is answered with a fixed revision (the ring with radius 6 instead of 8) and the one to
- * /api/ai/redraw-figure with the same ring. What the page sends is read from those requests.
+ * The local Worker runs each job against a loopback provider. The fixture controls its replies and records
+ * the provider requests while the app uses its ordinary authenticated job submission and recovery paths.
  *
  * Prints one line per step (`PASS <step>` or `FAIL <step> <reason>`), then `supabase.co requests: <n>`, and
  * `LOCAL REVISE CHECKS PASSED` only when every step passed and that number is 0. Exit code 0 or 1. Screenshots go
@@ -18,6 +17,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { proveIsolation, REPO_ROOT } from '../../scripts/local-stack/stack.mjs';
 import * as h from './local-helpers.mjs';
+import { startAiFixture } from './local-ai-provider.mjs';
 
 const SHOTS = path.join(REPO_ROOT, '.unlazy/baeum-sheet-20261211/reports/leaf-1.3-shots');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -324,6 +324,7 @@ function placedTopRight(m, width) {
 /* ------------------------------------------------------------------ the run */
 
 let stack = null;
+let fixture = null;
 let browser = null;
 let supabaseCo = -1;
 
@@ -331,7 +332,8 @@ try {
   fs.mkdirSync(SHOTS, { recursive: true });
 
   await step('local stack started', async () => {
-    stack = await h.startStack({ log: (line) => /waiting|trying again/.test(line) && note(line) });
+    fixture = await startAiFixture();
+    stack = await h.startStack({ aiFixtureUrl: fixture.url, log: (line) => /waiting|trying again/.test(line) && note(line) });
     return `Worker ${stack.origin}, pretend Supabase ${stack.supabaseUrl}; ${stack.clientBuild.reused ? 'client build reused' : `client built in ${stack.clientBuild.seconds} s`}`;
   });
 
@@ -343,6 +345,13 @@ try {
   let teacher;
   let seeded;
   let photoId;
+  const jobs = async () => {
+    const response = await fetch(stack.origin + '/api/ai/jobs', {
+      headers: { Authorization: 'Bearer ' + teacher.session.access_token },
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).jobs;
+  };
   await step('teacher signed in, the problem photo kept on the local server, case seeded', async () => {
     browser = await h.launchBrowser();
     teacher = await h.signInTeacher(stack, browser, { outside: 'block', viewport: h.VIEWPORTS.desktop });
@@ -517,9 +526,9 @@ try {
   await step('「그림 다시 그리기」: the words typed in 「그림 요청」 leave as teacherRequest', async () => {
     const asked = '작은 원은 흰색으로 비우고 나머지만 색칠';
     const bodies = [];
-    await page().route('**/api/ai/redraw-figure', async (route) => {
-      bodies.push(JSON.parse(route.request().postData() || '{}'));
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ result: { figure: ringFigure(8), note: '' }, meta: META }) });
+    fixture.on('/api/ai/redraw-figure', async (body) => {
+      bodies.push(body);
+      return { result: { figure: ringFigure(8), note: '' }, meta: META };
     });
     const tools = card().locator('.variant-figure-tools');
     const field = tools.locator('textarea[name="teacherRequest"]');
@@ -527,7 +536,7 @@ try {
     await tools.getByRole('button', { name: '그림 다시 그리기' }).click();
     await until(async () => bodies.length, (n) => n === 1, 'no request reached /api/ai/redraw-figure');
     await until(() => tools.getByRole('button', { name: '그림 다시 그리기' }).isEnabled(), Boolean, 'the redraw did not finish');
-    await page().unroute('**/api/ai/redraw-figure');
+    fixture.off('/api/ai/redraw-figure');
     const body = bodies[0];
     check(body.teacherRequest === asked, `teacherRequest was ${JSON.stringify(body.teacherRequest)}`);
     check(body.currentFigure?.kind === 'geometry', 'the figure to change was not sent along as currentFigure');
@@ -536,49 +545,50 @@ try {
     return `body.teacherRequest = "${body.teacherRequest}", currentFigure sent, prompt of the card's item`;
   });
 
-  await step('failures are said in words: no AI key on this Worker (402) opens the app’s key notice, a refusal (502) shows its reason', async () => {
-    // Nothing intercepted: the local Worker itself answers (it has no AI key, so it asks for a personal one).
-    const answered = page().waitForResponse((res) => new URL(res.url()).pathname === '/api/ai/revise-item');
+  await step('failures are said in words: a provider key error (402) opens the app’s key notice, a refusal (502) shows its reason', async () => {
+    fixture.on('/api/ai/revise-item', () => ({
+      status: 402, body: { code: 'PERSONAL_KEY_REQUIRED', error: '개인 API 키가 필요합니다.', tiersAttempted: ['operator'] },
+    }));
     await reviseButton().click();
     await dialog().waitFor({ state: 'visible' });
     await dialog().locator('textarea[name="reviseRequest"]').fill('문장을 더 간결하게');
     await dialog().getByRole('button', { name: '수정안 만들기' }).click();
-    const res = await answered;
-    check(res.status() === 402, `the local Worker answered ${res.status()}`);
     await dialog().waitFor({ state: 'hidden' });
     const notice = page().getByRole('dialog', { name: '개인 API 키 연결 필요' });
     await notice.waitFor();
+    assert.ok((await jobs()).some((job) => job.kind === 'revise-item' && job.status === 'failed' && job.error?.status === 402));
     check((await page().locator('dialog[open]').count()) === 1, 'two dialogs are open at once');
     await notice.getByRole('button', { name: 'AI 없이 기본 모드 쓰기' }).click();
     await notice.waitFor({ state: 'hidden' });
     // A refusal from the route is shown in the dialog, as an alert, and nothing changes.
-    await page().route('**/api/ai/revise-item', (route) =>
-      route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'AI가 수정안을 내지 못했어요. 요청을 조금 바꿔 다시 시도해 주세요.' }) }),
-    );
+    fixture.on('/api/ai/revise-item', () => ({
+      status: 502, body: { error: 'AI가 수정안을 내지 못했어요. 요청을 조금 바꿔 다시 시도해 주세요.' },
+    }));
     await reviseButton().click();
     await dialog().waitFor({ state: 'visible' });
     check((await dialog().locator('textarea[name="reviseRequest"]').inputValue()) === '문장을 더 간결하게', 'the request typed before was lost');
     await dialog().getByRole('button', { name: '수정안 만들기' }).click();
     const alert = dialog().locator('[role="alert"]').filter({ hasText: '수정안을 내지 못했어요' });
     await alert.waitFor();
+    assert.ok((await jobs()).some((job) => job.kind === 'revise-item' && job.status === 'failed' && job.error?.status === 502));
     check(await dialog().getByRole('button', { name: '바꾸기', exact: true }).isDisabled().catch(() => true), '「바꾸기」 is usable without a revision');
     const disabled = await dialog().getByRole('button', { name: '바꾸기', exact: true }).getAttribute('aria-disabled');
     check(disabled === 'true', '「바꾸기」 is not held without a revision');
     await save(page(), 'dialog-error');
-    await page().unroute('**/api/ai/revise-item');
+    fixture.off('/api/ai/revise-item');
     await dialog().getByRole('button', { name: '닫기', exact: true }).click();
     await dialog().waitFor({ state: 'hidden' });
     await stem().filter({ hasText: '반지름이 8 cm' }).waitFor();
-    return '402 from the local Worker: the dialog closed and the app’s 「개인 API 키 연결 필요」 opened alone; 502: its reason shown as an alert, 「바꾸기」 held, the card unchanged';
+    return '402 in the stored job: the dialog closed and the app’s 「개인 API 키 연결 필요」 opened alone; 502: its reason shown as an alert, 「바꾸기」 held, the card unchanged';
   });
 
   const revisions = [];
   let reviseAnswer = revisionSix();
   await step('「문항 수정하기」 opens the dialog with focus in the request field; a fixed revision is compared side by side', async () => {
-    await page().route('**/api/ai/revise-item', async (route) => {
-      revisions.push(JSON.parse(route.request().postData() || '{}'));
+    fixture.on('/api/ai/revise-item', async (body) => {
+      revisions.push(body);
       await sleep(400); // long enough for the busy state to be seen
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ result: { item: reviseAnswer }, meta: META }) });
+      return { result: { item: reviseAnswer }, meta: META };
     });
     await reviseButton().click();
     await dialog().waitFor({ state: 'visible' });
@@ -606,7 +616,7 @@ try {
     const sent = revisions[0];
     check(sent.teacherRequest === '숫자를 더 쉽게, 반지름은 6 cm로', `teacherRequest was ${JSON.stringify(sent.teacherRequest)}`);
     check(sent.item?.prompt === ringStem(8) && sent.item?.points === 3 && sent.item?.difficulty === 'numbers', 'the item sent is not the card’s');
-    check(!('attempt' in (sent.item || {})) && !('id' in (sent.item || {})), 'the practice record or the id left the browser');
+    check(!('attempt' in (sent.item || {})) && !('id' in (sent.item || {})), 'the practice record or id reached the model');
     check(sent.originalProblem === ringStem(10), 'the original problem was not sent');
     const current = await dialog().locator('[data-revise-side="current"]').boundingBox();
     const revised = await dialog().locator('[data-revise-side="revision"]').boundingBox();
@@ -630,17 +640,25 @@ try {
     check(back, 'focus did not return to 「문항 수정하기」');
     await stem().filter({ hasText: '반지름이 8 cm' }).waitFor();
     check((await card().locator('[data-choice-id="2"][aria-checked="true"]').count()) === 1, 'the picked answer ② was lost');
-    // Escape closes it too, and the revision is still there when it opens again.
+    // Reopen the card with a clean browser profile and freshly authenticated teacher. Only the Worker has the draft.
+    const oldSession = teacher.session;
+    await teacher.context.close();
+    stack.supabase.auth.signOut(oldSession.access_token);
+    teacher = await h.signInTeacher(stack, browser, { outside: 'block', label: 'teacher-relogin', viewport: h.VIEWPORTS.desktop });
+    assert.notEqual(teacher.session.access_token, oldSession.access_token);
+    await h.openTeacherApp(stack, teacher);
+    await h.openCase(page(), seeded);
     await reviseButton().click();
-    await dialog().locator('[data-revise-side="revision"]').waitFor();
+    await dialog().locator('[data-revise-side="revision"]').getByText('반지름이 6 cm').first().waitFor();
+    check(await dialog().locator('textarea[name="reviseRequest"]').inputValue() === '숫자를 더 쉽게, 반지름은 6 cm로', 'the saved revision did not restore the original teacher request');
     await page().keyboard.press('Escape');
     await dialog().waitFor({ state: 'hidden' });
     await sleep(1200); // the case store saves after a pause: nothing must have been saved for the ring
     const [row] = stack.supabase.rows('cases', (r) => r.id === seeded.id);
     const kept = row.reflect_state.items.find((it) => it.id === seeded.ring.id);
     check(kept?.prompt === ringStem(8), 'the saved case changed after 「닫기」');
-    check(revisions.length === 1, 'closing sent another request');
-    return 'stem still radius 8, ② still picked, saved case unchanged; Escape closes as well, the revision is kept for reopening';
+    check(revisions.length === 1, 'reopening the saved draft sent another request');
+    return 'stem still radius 8, ② still picked, saved case unchanged; fresh login and the ordinary item button restored the draft and request; Escape closed it with no extra call';
   });
 
   await step('「바꾸기」 warns before the answer and the pad ink are dropped; 「취소」 keeps everything', async () => {
@@ -757,31 +775,38 @@ try {
   });
 
   await step('a figure drawing still running when 「바꾸기」 lands does not touch the new item', async () => {
-    // 「그림 다시 그리기」 is pressed, the answer is held back, the item is revised and replaced meanwhile, then the
-    // held drawing (the old radius-8 ring) arrives: it must not become the new item's figure, nor be announced.
-    let release;
-    const held = new Promise((resolve) => (release = resolve));
-    let asked = 0;
-    await page().route('**/api/ai/redraw-figure', async (route) => {
-      asked += 1;
-      await held;
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ result: { figure: ringFigure(8), note: '' }, meta: META }) });
-    });
-    const tools = card().locator('.variant-figure-tools');
-    await tools.getByRole('button', { name: '그림 다시 그리기' }).click();
-    await until(async () => asked, (n) => n === 1, 'the redraw was not asked for');
     reviseAnswer = revisionSix({ prompt: ringStem(6, '색칠한 부분의 넓이를 구하시오. (단, 원주율은 3.14이다.)'), responseKind: 'multiple-choice' });
     await reviseButton().click();
     await dialog().waitFor({ state: 'visible' });
     await dialog().locator('textarea[name="reviseRequest"]').fill('발문을 「구하시오」로');
     await dialog().getByRole('button', { name: /수정안 만들기|다시 요청/ }).click();
     await until(() => dialog().locator('[data-revise-side="revision"]').getByText('구하시오').count(), (n) => n > 0, 'the revision did not arrive');
+    await dialog().getByRole('button', { name: '닫기', exact: true }).click();
+    await dialog().waitFor({ state: 'hidden' });
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    let asked = 0;
+    fixture.on('/api/ai/redraw-figure', async (body) => {
+      asked += 1;
+      await held;
+      return { result: { figure: ringFigure(8), note: '' }, meta: META };
+    });
+    const tools = card().locator('.variant-figure-tools');
+    await tools.getByRole('button', { name: '그림 다시 그리기' }).click();
+    await until(async () => asked, (n) => n === 1, 'the redraw was not asked for');
+    const drawing = (await jobs()).find((job) => job.kind === 'redraw-figure' && job.status === 'running');
+    assert.ok(drawing, 'the pending drawing was not recorded on the server');
+    await reviseButton().click();
+    await dialog().locator('[data-revise-side="revision"]').waitFor();
     await dialog().getByRole('button', { name: '바꾸기', exact: true }).click();
     await dialog().waitFor({ state: 'hidden' });
     await stem().filter({ hasText: '구하시오' }).waitFor();
     release();
-    await sleep(1500);
-    await page().unroute('**/api/ai/redraw-figure');
+    const completed = await until(async () => (await jobs()).find((job) => job.id === drawing.id),
+      (job) => job?.status === 'completed', 'the pending drawing did not finish');
+    assert.equal(completed.applied, false, 'the stale drawing replaced the revised item');
+    await until(() => tools.getByRole('button', { name: '그림 다시 그리기' }).isEnabled(), Boolean, 'the drawing did not settle');
+    fixture.off('/api/ai/redraw-figure');
     // What the card draws: the caption in the SVG's own <title> (the img's alt is the item's label).
     const drawn = await cardFigure().locator('img').evaluate((el) => {
       const b64 = (el.getAttribute('src') || '').split(',')[1] || '';
@@ -800,14 +825,14 @@ try {
     return `held radius-8 drawing released after 「바꾸기」: the card and the saved item keep the radius-6 figure ("${(drawn || '').slice(0, 30)}…"), no 「그림을 다시 그렸습니다」`;
   });
 
-  await step('「직접 고치기」 opens the 「문항 편집 · 저작」 tab and changes nothing; a revision made before a hand edit is dropped', async () => {
+  await step('「직접 고치기」 opens the editor; after a hand edit the earlier draft remains available for explicit review', async () => {
     // A revision that changes only the hint: both sides show their hint, and only 「힌트」 is named as changed.
     reviseAnswer = revisionSix({ prompt: ringStem(6, '색칠한 부분의 넓이를 구하시오. (단, 원주율은 3.14이다.)'), hint: '두 원의 반지름을 먼저 찾아 보세요.' });
     await reviseButton().click();
     await dialog().waitFor({ state: 'visible' });
     await dialog().locator('textarea[name="reviseRequest"]').fill('힌트를 더 친절하게');
     await dialog().getByRole('button', { name: /수정안 만들기|다시 요청/ }).click();
-    await dialog().locator('[data-revise-side="revision"]').waitFor();
+    await dialog().locator('[data-revise-side="revision"]').getByText('두 원의 반지름을 먼저 찾아 보세요.', { exact: true }).waitFor();
     const changed = await dialog().locator('[data-revise-changes]').getAttribute('data-revise-changes');
     check(changed === '힌트', `the changes named are ${JSON.stringify(changed)}`);
     const hints = await dialog().locator('[data-revise-side] dt').filter({ hasText: '힌트' }).count();
@@ -820,19 +845,19 @@ try {
     const [row] = stack.supabase.rows('cases', (r) => r.id === seeded.id);
     const before = row.reflect_state.items[1].prompt;
     check(/구하시오/.test(before), 'the item changed');
-    // A hand edit, then the dialog again: the revision made for the item before the edit is not offered any more.
+    // Changing the source preserves the unaccepted draft until the teacher compares the versions.
     await card().locator(`#author-title-${seeded.ring.id}`).fill('반지름 6인 고리의 넓이');
     await card().getByRole('radio', { name: '문제 풀기 · 연습장' }).click();
     await card().locator('.variant-author-editor').waitFor({ state: 'detached' });
     await reviseButton().click();
     await dialog().waitFor({ state: 'visible' });
-    await dialog().getByText('그동안 문항이 바뀌어서 전에 만든 수정안은 지웠어요.').waitFor();
-    check((await dialog().locator('[data-revise-side="revision"]').count()) === 0, 'the old revision is still offered');
-    const held = await dialog().getByRole('button', { name: '바꾸기', exact: true }).getAttribute('aria-disabled');
-    check(held === 'true', '「바꾸기」 is usable without a revision');
+    await dialog().getByText('요청 후 원본 문항이 바뀌었어요', {exact:true}).waitFor();
+    await dialog().locator('[data-revise-side="revision"]').getByText('두 원의 반지름을 먼저 찾아 보세요.').waitFor();
+    await dialog().getByRole('button', {name: '바꾸기', exact:true}).click();
+    await page().getByRole('alertdialog').getByRole('button', {name:'취소', exact:true}).click();
     await dialog().getByRole('button', { name: '닫기', exact: true }).click();
     await dialog().waitFor({ state: 'hidden' });
-    return 'the editing tab opened with the item unchanged; after a hand edit the earlier revision is dropped with a note and 「바꾸기」 is held';
+    return 'after a hand edit the old draft remains visible, changing the current item requires confirmation, and cancelling keeps it';
   });
 
   await step('a revision sends its drawing instructions on both repair attempts; closing keeps the original', async () => {
@@ -840,22 +865,24 @@ try {
     const before = await stem().innerText();
     reviseAnswer = revisionSix({ figure: null, figureRepair: { errors: ['그림의 조건을 다시 확인해 주세요.'] } });
     const repairs = [];
-    await page().route('**/api/ai/redraw-figure', async (route) => {
-      repairs.push(route.request().postDataJSON());
+    fixture.on('/api/ai/redraw-figure', async (body) => {
+      repairs.push(body);
       const result = repairs.length === 1 ? { figure: null, note: '다시 그려 주세요.' } : { figure: ringFigure(6) };
-      await route.fulfill({ json: { result, meta: META } });
+      return { result, meta: META };
     });
     await reviseButton().click();
     await dialog().locator('textarea[name="reviseRequest"]').fill(teacherRequest);
     await dialog().getByRole('button', { name: /수정안 만들기|다시 요청/ }).click();
     const repaired = dialog().locator('[data-revise-side="revision"] figure.ac-figure img');
+    await until(() => repairs.length, n => n === 2, 'the revision did not make both drawing attempts');
+    await dialog().locator('.ai-progress-card[role="status"]').waitFor({ state: 'hidden' });
     await repaired.waitFor();
     check(repairs.length === 2, `expected two drawing attempts, got ${repairs.length}`);
     for (const [i, body] of repairs.entries()) {
       check(body.teacherRequest === teacherRequest, `drawing attempt ${i + 1} lost the instructions: ${JSON.stringify(body.teacherRequest)}`);
     }
     const verdict = ringVerdict(await ringPixels(page(), repaired));
-    await page().unroute('**/api/ai/redraw-figure');
+    fixture.off('/api/ai/redraw-figure');
     await dialog().getByRole('button', { name: '닫기', exact: true }).click();
     await dialog().waitFor({ state: 'hidden' });
     check(await stem().innerText() === before, 'closing the repaired draft changed the card');
@@ -994,11 +1021,10 @@ try {
     check(errors.length === 0, `${errors.length} uncaught error(s): ${errors.slice(0, 3).join(' | ')}`);
     const dialogs = stack.contexts.flatMap((entry) => entry.net.dialogs);
     check(dialogs.length === 0, `a browser dialog appeared: ${dialogs[0]}`);
-    // The only console errors allowed are the two failures this run asks for (402 from the Worker, the 502 given).
+    // Provider failures are stored on the job and polled successfully by the browser.
     const consoleErrors = stack.contexts.flatMap((entry) => entry.net.consoleErrors);
-    const unexpected = consoleErrors.filter((line) => !/Failed to load resource: the server responded with a status of (402|502)\b/.test(line));
-    check(unexpected.length === 0, `console errors: ${oneLine(unexpected.slice(0, 3).join(' | '))}`);
-    return `${stack.contexts.length} browser context(s), 0 uncaught errors, 0 browser dialogs, console errors only the expected 402 and 502 (${consoleErrors.length})`;
+    check(consoleErrors.length === 0, `console errors: ${oneLine(consoleErrors.slice(0, 3).join(' | '))}`);
+    return `${stack.contexts.length} browser contexts, 0 uncaught errors, 0 browser dialogs, 0 console errors`;
   });
 
   await step('pretend Supabase answered every Supabase request', async () => {
@@ -1027,6 +1053,7 @@ try {
     }
   }
   await browser?.close().catch(() => {});
+  await fixture?.close();
   await stack?.stop().catch((err) => {
     failed = true;
     console.log(`FAIL local stack stopped ${oneLine(err?.message || err)}`);

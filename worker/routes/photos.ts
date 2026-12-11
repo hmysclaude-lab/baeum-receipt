@@ -76,6 +76,39 @@ async function resolveTeacherRetentionDays(env: WorkerEnv, teacherId: string): P
   return Math.max(7, Math.min(30, Math.round(val)));
 }
 
+export async function readOwnedPhoto(env: WorkerEnv, teacherId: string, id: string): Promise<Response> {
+  if (!UUID_RE.test(id)) return jsonResponse({ error: '잘못된 사진 ID입니다.' }, 400);
+  const nowIso = encodeURIComponent(new Date().toISOString());
+  const lookup = await sbAdminFetch(
+    env,
+    `/rest/v1/case_photos?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(teacherId)}&deleted_at=is.null&expires_at=gt.${nowIso}&select=id,storage_path,mime_type,expires_at`,
+  );
+  if (!lookup.ok) return jsonResponse({ error: '사진 조회에 실패했습니다.' }, 500);
+  const rows = (await lookup.json().catch(() => [])) as Array<{ id: string; storage_path: string; mime_type: string; expires_at: string }>;
+  const row = rows[0];
+  if (!row) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404, { 'Cache-Control': 'no-store' });
+  const validatedPath = safeStoragePath(row.storage_path, teacherId);
+  if (!validatedPath) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404, { 'Cache-Control': 'no-store' });
+  const object = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`);
+  if (object.status === 404 || object.status === 400) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404, { 'Cache-Control': 'no-store' });
+  if (!object.ok || !object.body) return jsonResponse({ error: '사진을 불러오지 못했습니다.' }, 502, { 'Cache-Control': 'no-store' });
+  const bytes = new Uint8Array(await object.arrayBuffer());
+  // The bytes must be the image the row says (they were sniffed on upload); anything else is not served.
+  const detected = detectImageMime(bytes);
+  if (!detected || detected.mimeType !== row.mime_type) return jsonResponse({ error: '사진을 불러오지 못했습니다.' }, 502, { 'Cache-Control': 'no-store' });
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': detected.mimeType,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': 'inline',
+      'Referrer-Policy': 'no-referrer',
+      'X-Photo-Expires-At': row.expires_at,
+    },
+  });
+}
+
 export async function handlePhotosRoute(
   request: Request,
   env: WorkerEnv,
@@ -201,35 +234,7 @@ export async function handlePhotosRoute(
   if (subpath.startsWith('/') && request.method === 'GET') {
     const id = subpath.slice(1);
     if (!UUID_RE.test(id)) return jsonResponse({ error: '잘못된 사진 ID입니다.' }, 400);
-    const nowIso = encodeURIComponent(new Date().toISOString());
-    const lookup = await sbAdminFetch(
-      env,
-      `/rest/v1/case_photos?id=eq.${encodeURIComponent(id)}&teacher_id=eq.${encodeURIComponent(user.id)}&deleted_at=is.null&expires_at=gt.${nowIso}&select=id,storage_path,mime_type,expires_at`,
-    );
-    if (!lookup.ok) return jsonResponse({ error: '사진 조회에 실패했습니다.' }, 500);
-    const rows = (await lookup.json().catch(() => [])) as Array<{ id: string; storage_path: string; mime_type: string; expires_at: string }>;
-    const row = rows[0];
-    if (!row) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404, { 'Cache-Control': 'no-store' });
-    const validatedPath = safeStoragePath(row.storage_path, user.id);
-    if (!validatedPath) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404, { 'Cache-Control': 'no-store' });
-    const object = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`);
-    if (object.status === 404 || object.status === 400) return jsonResponse({ error: '사진을 찾을 수 없습니다.' }, 404, { 'Cache-Control': 'no-store' });
-    if (!object.ok || !object.body) return jsonResponse({ error: '사진을 불러오지 못했습니다.' }, 502, { 'Cache-Control': 'no-store' });
-    const bytes = new Uint8Array(await object.arrayBuffer());
-    // The bytes must be the image the row says (they were sniffed on upload); anything else is not served.
-    const detected = detectImageMime(bytes);
-    if (!detected || detected.mimeType !== row.mime_type) return jsonResponse({ error: '사진을 불러오지 못했습니다.' }, 502, { 'Cache-Control': 'no-store' });
-    return new Response(bytes, {
-      status: 200,
-      headers: {
-        'Content-Type': detected.mimeType,
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Disposition': 'inline',
-        'Referrer-Policy': 'no-referrer',
-        'X-Photo-Expires-At': row.expires_at,
-      },
-    });
+    return await readOwnedPhoto(env, user.id, id);
   }
 
   // DELETE /api/photos/:id — Teacher immediate manual deletion

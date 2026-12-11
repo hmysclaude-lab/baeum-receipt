@@ -51,8 +51,8 @@ export function AiProgressBanner({ active, title, subtitle, stageHint, feature =
     elapsed < 15
       ? stageHint || `문제 구조와 2022 개정 교육과정 성취기준을 분석하고 있습니다. (${budgetGuide})`
       : elapsed < 40
-        ? `심층 추론을 수행 중입니다. 잠시만 기다려 주세요. (${budgetGuide})`
-        : `복잡한 풀이·사진이나 심층 추론은 시간이 다소 걸릴 수 있습니다(${budgetGuide}). 화면을 유지하시면 결과를 바로 표시합니다.`;
+        ? `AI가 풀이와 답을 검토하고 있습니다. (${budgetGuide})`
+        : `복잡한 풀이·사진이나 심층 추론은 시간이 다소 걸릴 수 있습니다(${budgetGuide}). 다른 화면으로 이동해도 완료된 결과는 AI 알림에서 다시 열 수 있어요.`;
 
   return (
     <div className="ai-progress-card" role="status" aria-live="polite" aria-busy="true">

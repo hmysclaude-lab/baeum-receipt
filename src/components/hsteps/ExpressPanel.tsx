@@ -1,3 +1,5 @@
+import { runCaseAiJob } from '../../lib/aiJobClient.ts';
+import { caseAiTarget } from '../../lib/aiJobApply.ts';
 import { useRef, useState } from 'react';
 import {
   ArrowDown,
@@ -23,7 +25,7 @@ import type {
   SupportLevel,
 } from '../../types/domain.ts';
 import { formatUnitCatalogForPrompt, getCurriculumIndex, getPrereqLevels } from '../../lib/curriculum.ts';
-import { callExpressAi, callSimplerQuestionAi, PersonalKeyRequiredClientError } from '../../lib/api.ts';
+import { PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { buildOfflineExpress, ERROR_TYPES, SAMPLE_CASE_DATA } from '../../lib/offlineHsteps.ts';
 import { EditableMathField } from '../EditableMathField.tsx';
 import { VoiceField } from '../VoiceField.tsx';
@@ -34,7 +36,6 @@ import type { CroppedImageResult } from '../ImageCropModal.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
 import { StageProblemCard } from './StageProblemCard.tsx';
 import {
-  applyReadProblem,
   copyScanProblemToExpress,
   hasCoreProblem,
   resolveCoreProblem,
@@ -160,12 +161,11 @@ export function ExpressPanel({
       onToast('학생 풀이 사진이나 면담 메모를 먼저 넣어 주세요.');
       return;
     }
-    const targetCaseId = studentCase.id;
     setLoading(true);
     setError(null);
     try {
       const cat = formatUnitCatalogForPrompt(core, curUnit.id);
-      const { result, meta } = await callExpressAi({
+      await runCaseAiJob(caseAiTarget(studentCase, 'express', 'express', fromFixedText ? 'fixed-transcript' : undefined), {
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         unitId: curUnit.id,
         standardsText: cat.standardsText,
@@ -174,25 +174,8 @@ export function ExpressPanel({
         fixedTranscript: fixed || undefined,
         scanSummary: summarizeScanSignals() || undefined,
         prereqCatalog: cat.prereqCatalog,
-        image: !fromFixedText && photo ? { base64: photo.base64, mimeType: photo.mimeType } : null,
+        image: !fromFixedText && photo ? { base64: photo.base64, mimeType: photo.mimeType, ...(ex.photoId ? { photoId: ex.photoId } : {}) } : null,
       });
-      // No problem yet anywhere: the one AI read from the solution photo becomes E's (src/lib/coreProblem.ts).
-      onUpdateCase((prev) => applyReadProblem({
-        ...prev,
-        sourceConfirmed: fromFixedText ? true : prev.sourceConfirmed,
-        staleStages: prev.feedback.result
-          ? Array.from(new Set([...prev.staleStages, 'feedback' as const]))
-          : prev.staleStages,
-        express: {
-          ...prev.express,
-          result,
-          manualMode: false,
-          selectedIds: result.questions.slice(0, 3).map((q) => q.id),
-          includeBasicItem: false,
-        },
-      }, 'express', result.sourceProblem), targetCaseId);
-      onToast(`풀이 진단 완료 (Tier ${meta.tier} · ${meta.model})`);
-      if (result.sourceProblem?.figureNote) onToast(result.sourceProblem.figureNote);
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
@@ -245,36 +228,23 @@ export function ExpressPanel({
   const handleSimpler = async (q: DiagnosticQuestion) => {
     if (!curUnit) return;
     const targetCaseId = studentCase.id;
+    let accepted = false;
     setSimplerBusyId(q.id);
     try {
       const cat = formatUnitCatalogForPrompt(core, curUnit.id);
-      const { question, meta } = await callSimplerQuestionAi({
+      await runCaseAiJob(caseAiTarget(studentCase, 'express', 'simpler-question', q.id), {
         unitLabel: `${curUnit.gradeLabel} ${curUnit.name}`,
         originalQuestion: q.text,
         studentResponse: q.studentResponse || ex.memo || '막힘',
         prereqCatalog: cat.prereqCatalog,
         depth: (q.simplerDepth || 0) + 1,
         parentQuestionId: q.id,
-      });
-      onUpdateCase((prev) => {
-        if (!prev.express.result) return prev;
-        const idx = prev.express.result.questions.findIndex((x) => x.id === q.id);
-        if (idx < 0) return prev;
-        const nextQs = [...prev.express.result.questions];
-        nextQs.splice(idx + 1, 0, question);
-        return {
-          ...prev,
-          express: {
-            ...prev.express,
-            result: { ...prev.express.result, questions: nextQs },
-            selectedIds: [...prev.express.selectedIds, question.id],
-          },
-        };
-      }, targetCaseId);
-      onToast(`한 단계 쉬운 질문을 추가했습니다 (Tier ${meta.tier}).`);
+      }, () => { accepted = true; });
     } catch (err) {
       if (err instanceof PersonalKeyRequiredClientError) {
         onPersonalKeyRequired(err.tiersAttempted, err.message);
+      } else if (accepted) {
+        onToast(err instanceof Error ? err.message : 'AI 알림에서 요청 결과를 확인해 주세요.');
       } else {
         const simplerQ: DiagnosticQuestion = {
           id: `q_ex_simpler_${Date.now()}`,

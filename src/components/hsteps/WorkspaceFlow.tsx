@@ -1,3 +1,4 @@
+import type { RecoveredRevision } from '../../lib/aiJobApply.ts';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronDown, ChevronRight, ChevronUp, ExternalLink, RotateCcw } from 'lucide-react';
 import { Button } from '@astryxdesign/core/Button';
@@ -24,6 +25,7 @@ import type { CroppedImageResult } from '../ImageCropModal.tsx';
 export function WorkspaceFlow({
   core,
   studentCase,
+  recoveredRevision,
   scanPhoto,
   expressPhoto,
   expressPhotoExpiresAt,
@@ -43,6 +45,7 @@ export function WorkspaceFlow({
 }: {
   core: CurriculumCoreData;
   studentCase: StudentCase;
+  recoveredRevision?: RecoveredRevision | null;
   scanPhoto: CroppedImageResult | null;
   expressPhoto: CroppedImageResult | null;
   expressPhotoExpiresAt?: string | null;
@@ -320,6 +323,9 @@ export function WorkspaceFlow({
           studentCase={studentCase}
           // The problem photo first (S), then the solution photo (E), which usually shows the problem too.
           fallbackPhoto={scanPhoto || expressPhoto}
+          fallbackPhotoSlot={scanPhoto ? 'scan' : 'express'}
+          fallbackPhotoId={scanPhoto ? studentCase.scan.photoId : studentCase.express.photoId}
+          recoveredRevision={recoveredRevision}
           onSelectUnit={onSelectUnit}
           onUpdateCase={onUpdateCase}
           onOpenUnitPicker={onOpenUnitPicker}
