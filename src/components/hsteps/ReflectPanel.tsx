@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   CalendarClock,
@@ -57,6 +57,9 @@ import { EditableMathField } from '../EditableMathField.tsx';
 import { VoiceField } from '../VoiceField.tsx';
 import { mergeTranscriptIntoField } from '../../lib/voice/pcm.ts';
 import { VariantScratchpadCanvas } from './VariantScratchpadCanvas.tsx';
+import { sheetItemFromVariant, sheetItemHash } from '../../lib/sheet/item.ts';
+import type { SheetItem, SheetNote } from '../../lib/sheet/types.ts';
+import { usePracticeSheet } from '../../lib/sheet/usePadSheet.ts';
 import { VariantAuthorEditor } from './VariantAuthorEditor.tsx';
 import { AiProgressBanner } from './AiProgressBanner.tsx';
 import type { CroppedImageResult } from '../ImageCropModal.tsx';
@@ -78,6 +81,33 @@ const BATCH_STATE_LABELS: Record<BatchSlotState, string> = {
   done: '완료',
   failed: '실패',
 };
+
+/** Texts of the R practice pad whose paper prints the item (SHEET-CONTRACT 4.5, 5.6, 5.10), for the card and its tests. */
+export const PRACTICE_SHEET_TEXT = Object.freeze({
+  preparing: '문제지를 준비하고 있어요. 곧 쓸 수 있어요.',
+  changed: '문항을 고쳤어요. 연습장에는 고치기 전 문항이 인쇄되어 있어요.',
+  renew: '새 종이로 바꾸기',
+  renewConfirm: '연습장 필기를 지우고 지금 문항으로 새 종이를 만들까요?',
+  reload: '새 문제지를 보려면 화면을 새로 고쳐 주세요.',
+  reloadButton: '새로 고침',
+});
+
+/** The heading printed on the R practice sheet: 「<난이도 이름> · 재구성 문항」 (5.6). */
+export function practiceSheetHeading(difficulty: string | undefined): string {
+  const label = difficulty ? DIFF_META[difficulty as VariantDifficulty]?.label : undefined;
+  return label ? `${label} · 재구성 문항` : '재구성 문항';
+}
+
+/**
+ * The number printed before the stem: the item's place in the list, except on a pad that already holds a printed
+ * paper, which keeps the number it was printed with. So making or deleting other items, which moves this one in
+ * the list, is not taken for an edit of this item (4.5) and never asks for a new paper.
+ */
+function practiceSheetNumber(attemptSheet: unknown, position: number): string | number {
+  const printed = attemptSheet && typeof attemptSheet === 'object' ? (attemptSheet as { item?: unknown }).item : undefined;
+  const kept = printed && typeof printed === 'object' ? (printed as { number?: unknown }).number : undefined;
+  return typeof kept === 'string' && kept.trim() ? kept : position;
+}
 
 export function ReflectPanel({
   core,
@@ -563,6 +593,53 @@ export function ReflectPanel({
 
   const activeAttempt = activeItem?.attempt || emptyAttempt();
 
+  // 연습장 종이 (SHEET-CONTRACT 4.5, 5.6): the item printed at the top of the practice pad's paper. It is laid out in
+  // solve mode only: the editor changes the item with every key, and the paper follows once the teacher is back.
+  const activePosition = activeItem ? rf.items.findIndex((it) => it.id === activeItem.id) + 1 : 0;
+  const sheetNumber = practiceSheetNumber(activeAttempt.sheet, activePosition);
+  const practiceSource = useMemo<SheetItem | null>(
+    () =>
+      activeItem && cardMode === 'solve'
+        ? sheetItemFromVariant(activeItem, { heading: practiceSheetHeading(activeItem.difficulty), number: sheetNumber })
+        : null,
+    // The printed fields only: the item object is replaced with every stroke written on its pad.
+    [
+      cardMode,
+      sheetNumber,
+      activeItem?.id,
+      activeItem?.difficulty,
+      activeItem?.prompt,
+      activeItem?.box,
+      activeItem?.points,
+      activeItem?.figure,
+      activeItem?.figurePresentation,
+      activeItem?.figureText,
+      activeItem?.choices,
+      activeItem?.responseKind,
+    ],
+  );
+  const practice = usePracticeSheet(practiceSource, activeAttempt);
+  const practiceHash = useMemo(() => (practiceSource ? sheetItemHash(practiceSource) : null), [practiceSource]);
+  // A paper emptied to nothing drops its record and is laid out again (4.5). Meanwhile the paper it had stays on
+  // screen when it prints the same item, so the pad is not unmounted and 「되돌리기」 still brings the ink back.
+  const lastSheetRef = useRef<{ itemId: string; sheet: SheetNote } | null>(null);
+  if (activeItem && practice.sheet) lastSheetRef.current = { itemId: activeItem.id, sheet: practice.sheet };
+  const heldSheet = lastSheetRef.current;
+  const practiceSheet: SheetNote | null =
+    practice.sheet ??
+    (practice.mode === 'preparing' && activeItem && heldSheet?.itemId === activeItem.id && heldSheet.sheet.hash === practiceHash
+      ? heldSheet.sheet
+      : null);
+  /** The card of 5.6: the pad comes before the answer box and, once the paper prints the item, replaces the item card. */
+  const sheetCard = scratchpadOpen && cardMode === 'solve' && (practice.mode === 'sheet' || practice.mode === 'preparing');
+  const sheetOnPaper = sheetCard && practiceSheet !== null;
+  const printedChoices = sheetOnPaper && practiceSheet ? practiceSheet.item.choices ?? [] : [];
+
+  const renewPracticePaper = (itemId: string) => {
+    if (!window.confirm(PRACTICE_SHEET_TEXT.renewConfirm)) return;
+    updateAttempt(itemId, practice.reset());
+  };
+
   return (
     <div>
       <div className="stage-banner">
@@ -924,19 +1001,22 @@ export function ReflectPanel({
                     />
                   ) : (
                     <>
-                      {/* 수능형 문항: 번호·발문·[배점]·조건/보기 상자·그림이 한 문항 (src/components/exam/ExamItem.tsx) */}
-                      <ExamItem
-                        className="variant-exam-item"
-                        number={rf.items.findIndex((it) => it.id === activeItem.id) + 1}
-                        points={activeItem.points}
-                        stem={activeItem.prompt}
-                        box={activeItem.box}
-                        figure={activeItem.figure}
-                        figurePresentation={activeItem.figurePresentation}
-                        figureText={activeItem.figureText}
-                        choiceMode="none"
-                        label="재구성 문항"
-                      />
+                      {/* 수능형 문항: 번호·발문·[배점]·조건/보기 상자·그림이 한 문항 (src/components/exam/ExamItem.tsx).
+                          When the practice pad's paper prints the item, the paper is the item card (5.6). */}
+                      {!sheetOnPaper && (
+                        <ExamItem
+                          className="variant-exam-item"
+                          number={rf.items.findIndex((it) => it.id === activeItem.id) + 1}
+                          points={activeItem.points}
+                          stem={activeItem.prompt}
+                          box={activeItem.box}
+                          figure={activeItem.figure}
+                          figurePresentation={activeItem.figurePresentation}
+                          figureText={activeItem.figureText}
+                          choiceMode="none"
+                          label="재구성 문항"
+                        />
+                      )}
                       <VariantFigureTools
                         item={activeItem}
                         originalFigure={resolveCoreProblem(studentCase, 'reflect').figure}
@@ -946,13 +1026,56 @@ export function ReflectPanel({
                         onToast={onToast}
                       />
 
+                      {/* 문제지 연습장 (5.6): the notice of an item edited after the paper was printed, then the pad
+                          with the item on its paper (a stand-in while the paper is laid out), above the answer box. */}
+                      {sheetCard && (
+                        <div className="variant-sheet-area" data-practice-paper={practice.mode}>
+                          {sheetOnPaper && practice.changed && (
+                            <div className="variant-sheet-note is-changed" role="status" data-sheet-changed="practice">
+                              <p className="variant-sheet-note-text">{PRACTICE_SHEET_TEXT.changed}</p>
+                              <Button
+                                label={PRACTICE_SHEET_TEXT.renew}
+                                variant="secondary"
+                                size="md"
+                                icon={<RefreshCw size={14} />}
+                                onClick={() => renewPracticePaper(activeItem.id)}
+                              />
+                            </div>
+                          )}
+                          {practiceSheet ? (
+                            <div className="variant-scratchpad-wrap variant-sheet-pad">
+                              <VariantScratchpadCanvas
+                                key={`${activeItem.id}:sheet-${practiceSheet.hash}`}
+                                sheet={practiceSheet}
+                                exportName={`${(activeItem.title || '').trim() || '재구성 문항'} 풀이`}
+                                strokes={activeAttempt.strokes || []}
+                                onChange={(nextStrokes: VariantStroke[]) =>
+                                  updateAttempt(activeItem.id, practice.commit(nextStrokes))
+                                }
+                                pages={practice.pages}
+                                onAddPage={() => updateAttempt(activeItem.id, practice.addPage())}
+                                disabled={!practice.canWrite}
+                              />
+                            </div>
+                          ) : (
+                            <div className="variant-sheet-placeholder" data-paper-placeholder="practice">
+                              <div className="variant-sheet-placeholder-paper" role="status" aria-live="polite">
+                                {PRACTICE_SHEET_TEXT.preparing}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {/* Atimath 방식 즉석 풀이 및 자동 채점 / 자가 판정 */}
                       <div className="variant-solve-box">
                         {activeItem.responseKind === 'multiple-choice' && activeItem.choices && activeItem.choices.length > 0 ? (
                           <div className="exam-item variant-exam-choices">
+                            {/* The paper prints ①~⑤ with their texts: here only the marks, the answer (5.5). */}
                             <ExamChoices
-                              label="객관식 보기"
-                              choices={activeItem.choices}
+                              label={printedChoices.length > 0 ? undefined : '객관식 보기'}
+                              marksOnly={printedChoices.length > 0}
+                              choices={printedChoices.length > 0 ? printedChoices : activeItem.choices}
                               selectedId={activeAttempt.selectedId}
                               correctId={activeAttempt.checked ? (activeItem.choices.find((ch) => isCorrectChoice(activeItem, ch.id))?.id ?? null) : null}
                               wrongId={
@@ -1108,15 +1231,29 @@ export function ReflectPanel({
                         )}
                       </div>
 
-                      {/* Atimath 펜·형광펜·지우개·도형 필기 연습장 캔버스 */}
-                      {scratchpadOpen && (
+                      {/* Atimath 펜·형광펜·지우개·도형 필기 연습장 캔버스: blank paper, exactly as before, for a pad
+                          holding ink written before the item was printed on the paper (4.5) */}
+                      {scratchpadOpen && !sheetCard && practice.mode !== 'reload' && (
                         <div className="variant-scratchpad-wrap">
                           <VariantScratchpadCanvas
                             key={activeItem.id}
                             strokes={activeAttempt.strokes || []}
                             onChange={(nextStrokes: VariantStroke[]) =>
-                              updateAttempt(activeItem.id, { strokes: nextStrokes })
+                              updateAttempt(activeItem.id, practice.commit(nextStrokes))
                             }
+                          />
+                        </div>
+                      )}
+                      {/* A paper printed by a newer version of the app: no pad, nothing written on it (4.6). */}
+                      {scratchpadOpen && practice.mode === 'reload' && (
+                        <div className="variant-sheet-note is-reload" role="status" data-sheet-reload="practice">
+                          <p className="variant-sheet-note-text">{PRACTICE_SHEET_TEXT.reload}</p>
+                          <Button
+                            label={PRACTICE_SHEET_TEXT.reloadButton}
+                            variant="secondary"
+                            size="md"
+                            icon={<RefreshCw size={14} />}
+                            onClick={() => window.location.reload()}
                           />
                         </div>
                       )}

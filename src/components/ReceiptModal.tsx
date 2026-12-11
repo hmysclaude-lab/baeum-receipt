@@ -9,6 +9,7 @@ import type { ReceiptSnapshot, StoredReceipt } from '../types/domain.ts';
 import type { LiveItemKey, ReceiptAnswerKey } from '../lib/live/protocol.ts';
 import type { AtiSettings } from '../lib/atiApi.ts';
 import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
+import { withHtml2canvasBaseline } from '../lib/sheet/html2canvasBaseline.ts';
 import { issueShareableReceipt, revokeShareableReceipt } from '../lib/api.ts';
 import { MathText } from './MathText.tsx';
 import { FigureView } from '../lib/figure/FigureView.tsx';
@@ -59,6 +60,7 @@ export function ReceiptPaperContent({
   onToggleCheck,
   hasLivePad = false,
   renderItemPad,
+  sheetSlots,
 }: {
   snapshot: ReceiptSnapshot;
   qrDataUrl?: string | null;
@@ -68,11 +70,19 @@ export function ReceiptPaperContent({
   onToggleCheck?: (id: string) => void;
   hasLivePad?: boolean;
   renderItemPad?: (item: LiveItemKey) => ReactNode;
+  /**
+   * Slots whose pad prints the item on its paper (SHEET-CONTRACT 5.1): their exam item is left out here, so the
+   * item is on the page once. The section label, the 「처음 문제」 line and the hint stay.
+   */
+  sheetSlots?: Partial<Record<LiveItemKey, boolean>>;
 }) {
   const shortCode = shareToken && /^[23456789A-HJ-NP-Z]{6}$/i.test(shareToken) ? shareToken.toUpperCase() : null;
   const displayShareUrl = shareUrl ? shareUrl.replace(/^https?:\/\//i, '') : null;
   const problemPad = renderItemPad ? renderItemPad('problem') : null;
   const reconstructedPad = renderItemPad ? renderItemPad('reconstructed') : null;
+  // Only a pad that is there can carry the item: without one the item stays, whatever `sheetSlots` says.
+  const problemOnSheet = Boolean(sheetSlots?.problem && problemPad);
+  const reconstructedOnSheet = Boolean(sheetSlots?.reconstructed && reconstructedPad);
   return (
     <div className={`receipt-paper${hasLivePad ? ' has-live-pad' : ''}`}>
       <div className="receipt-top">
@@ -92,15 +102,17 @@ export function ReceiptPaperContent({
       {snapshot.problemText && (
         <>
           <div className="receipt-sec">핵심 문제</div>
-          <ExamItem
-            compact
-            className="receipt-exam"
-            stem={snapshot.problemText}
-            figure={snapshot.problemFigure}
-            figurePresentation={snapshot.problemFigurePresentation}
-            figureText={snapshot.problemFigureText}
-            label="핵심 문제"
-          />
+          {!problemOnSheet && (
+            <ExamItem
+              compact
+              className="receipt-exam"
+              stem={snapshot.problemText}
+              figure={snapshot.problemFigure}
+              figurePresentation={snapshot.problemFigurePresentation}
+              figureText={snapshot.problemFigureText}
+              label="핵심 문제"
+            />
+          )}
           {problemPad}
         </>
       )}
@@ -213,19 +225,21 @@ export function ReceiptPaperContent({
               처음 문제: <MathText text={snapshot.reconstructedItem.originalProblem} />
             </div>
           )}
-          <ExamItem
-            compact
-            className="receipt-exam"
-            points={snapshot.reconstructedItem.points}
-            stem={snapshot.reconstructedItem.prompt}
-            box={snapshot.reconstructedItem.box}
-            figure={snapshot.reconstructedItem.figure}
-            figurePresentation={snapshot.reconstructedItem.figurePresentation}
-            figureText={snapshot.reconstructedItem.figureText}
-            choices={snapshot.reconstructedItem.choices}
-            choiceMode={reconstructedPad ? 'none' : 'print'}
-            label="재구성 문항"
-          />
+          {!reconstructedOnSheet && (
+            <ExamItem
+              compact
+              className="receipt-exam"
+              points={snapshot.reconstructedItem.points}
+              stem={snapshot.reconstructedItem.prompt}
+              box={snapshot.reconstructedItem.box}
+              figure={snapshot.reconstructedItem.figure}
+              figurePresentation={snapshot.reconstructedItem.figurePresentation}
+              figureText={snapshot.reconstructedItem.figureText}
+              choices={snapshot.reconstructedItem.choices}
+              choiceMode={reconstructedPad ? 'none' : 'print'}
+              label="재구성 문항"
+            />
+          )}
           {snapshot.reconstructedItem.hint && (
             <div style={{ marginTop: 8, fontSize: 12.5, color: '#1d56b8', background: '#edf3fc', padding: '8px 10px', borderRadius: 8 }}>
               <strong>실마리:</strong> <MathText text={snapshot.reconstructedItem.hint} />
@@ -469,12 +483,16 @@ export function ReceiptModal({
   };
 
   const captureBlob = async (): Promise<Blob> => {
-    if (!printRef.current) throw new Error('영수증 영역을 찾을 수 없습니다.');
-    const canvas = await html2canvas(printRef.current, {
-      scale: 2,
-      backgroundColor: '#ffffff',
-      useCORS: true,
-    });
+    const paper = printRef.current;
+    if (!paper) throw new Error('영수증 영역을 찾을 수 없습니다.');
+    // Words on their own baseline: without this the app's reset put every word about half an em low in the PNG.
+    const canvas = await withHtml2canvasBaseline(() =>
+      html2canvas(paper, {
+        scale: 2,
+        backgroundColor: '#ffffff',
+        useCORS: true,
+      }),
+    );
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
     if (!blob) throw new Error('이미지 생성에 실패했습니다.');
     return blob;

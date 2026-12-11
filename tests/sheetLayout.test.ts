@@ -712,7 +712,10 @@ describe('layoutFitsItem (the bounds of contract 4.2-3)', () => {
 
   it('refuses widths above 1000 and heights outside 60..600', () => {
     const every = (l: SheetLayout, lineOf: SheetLine) => ({ ...l, runs: l.runs.map(() => [lineOf]) });
-    expect(fits((l) => every(l, [0, 1000, 600]))).toBe(true);
+    // 119 is the widest line a choice of five columns may store (119.6 rounded down); the stem may store 912.
+    expect(fits((l) => every(l, [0, 119, 600]))).toBe(true);
+    // No stored width is wider than its run (leaf 1.2.1, coordination decision ①; tests/sheet.test.ts).
+    expect(fits((l) => every(l, [0, 1000, 600]))).toBe(false);
     expect(fits((l) => every(l, [0, 1001, 60]))).toBe(false);
     expect(fits((l) => every(l, [0, 5000, 60]))).toBe(false);
     expect(fits((l) => every(l, [0, -1, 60]))).toBe(false);

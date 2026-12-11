@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { VariantStroke } from '../../types/domain.ts';
 import { exchangeStudentLive, fetchTeacherLiveUrl } from '../liveApi.ts';
-import { LiveClient, type LiveStatus } from './liveClient.ts';
+import { LiveClient, type LiveClientOptions, type LiveStatus } from './liveClient.ts';
 import {
   emptyItemState,
   type LiveItemKey,
@@ -16,6 +16,14 @@ import {
 } from './protocol.ts';
 import { applyLiveOp, canModify, diffStrokes } from './reducer.ts';
 import type { SheetNote, SheetProposal, SheetRefusal } from '../sheet/types.ts';
+import {
+  SheetProposals,
+  applySheetMessage,
+  readRoomState,
+  sheetStateFor,
+  sheetVersionFor,
+  type LiveSheetState,
+} from './sheetClient.ts';
 
 /**
  * React binding for one live receipt room (student or teacher).
@@ -28,6 +36,14 @@ import type { SheetNote, SheetProposal, SheetRefusal } from '../sheet/types.ts';
  *   remoteCursors  = live.cursors.filter((c) => c.item === item)
  *   onCursorMove   = (x, y) => live.moveCursor(item, x, y)
  * New strokes should carry `t0`/`t1` (Date.now() at pen down/up) so replay keeps the real writing speed.
+ *
+ * The paper (contract 4.2–4.7; `useLivePadSheet` in src/lib/sheet/usePadSheet.ts reads these):
+ *   sheetStateOf(item)  'unknown' before the first hello, then 'sheet' | 'open' | 'blank'
+ *   sheetOf(item)       the room's sheet once it is 'sheet' (check `v` against SHEET_VERSIONS before drawing)
+ *   proposeSheet        while 'open': the measured layout of the receipt's own item; the room decides once
+ *   sheetRefusalOf      the room's final refusal of that proposal (the slot is then 'blank')
+ * Every op carries `sv`, the version of the sheet the client draws on the slot, so the room can refuse ink from a
+ * tab that does not draw the sheet the note has.
  */
 
 export type LiveSolutionOptions =
@@ -47,6 +63,10 @@ export type LiveSolutionStatus = LiveStatus | 'disabled';
 
 export interface LiveSolutionApi {
   role: LiveRole;
+  /**
+   * 'disabled' only while the hook is not enabled. From the render in which it is enabled until its connection
+   * says otherwise it is 'connecting', never 'disabled' or the 'closed' of a connection it has let go.
+   */
   status: LiveSolutionStatus;
   /** Optimistic view for this role (server state + my unacknowledged edits). null until the first `hello`. */
   state: LiveRoomState | null;
@@ -72,25 +92,35 @@ export interface LiveSolutionApi {
   setVerdict: (item: LiveItemKey, verdict: 'correct' | 'wrong' | null) => void;
   /** Teacher only. */
   setReveal: (value: boolean) => void;
-  /** The sheet printed on this slot's paper, as the room decided it; null when the slot has none. */
+  /**
+   * The sheet printed on this slot's paper, as the room decided it (sanitized); null when the slot has none. A
+   * sheet whose `v` is not in SHEET_VERSIONS cannot be drawn by this build: show the refresh line, write nothing.
+   */
   sheetOf: (item: LiveItemKey) => SheetNote | null;
-  /** 'unknown' until the first hello; 'open' may still take a sheet; 'blank' stays blank paper. */
+  /**
+   * 'unknown' until the first hello; 'sheet' when the room holds a sheet for the slot; 'open' while the room may
+   * still take one (and this client has neither written on the slot nor been finally refused); otherwise 'blank',
+   * which stays blank paper.
+   */
   sheetStateOf: (item: LiveItemKey) => 'unknown' | 'open' | 'sheet' | 'blank';
+  /**
+   * Proposes the measured layout of the receipt's own item for an 'open' slot (the room prints its own copy of the
+   * item). Sent once, again after a reconnect while unanswered, and again 2 s apart up to 3 times when the room
+   * could not read the receipt. Ignored when the slot is not open or the same proposal is already waiting.
+   */
   proposeSheet: (item: LiveItemKey, proposal: SheetProposal) => void;
-  /** The room's last refusal of my proposal for this slot. */
+  /**
+   * The room's final refusal of my proposal for this slot ('unavailable' only once the retries are spent); null
+   * while there is none or while retrying. After a refusal the slot is 'blank' unless the room has a sheet.
+   */
   sheetRefusalOf: (item: LiveItemKey) => SheetRefusal | null;
 }
-
-// STUB(sheet): leaf 1.2.5 — the four sheet members of LiveSolutionApi with their final signatures. Until the
-// room speaks the sheet messages every slot is blank paper: no sheet, nothing to propose, nothing refused.
-const stubSheetOf = (_item: LiveItemKey): SheetNote | null => null;
-const stubSheetStateOf = (_item: LiveItemKey): 'unknown' | 'open' | 'sheet' | 'blank' => 'blank';
-const stubProposeSheet = (_item: LiveItemKey, _proposal: SheetProposal): void => {};
-const stubSheetRefusalOf = (_item: LiveItemKey): SheetRefusal | null => null;
 
 interface PendingOp {
   cid: string;
   op: LiveOp;
+  /** The version of the sheet the op was written on (`sv`); undefined on blank paper. */
+  sv?: number;
   /** Connection epoch it was sent on; -1 = not sent yet. */
   sentEpoch: number;
 }
@@ -104,6 +134,8 @@ const REJECT_TEXT: Record<string, string> = {
   disabled: '이 영수증은 메모장이 꺼져 있어요.',
   expired: '영수증 공유 기간이 끝났어요.',
   rate: '너무 빠르게 보내고 있어요. 잠시 후 다시 써 주세요.',
+  /** The note has a sheet this tab does not draw (contract 4.7). */
+  reload: '화면을 새로 고친 뒤 다시 써 주세요.',
 };
 
 let cidSeq = 0;
@@ -116,17 +148,76 @@ function wsUrlFrom(httpOrWs: string): string {
   return u.toString();
 }
 
+/** The last status the connection of `key` reported. */
+export interface ReportedLiveStatus {
+  key: string;
+  status: LiveStatus;
+}
+
+/**
+ * The hook's status in a render: 'disabled' while it is off; otherwise what the connection of this `key` last
+ * reported, and 'connecting' while there is no report for it, e.g. in the render in which the hook is enabled,
+ * before its effect has started a client.
+ */
+export function liveSolutionStatus(enabled: boolean, key: string, reported: ReportedLiveStatus | null): LiveSolutionStatus {
+  if (!enabled) return 'disabled';
+  return reported && reported.key === key ? reported.status : 'connecting';
+}
+
+/**
+ * Starts one connection of the hook (one run of its effect) and reports its status from the start: 'connecting'
+ * at once, because a LiveClient starts in 'connecting' and reports only changes, so the hook's state would
+ * otherwise keep 'disabled' (or an earlier client's last word) until the socket is live. `stop` lets the client
+ * go first and closes it after, so neither its own 'closed' nor a late reply of its HTTP fallback reaches the
+ * hook, and leaves 'connecting' for the next connection of the same key.
+ */
+export function startLiveConnection(opts: {
+  key: string;
+  createClient: (handlers: Pick<LiveClientOptions, 'onMessage' | 'onStatus'>) => LiveClient;
+  report: (reported: ReportedLiveStatus) => void;
+  onMessage: LiveClientOptions['onMessage'];
+  /** Called after `report` for every status the client reports while it is attached. */
+  onStatus: LiveClientOptions['onStatus'];
+}): { client: LiveClient; stop: () => void } {
+  let attached = true;
+  const report = (status: LiveStatus) => opts.report({ key: opts.key, status });
+  report('connecting');
+  const client = opts.createClient({
+    onMessage: (msg) => {
+      if (attached) opts.onMessage(msg);
+    },
+    onStatus: (status) => {
+      if (!attached) return;
+      report(status);
+      opts.onStatus(status);
+    },
+  });
+  client.start();
+  return {
+    client,
+    stop: () => {
+      if (!attached) return;
+      attached = false;
+      client.close();
+      report('connecting');
+    },
+  };
+}
+
 export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
   const role: LiveRole = opts.mode;
   const enabled = opts.enabled && (opts.mode === 'teacher' ? Boolean(opts.receiptId) : Boolean(opts.wsUrl));
   const key = opts.mode === 'teacher' ? `t:${opts.receiptId}` : `s:${opts.token}:${opts.wsUrl}`;
 
-  const [status, setStatus] = useState<LiveSolutionStatus>(enabled ? 'connecting' : 'disabled');
+  const [reported, setReported] = useState<ReportedLiveStatus | null>(null);
+  const status = liveSolutionStatus(enabled, key, reported);
   const [confirmed, setConfirmed] = useState<LiveRoomState | null>(null);
   const [pendingTick, setPendingTick] = useState(0);
   const [presence, setPresence] = useState<LivePresence>({ teachers: 0, students: 0 });
   const [cursors, setCursors] = useState<RemoteCursor[]>([]);
   const [lastError, setLastError] = useState<string | null>(null);
+  /** Bumped when a proposal is settled or refused, so the sheet members are read again. */
+  const [sheetTick, setSheetTick] = useState(0);
 
   const clientRef = useRef<LiveClient | null>(null);
   const confirmedRef = useRef<LiveRoomState | null>(null);
@@ -137,6 +228,25 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
   const lastCursorSent = useRef(0);
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const proposalsRef = useRef<SheetProposals | null>(null);
+  if (!proposalsRef.current) {
+    proposalsRef.current = new SheetProposals({
+      send: (item, p) => {
+        const client = clientRef.current;
+        const st = statusRef.current;
+        if (!client || (st !== 'live' && st !== 'fallback')) return false;
+        client.send({ t: 'sheet', item, v: p.v, hash: p.hash, layout: p.layout });
+        return true;
+      },
+      epoch: () => epochRef.current,
+      later: (fn, ms) => {
+        const id = setTimeout(fn, ms);
+        return () => clearTimeout(id);
+      },
+      changed: () => setSheetTick((n) => n + 1),
+    });
+  }
+  const proposals = proposalsRef.current;
 
   const commitConfirmed = useCallback((next: LiveRoomState | null) => {
     confirmedRef.current = next;
@@ -151,7 +261,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     for (const p of pendingRef.current) {
       if (onlyUnsent && p.sentEpoch === epochRef.current) continue;
       p.sentEpoch = epochRef.current;
-      client.send({ t: 'op', cid: p.cid, op: p.op });
+      client.send(p.sv === undefined ? { t: 'op', cid: p.cid, op: p.op } : { t: 'op', cid: p.cid, op: p.op, sv: p.sv });
     }
   }, []);
 
@@ -159,13 +269,16 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     (msg: ServerMsg) => {
       const cur = confirmedRef.current;
       switch (msg.t) {
-        case 'hello':
+        case 'hello': {
           clientIdRef.current = msg.clientId;
           setPresence(msg.presence);
-          commitConfirmed(msg.state);
+          const next = readRoomState(msg.state, cur);
+          commitConfirmed(next);
           // Anything sent on an earlier connection may have been lost with it: send again (ops are idempotent).
           sendPending(true);
+          proposalsRef.current?.hello(next);
           break;
+        }
         case 'op': {
           if (cur) {
             const item = cur.items[msg.op.item] ?? emptyItemState();
@@ -206,7 +319,8 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
           if (cur) commitConfirmed({ ...cur, revealAnswers: msg.value });
           break;
         case 'sheet':
-          // STUB(sheet): leaf 1.2.5 — the room does not send this yet; ignored so the switch stays complete.
+          if (cur) commitConfirmed(applySheetMessage(cur, msg));
+          proposalsRef.current?.answer(msg.item, msg.sheet, msg.reason);
           break;
         case 'error':
           setLastError(REJECT_TEXT[msg.reason] || '실시간 연결이 종료되었어요. 새로고침해 주세요.');
@@ -221,29 +335,41 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
   useEffect(() => {
     if (!enabled) {
       statusRef.current = 'disabled';
-      setStatus('disabled');
       return;
     }
     pendingRef.current = [];
     commitConfirmed(null);
+    proposalsRef.current?.reset();
     const o = optsRef.current;
-    const client = new LiveClient({
-      resolveUrl: async () =>
-        o.mode === 'teacher' ? wsUrlFrom(await fetchTeacherLiveUrl(o.receiptId)) : wsUrlFrom(o.wsUrl || ''),
+    const connection = startLiveConnection({
+      key,
+      createClient: (handlers) => {
+        const client = new LiveClient({
+          ...handlers,
+          resolveUrl: async () =>
+            o.mode === 'teacher' ? wsUrlFrom(await fetchTeacherLiveUrl(o.receiptId)) : wsUrlFrom(o.wsUrl || ''),
+          httpExchange: o.mode === 'student' ? (msgs) => exchangeStudentLive(o.token, msgs) : undefined,
+        });
+        clientRef.current = client;
+        return client;
+      },
+      report: (next) => {
+        statusRef.current = next.status;
+        setReported((prev) => (prev && prev.key === next.key && prev.status === next.status ? prev : next));
+      },
       onMessage: handleMessage,
       onStatus: (s) => {
         if (s === 'live') epochRef.current += 1;
-        statusRef.current = s;
-        setStatus(s);
-        if (s === 'fallback') sendPending(true);
+        if (s === 'fallback') {
+          sendPending(true);
+          proposalsRef.current?.flush();
+        }
       },
-      httpExchange: o.mode === 'student' ? (msgs) => exchangeStudentLive(o.token, msgs) : undefined,
     });
-    clientRef.current = client;
-    client.start();
     return () => {
-      client.close();
-      clientRef.current = null;
+      if (clientRef.current === connection.client) clientRef.current = null;
+      connection.stop();
+      proposalsRef.current?.reset();
     };
     // `key` captures every option that should open a new room connection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -291,7 +417,12 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
   const queueOps = useCallback(
     (ops: LiveOp[]) => {
       if (!ops.length) return;
-      for (const op of ops) pendingRef.current.push({ cid: newCid(), op, sentEpoch: -1 });
+      // `sv` is the paper the op was written on, fixed now: an op written on blank paper stays one even if the
+      // note gets its sheet before the op goes out (the room then refuses it rather than put it on the item).
+      for (const op of ops) {
+        const sv = sheetVersionFor(confirmedRef.current, op.item);
+        pendingRef.current.push(sv === undefined ? { cid: newCid(), op, sentEpoch: -1 } : { cid: newCid(), op, sv, sentEpoch: -1 });
+      }
       setPendingTick((n) => n + 1);
       sendPending(true);
     },
@@ -391,6 +522,34 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     [role],
   );
 
+  const sheetOf = useCallback(
+    (item: LiveItemKey): SheetNote | null => stateRef.current?.sheets?.[item] ?? null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state],
+  );
+
+  const sheetStateOf = useCallback(
+    (item: LiveItemKey): LiveSheetState =>
+      sheetStateFor(stateRef.current, item, {
+        refused: proposals.refusalOf(item) !== null,
+        // My own ink on the slot (sent or not) closes the note when it lands.
+        wrote: (stateRef.current?.items[item]?.strokes.length ?? 0) > 0 || pendingRef.current.some((p) => p.op.item === item),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state, sheetTick, proposals],
+  );
+
+  const proposeSheet = useCallback(
+    (item: LiveItemKey, proposal: SheetProposal) => proposals.propose(confirmedRef.current, item, proposal),
+    [proposals],
+  );
+
+  const sheetRefusalOf = useCallback(
+    (item: LiveItemKey): SheetRefusal | null => proposals.refusalOf(item),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sheetTick, proposals],
+  );
+
   return {
     role,
     status,
@@ -410,9 +569,9 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     submit,
     setVerdict,
     setReveal,
-    sheetOf: stubSheetOf,
-    sheetStateOf: stubSheetStateOf,
-    proposeSheet: stubProposeSheet,
-    sheetRefusalOf: stubSheetRefusalOf,
+    sheetOf,
+    sheetStateOf,
+    proposeSheet,
+    sheetRefusalOf,
   };
 }

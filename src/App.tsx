@@ -569,6 +569,21 @@ function TeacherWorkspaceApp() {
     };
   }, [accountMenuOpen, closeAccountMenu]);
 
+  // A pad whose paper prints the item keeps its tools just under this sticky bar while the page scrolls
+  // (SHEET-CONTRACT 1.5): the bar's height, as `--app-topbar-h` on the shell (read in workspace.css).
+  const topbarRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const bar = topbarRef.current;
+    const shell = bar?.parentElement;
+    if (!bar || !shell) return undefined;
+    const sync = () => shell.style.setProperty('--app-topbar-h', `${Math.ceil(bar.getBoundingClientRect().height)}px`);
+    sync();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(sync);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+
   const handleQuickGoogleLogin = useCallback(async () => {
     if (!isSupabaseConfigured) {
       setNav('settings');
@@ -1098,7 +1113,7 @@ function TeacherWorkspaceApp() {
 
       {/* 메인 셸 */}
       <div className="app-shell">
-        <header className={accountMenuOpen ? 'topbar is-account-open' : 'topbar'}>
+        <header ref={topbarRef} className={accountMenuOpen ? 'topbar is-account-open' : 'topbar'}>
           <button type="button" className="topbar-brand-mobile" onClick={() => setNav('home')}>
             <img src="/icon.svg" alt="" width={28} height={28} />
             <span>배움잇다</span>

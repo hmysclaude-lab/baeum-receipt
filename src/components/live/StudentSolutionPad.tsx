@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle,
   Check,
@@ -8,6 +8,7 @@ import {
   Cloud,
   Link2,
   PenLine,
+  RefreshCw,
   Send,
   XCircle,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import type { ReconstructedChoice } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
 import type { LiveItemKey } from '../../lib/live/protocol.ts';
 import type { LiveSolutionApi } from '../../lib/live/useLiveSolution.ts';
+import type { PadPaper } from '../../lib/sheet/usePadSheet.ts';
 import { AtiApiError, openAtiForReceipt } from '../../lib/atiApi.ts';
 import { FigureView } from '../../lib/figure/FigureView.tsx';
 import { ExamChoices, ExamItem } from '../exam/ExamItem.tsx';
@@ -59,7 +61,37 @@ export interface StudentSolutionPadProps {
   atiStatus?: 'ready' | 'pending';
   /** Called immediately before navigating to ATIMATH so the page can refresh on return. */
   onAtiNavigate?: () => void;
+  /**
+   * The paper of this slot as `useLivePadSheet` decided it (SHEET-CONTRACT 5.1, 5.10): the item printed on the
+   * paper (`sheet`, `preparing`), a placeholder (`loading`), the refresh line (`reload`). Leave it out, or give
+   * mode `blank`, for today's pad.
+   */
+  paper?: PadPaper;
+  /**
+   * Told before paint whether the pad body is on screen (false while 「여기서 간단히 풀기」 is folded), so the
+   * page leaves the item out of the receipt only while the paper that prints it can be seen.
+   */
+  onBodyShownChange?: (shown: boolean) => void;
 }
+
+/** Texts of SHEET-CONTRACT 5.10 and 5.1, in one place for the screen and its tests. */
+export const STUDENT_SHEET_TEXT = Object.freeze({
+  loading: '풀이 종이를 준비하고 있어요',
+  preparing: '문제지를 준비하고 있어요. 곧 쓸 수 있어요.',
+  changed: '선생님이 문제를 고쳤어요. 아래 종이에는 처음 받은 문제가 인쇄되어 있어요.',
+  changedShow: '고친 문제 보기',
+  changedHide: '고친 문제 접기',
+  reload: '새 문제지를 보려면 화면을 새로 고쳐 주세요.',
+  reloadButton: '새로 고침',
+  answerLabel: '답 고르기',
+});
+
+/** The pad shows the paper of a sheet (the item printed on it), or keeps its place while that paper is decided. */
+export function isSheetLayoutMode(mode: PadPaper['mode']): boolean {
+  return mode === 'sheet' || mode === 'preparing' || mode === 'loading';
+}
+
+const useIsoLayoutEffect = typeof window === 'undefined' ? useEffect : useLayoutEffect;
 
 const ATI_SLOW_MS = 8_000;
 
@@ -129,22 +161,37 @@ export function StudentSolutionPad({
   atiToken,
   atiStatus,
   onAtiNavigate,
+  paper,
+  onBodyShownChange,
 }: StudentSolutionPadProps) {
   const itemState = live.itemOf(item);
   const strokes = live.strokesOf(item);
   const pages = live.pagesOf(item);
   const remoteCursors = live.cursors.filter((c) => c.item === item);
   const isClosed = live.status === 'closed' || live.status === 'disabled';
-  const hasChoices = Boolean(choices && choices.length > 0);
+  // The paper (SHEET-CONTRACT 5.1): without `paper`, or on blank paper, everything below is today's pad.
+  const paperMode = paper?.mode ?? 'blank';
+  const canWrite = paper ? paper.canWrite : true;
+  const onSheet = paperMode === 'sheet' || paperMode === 'preparing';
+  const drawnSheet = onSheet ? paper?.sheet ?? null : null;
+  // The sheet prints ①~⑤ with their texts; the answer is then chosen with marks only (5.5), from the printed list.
+  const printedChoices = drawnSheet?.item.choices ?? [];
+  const marksOnly = printedChoices.length > 0;
+  const answerChoices = marksOnly ? printedChoices : choices;
+  const hasChoices = Boolean(answerChoices && answerChoices.length > 0);
   const isOptionalAnswer = item === 'problem';
   const trimmedProblem = problemText?.trim() ?? '';
   const hasProblemHeader = Boolean(trimmedProblem);
+  // The sticky 「문제 보기」 header belongs to blank paper only: a sheet prints the item, and while the paper is
+  // being decided (or cannot be drawn) the receipt shows it.
+  const showProblemDock = hasProblemHeader && paperMode === 'blank';
   const hasAti = Boolean(atiToken && atiStatus);
 
   const [draftText, setDraftText] = useState<string>(itemState.answer?.text ?? '');
   const [focused, setFocused] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [problemExpanded, setProblemExpanded] = useState(false);
+  const [changedExpanded, setChangedExpanded] = useState(false);
   const [simplePadOpen, setSimplePadOpenState] = useState<boolean>(() =>
     hasAti ? readSimplePadOpen(atiToken, item) : true,
   );
@@ -161,6 +208,11 @@ export function StudentSolutionPad({
   const dockRef = useRef<HTMLDivElement | null>(null);
 
   const showPadBody = !hasAti || simplePadOpen;
+
+  // Before paint, so the receipt never shows the item and the sheet together, or neither.
+  useIsoLayoutEffect(() => {
+    onBodyShownChange?.(showPadBody);
+  }, [showPadBody, onBodyShownChange]);
 
   const setSimplePadOpen = useCallback(
     (next: boolean) => {
@@ -269,7 +321,7 @@ export function StudentSolutionPad({
       ro.disconnect();
       onDockHeightChange(0);
     };
-  }, [docked, showPadBody, onDockHeightChange, hasChoices, choices?.length, kbState.keyboardOpen]);
+  }, [docked, showPadBody, onDockHeightChange, hasChoices, answerChoices?.length, marksOnly, paperMode, kbState.keyboardOpen]);
 
   const selectedChoiceId = itemState.answer?.choiceId ?? '';
 
@@ -445,9 +497,137 @@ export function StudentSolutionPad({
     </div>
   ) : null;
 
+  const padAriaLabel = `${liveItemLabel(item)} 풀이 메모장 캔버스`;
+
+  /** Today's pad on blank paper: the same element, the same props. */
+  const blankCanvas = (
+    <VariantScratchpadCanvas
+      liveMode
+      height={padHeight}
+      strokes={strokes}
+      onChange={(next) => live.commitStrokes(item, next)}
+      isStrokeEditable={live.isEditable}
+      pages={pages}
+      onAddPage={() => live.addPage(item)}
+      remoteCursors={remoteCursors}
+      onCursorMove={(x, y) => live.moveCursor(item, x, y)}
+      onCursorLeave={live.hideCursor}
+      disabled={isClosed || !canWrite}
+      ariaLabel={padAriaLabel}
+    />
+  );
+
+  /** A paper-coloured stand-in of the sheet's size, edge to edge like the pad that replaces it (5.10). */
+  const placeholder = (text: string | null) => (
+    <div className="sr-sheet-pad" data-sheet-slot={item}>
+      <div className="sr-paper-placeholder" data-paper-placeholder={item}>
+        <div
+          className="sr-paper-placeholder-sheet"
+          {...(text ? { role: 'status', 'aria-live': 'polite' as const } : { 'aria-hidden': true })}
+        >
+          {text}
+        </div>
+      </div>
+    </div>
+  );
+
+  const changedNotice =
+    paperMode === 'sheet' && paper?.changed ? (
+      <div className="sr-sheet-note sr-sheet-changed" data-sheet-changed={item}>
+        <p className="sr-sheet-note-text">{STUDENT_SHEET_TEXT.changed}</p>
+        {hasProblemHeader && (
+          <>
+            <button
+              type="button"
+              className="sr-sheet-changed-toggle"
+              aria-expanded={changedExpanded}
+              aria-controls={`sr-sheet-changed-body-${item}`}
+              onClick={() => setChangedExpanded((prev) => !prev)}
+            >
+              <span>{changedExpanded ? STUDENT_SHEET_TEXT.changedHide : STUDENT_SHEET_TEXT.changedShow}</span>
+              {changedExpanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+            </button>
+            {changedExpanded && (
+              <div id={`sr-sheet-changed-body-${item}`} className="sr-sheet-changed-body">
+                {/* The receipt's item as it is now; the paper keeps the one the ink was written on. */}
+                <ExamItem
+                  compact
+                  className="sr-problem-exam"
+                  stem={trimmedProblem}
+                  points={problemPoints}
+                  box={problemBox}
+                  figure={problemFigure}
+                  figurePresentation={problemFigurePresentation}
+                  figureText={problemFigureText}
+                  choices={choices}
+                  label={`고친 ${problemHeading || liveItemLabel(item)}`}
+                />
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    ) : null;
+
+  const paperArea = (() => {
+    switch (paperMode) {
+      case 'loading':
+        return placeholder(STUDENT_SHEET_TEXT.loading);
+      case 'reload':
+        return (
+          <div className="sr-sheet-note sr-sheet-reload" role="status" data-sheet-reload={item}>
+            <p className="sr-sheet-note-text">{STUDENT_SHEET_TEXT.reload}</p>
+            <Button
+              label={STUDENT_SHEET_TEXT.reloadButton}
+              variant="secondary"
+              size="md"
+              icon={<RefreshCw size={15} />}
+              onClick={() => window.location.reload()}
+            />
+          </div>
+        );
+      case 'sheet':
+      case 'preparing':
+        return (
+          <>
+            {paperMode === 'preparing' && (
+              <p className="sr-sheet-note sr-sheet-preparing" role="status" aria-live="polite" data-sheet-preparing={item}>
+                {STUDENT_SHEET_TEXT.preparing}
+              </p>
+            )}
+            {changedNotice}
+            {drawnSheet ? (
+              <div className="sr-sheet-pad" data-sheet-slot={item}>
+                <VariantScratchpadCanvas
+                  key={`sheet-${drawnSheet.hash}`}
+                  liveMode
+                  sheet={drawnSheet}
+                  exportName={`${liveItemLabel(item)} 풀이`}
+                  strokes={strokes}
+                  onChange={(next) => live.commitStrokes(item, next)}
+                  isStrokeEditable={live.isEditable}
+                  pages={pages}
+                  onAddPage={() => live.addPage(item)}
+                  remoteCursors={remoteCursors}
+                  onCursorMove={(x, y) => live.moveCursor(item, x, y)}
+                  onCursorLeave={live.hideCursor}
+                  disabled={isClosed || !canWrite}
+                  ariaLabel={padAriaLabel}
+                />
+              </div>
+            ) : (
+              placeholder(null)
+            )}
+          </>
+        );
+      default:
+        return blankCanvas;
+    }
+  })();
+
   const padBody = (
     <>
-      {hasProblemHeader && (
+      {showProblemDock && (
         <div
           className={`sr-problem-dock${problemExpanded ? ' is-expanded' : ''}`}
           data-problem-dock={item}
@@ -530,20 +710,7 @@ export function StudentSolutionPad({
         )}
       </div>
 
-      <VariantScratchpadCanvas
-        liveMode
-        height={padHeight}
-        strokes={strokes}
-        onChange={(next) => live.commitStrokes(item, next)}
-        isStrokeEditable={live.isEditable}
-        pages={pages}
-        onAddPage={() => live.addPage(item)}
-        remoteCursors={remoteCursors}
-        onCursorMove={(x, y) => live.moveCursor(item, x, y)}
-        onCursorLeave={live.hideCursor}
-        disabled={isClosed}
-        ariaLabel={`${liveItemLabel(item)} 풀이 메모장 캔버스`}
-      />
+      {paperArea}
 
       {!hasAti && resultCard}
 
@@ -579,9 +746,20 @@ export function StudentSolutionPad({
             )}
           </div>
 
-          {hasChoices && choices ? (
+          {hasChoices && answerChoices && marksOnly ? (
+            <div className="sr-choices sr-marks" data-answer-marks={item}>
+              <ExamChoices
+                marksOnly
+                label={STUDENT_SHEET_TEXT.answerLabel}
+                choices={answerChoices}
+                selectedId={selectedChoiceId}
+                disabled={isClosed}
+                onSelect={handleSelectChoice}
+              />
+            </div>
+          ) : hasChoices && answerChoices ? (
             <div className="live-choices sr-choices exam-item is-compact">
-              <ExamChoices label="정답 선택" choices={choices} selectedId={selectedChoiceId} disabled={isClosed} onSelect={handleSelectChoice} />
+              <ExamChoices label="정답 선택" choices={answerChoices} selectedId={selectedChoiceId} disabled={isClosed} onSelect={handleSelectChoice} />
             </div>
           ) : (
             <div className="sr-answer-input-row">
@@ -633,11 +811,16 @@ export function StudentSolutionPad({
     </>
   );
 
+  // Only a pad that prints (or is about to print) the item gets these, so blank paper keeps today's markup.
+  const sheetClass = isSheetLayoutMode(paperMode) ? ' has-sheet-pad' : '';
+  const paperAttr = paperMode === 'blank' ? undefined : paperMode;
+
   if (!hasAti) {
     return (
       <section
-        className="live-pad-section sr-pad-section"
+        className={`live-pad-section sr-pad-section${sheetClass}`}
         data-live-item={item}
+        data-paper={paperAttr}
         aria-label={`${liveItemLabel(item)} 풀이 메모장`}
       >
         {padBody}
@@ -647,9 +830,10 @@ export function StudentSolutionPad({
 
   return (
     <section
-      className="live-pad-section sr-pad-section sr-has-ati"
+      className={`live-pad-section sr-pad-section sr-has-ati${sheetClass}`}
       data-live-item={item}
       data-ati-mode={atiStatus}
+      data-paper={paperAttr}
       aria-label={`${liveItemLabel(item)} 풀이 영역`}
     >
       <div className="sr-ati-card" data-ati-card={item}>

@@ -592,6 +592,11 @@ export function sanitizeSheetNote(raw: unknown): SheetNote | null {
  * itself must be one a note may hold (`limits`), so whatever passes here and has the right `h` is a note that
  * `sanitizeSheetNote` gives back on every device.
  *
+ * The lines must also be lines `breakSheetLines` could have chosen: a line starts after every forced break
+ * and on and after every display formula, never on a break itself, and no stored width is wider than its run
+ * (`toSheetLine` never stores more). Any width a measurement can give stays possible; only the structure that
+ * every viewer draws the same way is checked.
+ *
  * It does not compare `layout.h` with `sheetHeight(item, layout)`: the room checks that next.
  */
 export function layoutFitsItem(item: SheetItem, layout: SheetLayout): boolean {
@@ -609,14 +614,40 @@ function fits(item: SheetItem, clean: SheetLayout): boolean {
   const runs = sheetRuns(item, clean.cols ?? 1);
   if (clean.runs.length !== runs.length) return false;
   for (let i = 0; i < runs.length; i += 1) {
-    const unitCount = sheetUnits(runs[i].text).length;
+    const units = sheetUnits(runs[i].text);
     const lines = clean.runs[i];
-    if (unitCount === 0) {
+    if (units.length === 0) {
       if (lines.length) return false;
       continue;
     }
     if (!lines.length) return false;
-    if (lines[lines.length - 1][0] >= unitCount) return false;
+    if (lines[lines.length - 1][0] >= units.length) return false;
+    if (!linesHonourUnits(units, lines, runs[i].width)) return false;
+  }
+  return true;
+}
+
+/**
+ * The structure `breakSheetLines` and `toSheetLine` always give: a forced break starts no line and the unit
+ * after it starts one; a display formula starts a line and so does the unit after it; every width is at most
+ * the run's width (rounded down, as `toSheetLine` stores it). Starts are known to ascend from 0.
+ */
+function linesHonourUnits(units: readonly SheetUnit[], lines: readonly SheetLine[], runWidth: number): boolean {
+  const cap = Math.max(0, Math.min(V.limits.lineW, Math.floor(runWidth)));
+  const starts = new Set<number>();
+  for (const [start, width] of lines) {
+    if (width > cap) return false;
+    starts.add(start);
+  }
+  for (let u = 0; u < units.length; u += 1) {
+    const kind = units[u].kind;
+    if (kind === 'br') {
+      if (starts.has(u)) return false;
+      continue;
+    }
+    const before = u > 0 ? units[u - 1].kind : null;
+    const mustStart = u === 0 || kind === 'display' || before === 'br' || before === 'display';
+    if (mustStart && !starts.has(u)) return false;
   }
   return true;
 }

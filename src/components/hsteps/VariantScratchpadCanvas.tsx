@@ -20,6 +20,7 @@ import {
   Grid3x3,
   Hand,
   Highlighter,
+  ImageDown,
   Lock,
   LockOpen,
   Maximize2,
@@ -38,7 +39,10 @@ import {
   X,
 } from 'lucide-react';
 import type { VariantStroke, VariantStrokePoint } from '../../types/domain.ts';
-import type { SheetNote } from '../../lib/sheet/types.ts';
+import { SHEET_FULLSCREEN_MAX_CSS_W, SHEET_LOGICAL_W, SHEET_MAX_CSS_W, type SheetNote } from '../../lib/sheet/types.ts';
+import { SHEET_V1, sheetGridTop, sheetStartPages } from '../../lib/sheet/v1.ts';
+import { exportSheetPng } from '../../lib/sheet/exportPng.ts';
+import { ExamSheet } from '../sheet/ExamSheet.tsx';
 import {
   AUTO_SWITCH_TOOLS,
   ERASER_SIZE_DEFAULT,
@@ -139,8 +143,11 @@ export interface VariantScratchpadCanvasProps {
   onPenOnlyChange?: (next: boolean) => void;
   /** Accessible label override for the canvas. */
   ariaLabel?: string;
-  // STUB(sheet): leaf 1.2.1 — the two props are declared and may be passed; the pad does not read them yet.
-  /** The item printed on the paper. With it: 5:3 pages, transparent canvas, `height` ignored. */
+  /**
+   * The item printed on the paper (src/lib/sheet, contract section 1). With it: 5:3 pages with one scale for x and
+   * y, the item drawn under a transparent canvas and following zoom and pan, `height` ignored. Without it the pad
+   * is exactly today's blank pad.
+   */
   sheet?: SheetNote | null;
   /** File name without extension for 「그림으로 저장」. */
   exportName?: string;
@@ -484,6 +491,103 @@ function drawPaper(
   }
 }
 
+/**
+ * The paper of a sheet pad, drawn on the transparent canvas over the printed item (contract 1.1, section 2): no
+ * fill (the paper is the sheet layer's), grid or ruled lines only from `sheetGridTop(h)` down, page-break lines
+ * and 「N쪽」 only at page tops at or below the item. Every position is in paper units on a lattice that is the
+ * same on every device; colours and dashes are those of `drawPaper`.
+ */
+function drawSheetRules(
+  ctx: CanvasRenderingContext2D,
+  paper: PaperMode,
+  zoom: number,
+  pageCount: number,
+  unitPx: number,
+  itemH: number,
+) {
+  const g = SHEET_V1.grid;
+  const bottom = pageCount * SHEET_V1.pageH;
+  const right = SHEET_V1.pageW * unitPx;
+  const top = sheetGridTop(itemH);
+  const across = (y: number) => {
+    ctx.beginPath();
+    ctx.moveTo(0, y * unitPx);
+    ctx.lineTo(right, y * unitPx);
+    ctx.stroke();
+  };
+  if (paper !== 'blank' && top < bottom) {
+    ctx.save();
+    ctx.lineWidth = 1 / zoom;
+    if (paper === 'grid') {
+      const minor = g.minorSteps.find((step) => step * unitPx * zoom >= g.minorMinPx) ?? g.minorSteps[g.minorSteps.length - 1];
+      const vertical = (step: number) => {
+        for (let x = step; x < SHEET_V1.pageW; x += step) {
+          ctx.beginPath();
+          ctx.moveTo(x * unitPx, top * unitPx);
+          ctx.lineTo(x * unitPx, bottom * unitPx);
+          ctx.stroke();
+        }
+      };
+      const horizontal = (step: number) => {
+        for (let y = top; y < bottom; y += step) across(y);
+      };
+      ctx.setLineDash([1.5 / zoom, 3.5 / zoom]);
+      ctx.strokeStyle = '#dde6f1';
+      vertical(minor);
+      horizontal(minor);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#d6e0ed';
+      vertical(minor * g.majorEvery);
+      horizontal(minor * g.majorEvery);
+    } else {
+      ctx.strokeStyle = '#e7edf4';
+      for (let y = top + g.ruledStep; y < bottom; y += g.ruledStep) across(y);
+    }
+    ctx.restore();
+  }
+  if (pageCount > 1) {
+    ctx.save();
+    ctx.strokeStyle = '#b4c3d8';
+    ctx.lineWidth = 1.25 / zoom;
+    ctx.setLineDash([6 / zoom, 5 / zoom]);
+    ctx.font = `700 ${11 / zoom}px sans-serif`;
+    ctx.fillStyle = '#5c6b82';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    for (let p = 1; p < pageCount; p += 1) {
+      const y = p * SHEET_V1.pageH;
+      if (y < itemH) continue; // a page boundary inside the item is not drawn
+      across(y);
+      ctx.fillText(`${p + 1}쪽`, right - 10 / zoom, y * unitPx + 6 / zoom);
+    }
+    ctx.restore();
+  }
+}
+
+/** Device pixels per CSS px of a sheet pad's canvas: a long paper never exceeds a browser's canvas limits (1.4-3). */
+function sheetCanvasDpr(cssW: number, cssH: number): number {
+  return Math.min(window.devicePixelRatio || 1, 3, 16000 / cssH, Math.sqrt(16_000_000 / (cssW * cssH)));
+}
+
+/**
+ * What a finger moves when the view cannot (1.6): the fullscreen scroller, else the first ancestor that scrolls
+ * vertically and has room to, else the window.
+ */
+function touchScroller(root: HTMLElement | null, fullscreen: boolean): HTMLElement | Window {
+  if (!root) return window;
+  if (fullscreen) {
+    const inner = root.querySelector<HTMLElement>('.atx-pad-scroll');
+    if (inner) return inner;
+  }
+  for (let el = root.parentElement; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+    const overflowY = getComputedStyle(el).overflowY;
+    if ((overflowY === 'auto' || overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 1) return el;
+  }
+  return window;
+}
+
+const sheetPaperTransform = (v: View) => `translate(${v.panX}px, ${v.panY}px) scale(${v.zoom})`;
+
 function drawStroke(
   ctx: CanvasRenderingContext2D,
   stroke: VariantStroke,
@@ -717,6 +821,8 @@ export function VariantScratchpadCanvas({
   penOnly,
   onPenOnlyChange,
   ariaLabel,
+  sheet,
+  exportName,
 }: VariantScratchpadCanvasProps) {
   const memory = useState(readInkMemory)[0];
   const nonEditable = disabled || readOnly;
@@ -731,7 +837,7 @@ export function VariantScratchpadCanvas({
   const [penWidth, setPenWidth] = useState<number>(memory.penWidth ?? PEN_WIDTH_DEFAULT);
   const [highlighterWidth, setHighlighterWidth] = useState<number>(memory.highlighterWidth ?? HIGHLIGHTER_WIDTH_DEFAULT);
   const [eraserSize, setEraserSize] = useState<number>(memory.eraserSize ?? ERASER_SIZE_DEFAULT);
-  const [paper, setPaper] = useState<PaperMode>(memory.paper ?? 'grid');
+  const [paper, setPaper] = useState<PaperMode>(() => (sheet ? 'blank' : memory.paper ?? 'grid'));
   const [keepToolActive, setKeepToolActive] = useState(true);
   const [view, setView] = useState<View>({ zoom: 1, panX: 0, panY: 0 });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -755,6 +861,11 @@ export function VariantScratchpadCanvas({
   const textAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  /* Sheet pads only (contract section 1): the paper layer that follows the view, the item inside it. */
+  const sheetPaperRef = useRef<HTMLDivElement | null>(null);
+  const sheetContentRef = useRef<HTMLDivElement | null>(null);
+  const touchScrollRef = useRef<{ target: HTMLElement | Window; lastY: number } | null>(null);
+  const exportingRef = useRef(false);
 
   const strokesRef = useRef<VariantStroke[]>(strokes);
   strokesRef.current = strokes;
@@ -822,13 +933,21 @@ export function VariantScratchpadCanvas({
     setTextEditorState(next);
   };
 
-  /* Size: each page is a true 1000×600 space stacked downward; inline keeps the historical single-page height rule. */
-  const pageCount = Math.max(1, Math.min(MAX_PAGES, Math.round(pages ?? 1)));
+  /* Size: each page is a true 1000×600 space stacked downward; inline keeps the historical single-page height rule.
+     A sheet pad shows true 5:3 pages, one scale for x and y, at most 560 px wide inline and 1000 px in fullscreen,
+     with at least the pages its item and working room need (1.4-2). */
+  const pageCount = sheet
+    ? Math.min(MAX_PAGES, Math.max(Math.round(pages ?? 1) || 1, sheetStartPages(sheet.layout.h)))
+    : Math.max(1, Math.min(MAX_PAGES, Math.round(pages ?? 1)));
   const totalNormH = NORM_H * pageCount;
   const isFull = fullscreen !== 'off';
   let cssW: number;
   let pageCssH: number;
-  if (isFull) {
+  if (sheet) {
+    const availW = Math.max(240, stageSize.w);
+    cssW = isFull ? Math.floor(Math.min(availW, SHEET_FULLSCREEN_MAX_CSS_W)) : Math.min(availW, SHEET_MAX_CSS_W);
+    pageCssH = cssW * 0.6;
+  } else if (isFull) {
     const availW = Math.max(240, stageSize.w);
     const availH = Math.max(160, stageSize.h);
     cssW = Math.floor(Math.min(availW, availH * (NORM_W / NORM_H)));
@@ -839,7 +958,7 @@ export function VariantScratchpadCanvas({
   }
   const cssH = pageCssH * pageCount;
   const sx = cssW / NORM_W;
-  const sy = pageCssH / NORM_H;
+  const sy = sheet ? sx : pageCssH / NORM_H;
   const ws = Math.sqrt(sx * sy);
 
   const clampView = useCallback(
@@ -893,7 +1012,7 @@ export function VariantScratchpadCanvas({
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
     if (!canvas || !ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = sheet ? sheetCanvasDpr(cssW, cssH) : Math.min(window.devicePixelRatio || 1, 3);
     const tw = Math.max(1, Math.round(cssW * dpr));
     const th = Math.max(1, Math.round(cssH * dpr));
     if (canvas.width !== tw || canvas.height !== th) {
@@ -904,10 +1023,19 @@ export function VariantScratchpadCanvas({
     const paperSize: Paper = { width: NORM_W, height: totalNormH };
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
-    ctx.fillStyle = '#e9eef5';
-    ctx.fillRect(0, 0, cssW, cssH);
+    if (!sheet) {
+      ctx.fillStyle = '#e9eef5';
+      ctx.fillRect(0, 0, cssW, cssH);
+    }
     ctx.setTransform(dpr * v.zoom, 0, 0, dpr * v.zoom, dpr * v.panX, dpr * v.panY);
-    drawPaper(ctx, cssW, cssH, paper, v.zoom, pageCount, pageCssH);
+    if (sheet) {
+      // A sheet pad's canvas is transparent: desk and paper are the DOM's, and the item layer gets the same
+      // transform as the ink in the same frame (1.2).
+      drawSheetRules(ctx, paper, v.zoom, pageCount, sx, sheet.layout.h);
+      if (sheetPaperRef.current) sheetPaperRef.current.style.transform = sheetPaperTransform(v);
+    } else {
+      drawPaper(ctx, cssW, cssH, paper, v.zoom, pageCount, pageCssH);
+    }
 
     const g = gestureRef.current;
     const erased = g?.kind === 'erase' ? g.hits : null;
@@ -1133,7 +1261,8 @@ export function VariantScratchpadCanvas({
   };
   const pickPaper = (value: PaperMode) => {
     setPaper(value);
-    writeInkMemory({ paper: value });
+    // A sheet pad's choice is not remembered: a blank pad's remembered paper stays as it was (1.4-6).
+    if (!sheet) writeInkMemory({ paper: value });
   };
   const pickEraserSize = (value: number) => {
     const size = clamp(Math.round(value), ERASER_SIZE_MIN, ERASER_SIZE_MAX);
@@ -1367,6 +1496,7 @@ export function VariantScratchpadCanvas({
     const prev = gestureRef.current;
     gestureRef.current = null;
     lastTextTapRef.current = null;
+    if (sheet) touchScrollRef.current = null;
     if (prev && 'id' in prev) {
       const canvas = canvasRef.current;
       if (canvas?.hasPointerCapture(prev.id)) {
@@ -1386,6 +1516,19 @@ export function VariantScratchpadCanvas({
 
   const finishTextIfOpen = () => {
     if (textEditorRef.current) commitText();
+  };
+
+  /**
+   * Sheet pads (1.6): a finger that moves the paper while the view cannot move (100 %, or the edge reached)
+   * scrolls what holds the pad, so a tall sheet can be read and written on without leaving it.
+   */
+  const scrollWithFingers = (clientY: number, panYBefore: number) => {
+    const s = touchScrollRef.current;
+    if (!s) return;
+    const dy = clientY - s.lastY;
+    s.lastY = clientY;
+    if (!dy || viewRef.current.panY !== panYBefore) return;
+    s.target.scrollBy(0, -dy);
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -1454,6 +1597,9 @@ export function VariantScratchpadCanvas({
           py: (mid.y - v.panY) / v.zoom,
           dist0: Math.max(1, Math.hypot(tA[1].x - tB[1].x, tA[1].y - tB[1].y)),
         };
+        if (sheet && !penOnlyActiveRef.current) {
+          touchScrollRef.current = { target: touchScroller(rootRef.current, isFull), lastY: (tA[1].y + tB[1].y) / 2 };
+        }
         return;
       }
       if (touchesRef.current.size > 2) return;
@@ -1514,6 +1660,7 @@ export function VariantScratchpadCanvas({
     if (active === 'hand') {
       const v = viewRef.current;
       gestureRef.current = { kind: 'pan', id: e.pointerId, cx0: e.clientX, cy0: e.clientY, panX0: v.panX, panY0: v.panY };
+      if (sheet && e.pointerType === 'touch') touchScrollRef.current = { target: touchScroller(rootRef.current, isFull), lastY: e.clientY };
       setPanning(true);
       return;
     }
@@ -1685,7 +1832,9 @@ export function VariantScratchpadCanvas({
       e.preventDefault();
       const z = clamp((g.z0 * Math.hypot(a.x - b.x, a.y - b.y)) / g.dist0, ZOOM_MIN / 100, ZOOM_MAX / 100);
       const mid = screenPoint((a.x + b.x) / 2, (a.y + b.y) / 2);
+      const panYBefore = viewRef.current.panY;
       applyView({ zoom: z, panX: mid.x - g.px * z, panY: mid.y - g.py * z });
+      if (sheet) scrollWithFingers((a.y + b.y) / 2, panYBefore);
       return;
     }
     if (g.kind === 'pinch-select') {
@@ -1718,6 +1867,7 @@ export function VariantScratchpadCanvas({
     if (g.kind === 'pan') {
       const v = viewRef.current;
       applyView({ zoom: v.zoom, panX: g.panX0 + (e.clientX - g.cx0), panY: g.panY0 + (e.clientY - g.cy0) });
+      if (sheet && e.pointerType === 'touch') scrollWithFingers(e.clientY, v.panY);
       return;
     }
     if (g.kind === 'resize') {
@@ -1781,7 +1931,10 @@ export function VariantScratchpadCanvas({
     const g = gestureRef.current;
     if (!g) return;
     if (g.kind === 'pinch') {
-      if (g.ids.includes(e.pointerId)) gestureRef.current = null;
+      if (g.ids.includes(e.pointerId)) {
+        gestureRef.current = null;
+        if (sheet) touchScrollRef.current = null;
+      }
       return;
     }
     if (g.kind === 'pinch-select') {
@@ -1808,6 +1961,7 @@ export function VariantScratchpadCanvas({
     }
 
     if (g.kind === 'pan') {
+      if (sheet) touchScrollRef.current = null;
       setPanning(false);
       return;
     }
@@ -2296,6 +2450,32 @@ export function VariantScratchpadCanvas({
     return () => cancelAnimationFrame(frame);
   }, [moreOpen]);
 
+  /* ── 「그림으로 저장」 (sheet pads, 5.8) ─────────────────────────────────────── */
+
+  const saveSheetPng = async () => {
+    const content = sheetContentRef.current;
+    if (!sheet || !content || exportingRef.current) return;
+    exportingRef.current = true;
+    try {
+      await exportSheetPng({
+        content,
+        sheet,
+        strokes: strokesRef.current,
+        pages: pageCount,
+        name: exportName || '문제와 풀이',
+        drawStroke: (ctx, stroke, unitPx) => {
+          // At least one device pixel wide, whatever scale the picture is drawn at.
+          const scale = typeof ctx.getTransform === 'function' ? Math.abs(ctx.getTransform().a) || 1 : 1;
+          drawStroke(ctx, stroke, unitPx, unitPx, 1 / scale, fontFamilyRef.current);
+        },
+      });
+    } catch {
+      window.alert('그림으로 저장하지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      exportingRef.current = false;
+    }
+  };
+
   /* ── Render ────────────────────────────────────────────────────────────────── */
 
   const zoomPercent = Math.round(view.zoom * 100);
@@ -2314,6 +2494,262 @@ export function VariantScratchpadCanvas({
   const penHint = `R ${RGB_PEN_NAMES.red} · G ${RGB_PEN_NAMES.green} · B ${RGB_PEN_NAMES.blue}`;
   const hlHint = `켠 채로 R ${RGB_HIGHLIGHTER_NAMES.red} · G ${RGB_HIGHLIGHTER_NAMES.green} · B ${RGB_HIGHLIGHTER_NAMES.blue}`;
 
+  /* The tool pill, 「도구 더 보기」 and their popovers: at their old place on a blank pad, in the sticky top strip
+     above the paper on a sheet pad (1.5). */
+  const topTools = (
+    <>
+      {/* 상단 알약 툴바 — 선택·그리기·형광펜·지우개 | 실행 취소·다시 실행 | 단축키 */}
+      {!readOnly && (
+        <div className="atx-pad-toolbar" role="toolbar" aria-label="필기 도구" aria-disabled={disabled || undefined}>
+        {PRIMARY_TOOLS.map((id) => {
+          const meta = PAD_TOOLS[id];
+          const Icon = TOOL_ICONS[id];
+          const ink = id === 'pen' ? penColor : id === 'highlighter' ? highlighterColor : undefined;
+          const keys = id === 'pen' && !highlighting ? ` · ${penHint}` : id === 'highlighter' ? ` · ${hlHint}` : '';
+          const styled = id === 'pen' || id === 'highlighter';
+          return (
+            <button
+              key={id}
+              type="button"
+              className="atx-pad-trigger"
+              aria-label={`${meta.label} - ${meta.shortcut}`}
+              aria-pressed={tool === id}
+              aria-expanded={id === 'eraser' ? tool === id && panel === 'eraser' : styled ? tool === id && panel === 'style' : undefined}
+              data-active={tool === id}
+              data-ink-color={ink}
+              disabled={disabled}
+              title={
+                id === 'eraser'
+                  ? `${meta.label} (${meta.shortcut}) · 크기·전체 필기 지우기`
+                  : styled
+                    ? `${meta.label} (${meta.shortcut})${keys} · 다시 누르면 색상·굵기`
+                    : `${meta.label} (${meta.shortcut})`
+              }
+              onClick={() => {
+                setHelpOpen(false);
+                if (id === 'eraser') {
+                  if (tool !== 'eraser') chooseTool('eraser');
+                  setPanel((p) => (p === 'eraser' ? null : 'eraser'));
+                } else if (tool === id && styled) {
+                  setPanel((p) => (p === 'style' ? null : 'style'));
+                } else {
+                  chooseTool(id);
+                }
+              }}
+            >
+              <Icon size={18} aria-hidden="true" />
+              {ink ? <i className="atx-pad-tool-ink" aria-hidden="true" style={{ background: ink }} /> : null}
+            </button>
+          );
+        })}
+        <span className="atx-pad-divider" aria-hidden="true" />
+        <button type="button" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)" disabled={!canUndo} onClick={undo}>
+          <Undo2 size={18} aria-hidden="true" />
+        </button>
+        <button type="button" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z / Ctrl+Y)" disabled={!canRedo} onClick={redo}>
+          <Redo2 size={18} aria-hidden="true" />
+        </button>
+        <span className="atx-pad-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="atx-pad-trigger atx-pad-pen-only-btn"
+          data-pen-only-toggle="true"
+          aria-label={
+            penOnlyActive
+              ? '펜 전용 모드 켜짐 · 손가락은 스크롤, 펜으로만 필기'
+              : '펜 전용 모드 꺼짐 · 손가락과 펜 모두 필기'
+          }
+          aria-pressed={penOnlyActive}
+          data-active={penOnlyActive}
+          disabled={disabled}
+          title={
+            penOnlyActive
+              ? '펜 전용 모드 켜짐 (누르면 끄기) · 펜 필기, 한 손가락 스크롤, 두 손가락 확대'
+              : '펜 전용 모드 꺼짐 (누르면 켜기) · Apple Pencil·S펜 사용 시 손바닥 오인 방지'
+          }
+          onClick={() => setPenOnlyMode(!penOnlyActive, 'user')}
+        >
+          <PenTool size={16} aria-hidden="true" />
+          <span className="atx-pad-pen-only-label">펜 전용</span>
+        </button>
+        <span className="atx-pad-divider" aria-hidden="true" />
+        <button
+          type="button"
+          className="atx-pad-trigger"
+          aria-label="키보드 단축키 보기"
+          aria-expanded={helpOpen}
+          data-active={helpOpen}
+          title="키보드 단축키 (?)"
+          onClick={() => {
+            setHelpOpen((o) => !o);
+            setPanel(null);
+            setMoreOpen(false);
+          }}
+        >
+          <CircleHelp size={18} aria-hidden="true" />
+        </button>
+      </div>
+      )}
+
+      {/* 우측 가장자리 「도구 더 보기」 — 손(이동)·도형·선·텍스트. 고른 도구가 버튼 아이콘이 된다. */}
+      {!nonEditable && (
+        <div className="atx-pad-more">
+          <button
+            ref={moreButtonRef}
+            type="button"
+            className="atx-pad-trigger"
+            aria-label="도구 더 보기"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            data-active={Boolean(moreActive)}
+            title={moreActive ? `${moreActive.label} (${moreActive.shortcut}) · 도구 더 보기` : '도구 더 보기'}
+            onClick={() => {
+              setMoreOpen((o) => !o);
+              setHelpOpen(false);
+            }}
+          >
+            <MoreIcon size={18} aria-hidden="true" />
+          </button>
+          {moreOpen && (
+            <div ref={moreMenuRef} className="atx-pad-more-menu atx-pad-popover" role="menu" aria-label="더 보기 도구" onKeyDown={moveInMenu}>
+              {MORE_TOOLS.map((id) => {
+                const meta = PAD_TOOLS[id];
+                const Icon = TOOL_ICONS[id];
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={tool === id}
+                    aria-label={`${meta.label} - ${meta.shortcut}`}
+                    data-active={tool === id}
+                    title={`${meta.label} (${meta.shortcut})`}
+                    onClick={() => {
+                      chooseTool(id);
+                      moreButtonRef.current?.focus();
+                    }}
+                  >
+                    <Icon size={18} aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 색상·굵기 팝오버 */}
+      {panel === 'style' && canStyle && !nonEditable && (
+        <div className="atx-pad-panel atx-pad-popover" role="group" aria-label={highlighting ? '형광펜 색상 및 굵기' : '선 색상 및 굵기'} data-tool={highlighting ? 'highlighter' : 'pen'}>
+          <strong>{highlighting ? '형광펜 색상' : '선 색상'}</strong>
+          <div className="atx-pad-swatches" role="group" aria-label="색상">
+            {swatches.map((item) => {
+              const channel = rgbChannelOf(item, highlighting);
+              const hue = channel ? (highlighting ? RGB_HIGHLIGHTER_NAMES : RGB_PEN_NAMES)[channel] : null;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  aria-label={hue ? `${hue} ${item} 색상` : `${item} 색상`}
+                  aria-pressed={color === item}
+                  aria-keyshortcuts={channel ? RGB_KEYS[channel] : undefined}
+                  data-active={color === item}
+                  title={channel ? `${hue} (${RGB_KEYS[channel]})` : item}
+                  style={{ background: item }}
+                  onClick={() => pickColor(item)}
+                >
+                  {channel ? (
+                    <kbd className="atx-pad-keycap" aria-hidden="true">
+                      {RGB_KEYS[channel]}
+                    </kbd>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          {tool !== 'text' && (
+            <>
+              <strong>{highlighting ? '형광펜 굵기' : '선 굵기'}</strong>
+              <div className="atx-pad-widths" role="group" aria-label="선 굵기">
+                {widths.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-label={`${item.label} (${item.value})`}
+                    aria-pressed={width === item.value}
+                    data-active={width === item.value}
+                    title={item.label}
+                    onClick={() => pickWidth(item.value)}
+                  >
+                    <i style={{ height: widthPreviewHeight(item.value) }} />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 지우개 설정 */}
+      {panel === 'eraser' && tool === 'eraser' && !nonEditable && (
+        <div className="atx-pad-panel atx-pad-popover" role="group" aria-label="지우개 설정" data-tool="eraser">
+          <label className="atx-pad-eraser-size">
+            <strong>지우개 크기</strong>
+            <span aria-hidden="true">{eraserSize} px</span>
+            <input
+              type="range"
+              min={ERASER_SIZE_MIN}
+              max={ERASER_SIZE_MAX}
+              value={eraserSize}
+              aria-label="지우개 크기"
+              aria-valuetext={`${eraserSize} 픽셀`}
+              onChange={(event) => pickEraserSize(event.currentTarget.valueAsNumber)}
+            />
+          </label>
+          <button
+            type="button"
+            className="atx-pad-danger-button"
+            disabled={!hasInk}
+            onClick={() => {
+              clearAll();
+              setPanel(null);
+            }}
+          >
+            <Trash2 size={16} aria-hidden="true" />
+            전체 필기 지우기
+          </button>
+        </div>
+      )}
+
+      {/* 단축키 치트시트 */}
+      {helpOpen && (
+        <div className="atx-pad-help atx-pad-popover" role="dialog" aria-label="키보드 단축키">
+          <header>
+            <strong>키보드 단축키</strong>
+            <button type="button" aria-label="단축키 닫기" onClick={() => setHelpOpen(false)}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          </header>
+          {SHORTCUT_SHEET.map((section) => (
+            <section key={section.group}>
+              <h4>{section.group}</h4>
+              <dl>
+                {section.rows.map(([keys, label]) => (
+                  <div key={keys} className="atx-pad-help-row">
+                    <dt>
+                      <kbd>{keys}</kbd>
+                    </dt>
+                    <dd>{label}</dd>
+                  </div>
+                ))}
+              </dl>
+            </section>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div
       ref={rootRef}
@@ -2324,13 +2760,24 @@ export function VariantScratchpadCanvas({
       data-multipage={pageCount > 1 || undefined}
       data-pen-only={penOnlyActive ? 'true' : 'false'}
       data-gesturing={gesturing || undefined}
+      data-sheet={sheet ? sheet.v : undefined}
       onPointerDownCapture={() => {
         lastActivePad = padId;
       }}
     >
       <div ref={stageRef} className="atx-pad-stage">
+        {sheet && <div className="atx-pad-top">{topTools}</div>}
         <div className="atx-pad-scroll" data-multipage={pageCount > 1 || undefined}>
           <div className="atx-pad-surface" style={{ width: cssW, height: cssH }}>
+            {sheet && (
+              <div className="atx-pad-sheet" style={{ width: cssW, height: cssH }}>
+                <div ref={sheetPaperRef} className="atx-pad-sheet-paper" style={{ width: cssW, height: cssH, transform: sheetPaperTransform(view) }}>
+                  <div ref={sheetContentRef} className="atx-pad-sheet-content" style={{ width: SHEET_LOGICAL_W, transform: `scale(${cssW / SHEET_LOGICAL_W})` }}>
+                    <ExamSheet sheet={sheet} />
+                  </div>
+                </div>
+              </div>
+            )}
             <canvas
               ref={canvasRef}
               className="atx-pad-canvas"
@@ -2344,6 +2791,10 @@ export function VariantScratchpadCanvas({
               data-pen-only={penOnlyActive ? 'true' : 'false'}
               data-zoomed={view.zoom > 1.01 ? 'true' : undefined}
               data-zoom={zoomPercent}
+              data-unit-px={sheet ? sx : undefined}
+              data-pan-x={sheet ? view.panX : undefined}
+              data-pan-y={sheet ? view.panY : undefined}
+              data-pages={sheet ? pageCount : undefined}
               style={{ width: cssW, height: cssH }}
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
@@ -2418,255 +2869,7 @@ export function VariantScratchpadCanvas({
           </div>
         </div>
 
-        {/* 상단 알약 툴바 — 선택·그리기·형광펜·지우개 | 실행 취소·다시 실행 | 단축키 */}
-        {!readOnly && (
-          <div className="atx-pad-toolbar" role="toolbar" aria-label="필기 도구" aria-disabled={disabled || undefined}>
-          {PRIMARY_TOOLS.map((id) => {
-            const meta = PAD_TOOLS[id];
-            const Icon = TOOL_ICONS[id];
-            const ink = id === 'pen' ? penColor : id === 'highlighter' ? highlighterColor : undefined;
-            const keys = id === 'pen' && !highlighting ? ` · ${penHint}` : id === 'highlighter' ? ` · ${hlHint}` : '';
-            const styled = id === 'pen' || id === 'highlighter';
-            return (
-              <button
-                key={id}
-                type="button"
-                className="atx-pad-trigger"
-                aria-label={`${meta.label} - ${meta.shortcut}`}
-                aria-pressed={tool === id}
-                aria-expanded={id === 'eraser' ? tool === id && panel === 'eraser' : styled ? tool === id && panel === 'style' : undefined}
-                data-active={tool === id}
-                data-ink-color={ink}
-                disabled={disabled}
-                title={
-                  id === 'eraser'
-                    ? `${meta.label} (${meta.shortcut}) · 크기·전체 필기 지우기`
-                    : styled
-                      ? `${meta.label} (${meta.shortcut})${keys} · 다시 누르면 색상·굵기`
-                      : `${meta.label} (${meta.shortcut})`
-                }
-                onClick={() => {
-                  setHelpOpen(false);
-                  if (id === 'eraser') {
-                    if (tool !== 'eraser') chooseTool('eraser');
-                    setPanel((p) => (p === 'eraser' ? null : 'eraser'));
-                  } else if (tool === id && styled) {
-                    setPanel((p) => (p === 'style' ? null : 'style'));
-                  } else {
-                    chooseTool(id);
-                  }
-                }}
-              >
-                <Icon size={18} aria-hidden="true" />
-                {ink ? <i className="atx-pad-tool-ink" aria-hidden="true" style={{ background: ink }} /> : null}
-              </button>
-            );
-          })}
-          <span className="atx-pad-divider" aria-hidden="true" />
-          <button type="button" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)" disabled={!canUndo} onClick={undo}>
-            <Undo2 size={18} aria-hidden="true" />
-          </button>
-          <button type="button" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z / Ctrl+Y)" disabled={!canRedo} onClick={redo}>
-            <Redo2 size={18} aria-hidden="true" />
-          </button>
-          <span className="atx-pad-divider" aria-hidden="true" />
-          <button
-            type="button"
-            className="atx-pad-trigger atx-pad-pen-only-btn"
-            data-pen-only-toggle="true"
-            aria-label={
-              penOnlyActive
-                ? '펜 전용 모드 켜짐 · 손가락은 스크롤, 펜으로만 필기'
-                : '펜 전용 모드 꺼짐 · 손가락과 펜 모두 필기'
-            }
-            aria-pressed={penOnlyActive}
-            data-active={penOnlyActive}
-            disabled={disabled}
-            title={
-              penOnlyActive
-                ? '펜 전용 모드 켜짐 (누르면 끄기) · 펜 필기, 한 손가락 스크롤, 두 손가락 확대'
-                : '펜 전용 모드 꺼짐 (누르면 켜기) · Apple Pencil·S펜 사용 시 손바닥 오인 방지'
-            }
-            onClick={() => setPenOnlyMode(!penOnlyActive, 'user')}
-          >
-            <PenTool size={16} aria-hidden="true" />
-            <span className="atx-pad-pen-only-label">펜 전용</span>
-          </button>
-          <span className="atx-pad-divider" aria-hidden="true" />
-          <button
-            type="button"
-            className="atx-pad-trigger"
-            aria-label="키보드 단축키 보기"
-            aria-expanded={helpOpen}
-            data-active={helpOpen}
-            title="키보드 단축키 (?)"
-            onClick={() => {
-              setHelpOpen((o) => !o);
-              setPanel(null);
-              setMoreOpen(false);
-            }}
-          >
-            <CircleHelp size={18} aria-hidden="true" />
-          </button>
-        </div>
-        )}
-
-        {/* 우측 가장자리 「도구 더 보기」 — 손(이동)·도형·선·텍스트. 고른 도구가 버튼 아이콘이 된다. */}
-        {!nonEditable && (
-          <div className="atx-pad-more">
-            <button
-              ref={moreButtonRef}
-              type="button"
-              className="atx-pad-trigger"
-              aria-label="도구 더 보기"
-              aria-haspopup="menu"
-              aria-expanded={moreOpen}
-              data-active={Boolean(moreActive)}
-              title={moreActive ? `${moreActive.label} (${moreActive.shortcut}) · 도구 더 보기` : '도구 더 보기'}
-              onClick={() => {
-                setMoreOpen((o) => !o);
-                setHelpOpen(false);
-              }}
-            >
-              <MoreIcon size={18} aria-hidden="true" />
-            </button>
-            {moreOpen && (
-              <div ref={moreMenuRef} className="atx-pad-more-menu atx-pad-popover" role="menu" aria-label="더 보기 도구" onKeyDown={moveInMenu}>
-                {MORE_TOOLS.map((id) => {
-                  const meta = PAD_TOOLS[id];
-                  const Icon = TOOL_ICONS[id];
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={tool === id}
-                      aria-label={`${meta.label} - ${meta.shortcut}`}
-                      data-active={tool === id}
-                      title={`${meta.label} (${meta.shortcut})`}
-                      onClick={() => {
-                        chooseTool(id);
-                        moreButtonRef.current?.focus();
-                      }}
-                    >
-                      <Icon size={18} aria-hidden="true" />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 색상·굵기 팝오버 */}
-        {panel === 'style' && canStyle && !nonEditable && (
-          <div className="atx-pad-panel atx-pad-popover" role="group" aria-label={highlighting ? '형광펜 색상 및 굵기' : '선 색상 및 굵기'} data-tool={highlighting ? 'highlighter' : 'pen'}>
-            <strong>{highlighting ? '형광펜 색상' : '선 색상'}</strong>
-            <div className="atx-pad-swatches" role="group" aria-label="색상">
-              {swatches.map((item) => {
-                const channel = rgbChannelOf(item, highlighting);
-                const hue = channel ? (highlighting ? RGB_HIGHLIGHTER_NAMES : RGB_PEN_NAMES)[channel] : null;
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    aria-label={hue ? `${hue} ${item} 색상` : `${item} 색상`}
-                    aria-pressed={color === item}
-                    aria-keyshortcuts={channel ? RGB_KEYS[channel] : undefined}
-                    data-active={color === item}
-                    title={channel ? `${hue} (${RGB_KEYS[channel]})` : item}
-                    style={{ background: item }}
-                    onClick={() => pickColor(item)}
-                  >
-                    {channel ? (
-                      <kbd className="atx-pad-keycap" aria-hidden="true">
-                        {RGB_KEYS[channel]}
-                      </kbd>
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-            {tool !== 'text' && (
-              <>
-                <strong>{highlighting ? '형광펜 굵기' : '선 굵기'}</strong>
-                <div className="atx-pad-widths" role="group" aria-label="선 굵기">
-                  {widths.map((item) => (
-                    <button
-                      key={item.value}
-                      type="button"
-                      aria-label={`${item.label} (${item.value})`}
-                      aria-pressed={width === item.value}
-                      data-active={width === item.value}
-                      title={item.label}
-                      onClick={() => pickWidth(item.value)}
-                    >
-                      <i style={{ height: widthPreviewHeight(item.value) }} />
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* 지우개 설정 */}
-        {panel === 'eraser' && tool === 'eraser' && !nonEditable && (
-          <div className="atx-pad-panel atx-pad-popover" role="group" aria-label="지우개 설정" data-tool="eraser">
-            <label className="atx-pad-eraser-size">
-              <strong>지우개 크기</strong>
-              <span aria-hidden="true">{eraserSize} px</span>
-              <input
-                type="range"
-                min={ERASER_SIZE_MIN}
-                max={ERASER_SIZE_MAX}
-                value={eraserSize}
-                aria-label="지우개 크기"
-                aria-valuetext={`${eraserSize} 픽셀`}
-                onChange={(event) => pickEraserSize(event.currentTarget.valueAsNumber)}
-              />
-            </label>
-            <button
-              type="button"
-              className="atx-pad-danger-button"
-              disabled={!hasInk}
-              onClick={() => {
-                clearAll();
-                setPanel(null);
-              }}
-            >
-              <Trash2 size={16} aria-hidden="true" />
-              전체 필기 지우기
-            </button>
-          </div>
-        )}
-
-        {/* 단축키 치트시트 */}
-        {helpOpen && (
-          <div className="atx-pad-help atx-pad-popover" role="dialog" aria-label="키보드 단축키">
-            <header>
-              <strong>키보드 단축키</strong>
-              <button type="button" aria-label="단축키 닫기" onClick={() => setHelpOpen(false)}>
-                <X size={16} aria-hidden="true" />
-              </button>
-            </header>
-            {SHORTCUT_SHEET.map((section) => (
-              <section key={section.group}>
-                <h4>{section.group}</h4>
-                <dl>
-                  {section.rows.map(([keys, label]) => (
-                    <div key={keys} className="atx-pad-help-row">
-                      <dt>
-                        <kbd>{keys}</kbd>
-                      </dt>
-                      <dd>{label}</dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            ))}
-          </div>
-        )}
+        {!sheet && topTools}
 
         {/* 하단 바 — 색상·잠금·종이 | 선택 · 확대/축소 · 전체 화면 · 전체 지우기 (모바일은 버튼 하나 뒤로 접힘) */}
         <div className="atx-pad-bottom atx-pad-popover" role="group" aria-label="연습장 도구 모음" data-mobile-open={mobileOpen}>
@@ -2758,6 +2961,17 @@ export function VariantScratchpadCanvas({
             >
               {isFull ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
             </button>
+            {sheet && (
+              <button
+                type="button"
+                className="atx-pad-icon"
+                aria-label="문제와 풀이를 그림으로 저장"
+                title="그림으로 저장"
+                onClick={() => void saveSheetPng()}
+              >
+                <ImageDown size={16} aria-hidden="true" />
+              </button>
+            )}
             {!readOnly && (
               <>
                 <span className="atx-pad-bottom-divider" aria-hidden="true" />

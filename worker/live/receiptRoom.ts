@@ -18,9 +18,14 @@ import {
   type ServerMsg,
 } from '../../src/lib/live/protocol.ts';
 import { applyLiveOp, gradeStudentAnswer, itemViewForRole } from '../../src/lib/live/reducer.ts';
-import { sanitizeAnswer } from '../../src/lib/live/protocol.ts';
+import { sanitizeAnswer, sheetProposalWellFormed } from '../../src/lib/live/protocol.ts';
+import { SHEET_MAX_H, SHEET_VERSIONS, type SheetItem, type SheetNote, type SheetRefusal } from '../../src/lib/sheet/types.ts';
+import { layoutFitsItem, sanitizeSheetNote, sheetHeight, sheetStartPages } from '../../src/lib/sheet/v1.ts';
+import { sheetItemHash } from '../../src/lib/sheet/item.ts';
+import type { VariantStroke } from '../../src/types/domain.ts';
 import { exchangeable, parseExStrokes, planInkMerge, toExStroke } from '../ati/inkMerge.ts';
 import { loadActiveCaseMetas } from '../routes/live.ts';
+import { loadSheetItemForReceipt } from '../routes/receipts.ts';
 
 /**
  * ReceiptRoom — one Durable Object per student case (`case:<caseId>`) or, for receipts without case notes,
@@ -35,14 +40,22 @@ import { loadActiveCaseMetas } from '../routes/live.ts';
  *   r:<receiptId>              ReceiptRef (active receipts only)
  *   i:<note>                   note fields except strokes
  *   s:<note>:<strokeId>        one stroke each
+ *   sh:<note>                  the sheet printed on the note's paper (SheetNote), written once, never replaced
  *   ln:<note>                  log length;  l:<note>:<chunk6>  up to 200 entries (op.item = note key)
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
  *   xe:<note>                  last ATIMATH submission event ids (idempotency)
  * Retention: a note lives while any active receipt maps it; when the last one is revoked or expires the note is
- * deleted, and an empty room deletes everything. Case receipts register at issuance; before deleting a note a
- * case room re-reads the case's active receipts from the DB (and keeps everything if it cannot). Supabase
- * `receipt_solutions` keeps one summary row per (receipt, slot) for the teacher inbox and recovery.
+ * deleted (its sheet with it), and an empty room deletes everything. Case receipts register at issuance; before
+ * deleting a note a case room re-reads the case's active receipts from the DB (and keeps everything if it cannot). Supabase
+ * `receipt_solutions` keeps one summary row per (receipt, slot) for the teacher inbox and recovery (no sheet:
+ * a note rebuilt from it comes back as ink on blank paper).
+ *
+ * The sheet (docs: .unlazy/baeum-sheet-20261211/design/SHEET-CONTRACT.md §4): a note is *open* for a sheet while it
+ * has no sheet, no stroke and an empty replay log. A client that sees its slot in `sheetOpen` proposes a layout of
+ * the receipt's item; the room prints its own copy of that item, read from the receipt, and decides once
+ * (`proposeSheet`). Ops on a note with a sheet must carry its version (`sv`); the first op on an open note without
+ * one closes it for ever. ATIMATH's page starts under the printed item (`externalInk`).
  */
 
 interface SocketTag {
@@ -67,6 +80,13 @@ interface ExtInkState {
 const EXT_EVENT_RE = /^[A-Za-z0-9:_-]{1,128}$/;
 const EXT_EVENTS_KEPT = 50;
 const EXT_SENDER = 'atimath';
+
+const round1 = (n: number) => Math.round(n * 10) / 10;
+
+/** A stroke moved down by `dy` paper units (up when negative), its points rounded to 0.1 again. */
+function shiftStroke<T extends VariantStroke>(s: T, dy: number): T {
+  return { ...s, points: s.points.map((p) => ({ x: p.x, y: round1(p.y + dy) })) };
+}
 
 const LOG_CHUNK = 200;
 const FLUSH_DEBOUNCE_MS = 5_000;
@@ -98,6 +118,8 @@ export class ReceiptRoom {
   private loaded = false;
   private receipts = new Map<string, ReceiptRef>();
   private notes: Record<string, LiveItemState> = {};
+  /** note → its sheet (`sh:<note>`). A note without an entry is blank paper. */
+  private sheets: Record<string, SheetNote> = {};
   private logCount: Record<string, number> = {};
   private logTail: Record<string, LiveLogEntry[]> = {};
   private dirty = new Set<string>();
@@ -217,6 +239,9 @@ export class ReceiptRoom {
           item: msg.op.item,
           state: itemViewForRole(cur, tag.role, ref.revealAnswers),
         });
+      } else if (msg.t === 'sheet') {
+        // A proposal must get an answer or its sender waits for ever: "try again" is what it can act on.
+        this.safeSend(ws, { t: 'sheet', item: msg.item, sheet: null, reason: 'unavailable' });
       } else if (msg.t !== 'cursor') {
         this.safeSend(ws, { t: 'error', reason: 'rate' });
       }
@@ -277,6 +302,15 @@ export class ReceiptRoom {
         }
         const note = noteOf(ref, slot);
         const cur = this.notes[note] ?? emptyItemState();
+        const sheet = this.sheets[note];
+        if (sheet && msg.sv !== sheet.v) {
+          // Ink from a client that does not draw this note's sheet (a tab with old code) would land on the item:
+          // refused with the note's state, so the optimistic stroke is dropped, then an error asking for a reload.
+          reply({ t: 'reject', cid: msg.cid, reason: 'reload', item: slot, state: itemViewForRole(cur, tag.role, ref.revealAnswers) });
+          reply({ t: 'error', reason: 'reload' });
+          return;
+        }
+        const wasOpen = this.isOpen(note);
         const res = applyLiveOp(cur, msg.op, tag.role, now);
         if (!res.ok) {
           reply({ t: 'reject', cid: msg.cid, reason: res.reason, item: slot, state: itemViewForRole(cur, tag.role, ref.revealAnswers) });
@@ -292,8 +326,13 @@ export class ReceiptRoom {
           }
         });
         if (!origin) reply({ t: 'op', ts: now, by: tag.role, from: tag.clientId, cid: msg.cid, op: res.op });
+        // The first ink of an open note was written on blank paper: the note stays blank for ever (4.2-5).
+        if (wasOpen) this.announceClosed(note, origin ? undefined : reply, tag.receiptId);
         return;
       }
+      case 'sheet':
+        await this.proposeSheet(tag, msg, reply, origin);
+        return;
       case 'answer': {
         if (tag.role !== 'student' || !allowedSlot(msg.item)) return;
         const note = noteOf(ref, msg.item);
@@ -359,6 +398,123 @@ export class ReceiptRoom {
     await this.scheduleAlarm();
   }
 
+  /* ------------------------------------------------------------ the sheet (contract §4.2) */
+
+  /** A note may still take a sheet: no sheet, no stroke, and nothing ever logged (erased ink still closes it). */
+  private isOpen(note: string): boolean {
+    return !this.sheets[note] && !((this.logCount[note] ?? 0) > 0) && (this.notes[note]?.strokes.length ?? 0) === 0;
+  }
+
+  /** How far our paper's page 1 lies above ATIMATH's: the printed item's height (0 without a sheet). */
+  private sheetShift(note: string): number {
+    const h = this.sheets[note]?.layout?.h;
+    return typeof h === 'number' && Number.isFinite(h) && h > 0 ? h : 0;
+  }
+
+  /**
+   * An open note took ink without a sheet: every socket that shows it hears that it stays blank paper. `reply`
+   * (the HTTP fallback, which has no socket) gets it too, in the slot name of `receiptId`.
+   */
+  private announceClosed(note: string, reply?: (m: ServerMsg) => void, receiptId?: string): void {
+    this.forEachSocket((ws, t) => {
+      const slot = this.slotFor(t, note);
+      if (slot) this.safeSend(ws, { t: 'sheet', item: slot, sheet: null, reason: 'closed' });
+    });
+    const ref = reply && receiptId ? this.receipts.get(receiptId) : undefined;
+    const slot = ref && ref.memoEnabled ? slotOf(ref, note) : null;
+    if (reply && slot) reply({ t: 'sheet', item: slot, sheet: null, reason: 'closed' });
+  }
+
+  /**
+   * A client proposes a sheet for one of its slots (4.2-3). The only path that stores a sheet: the note must be a
+   * pad of the proposer's receipt with no sheet, no stroke and an empty log, checked again after the one await
+   * (the read of the receipt). What is printed is the room's own copy of the receipt's item from the whitelisted
+   * snapshot; the client supplies only numbers, which must fit that item exactly.
+   */
+  private async proposeSheet(
+    tag: SocketTag,
+    msg: Extract<ClientMsg, { t: 'sheet' }>,
+    reply: (m: ServerMsg) => void,
+    origin?: WebSocket,
+  ): Promise<void> {
+    const slot = msg.item;
+    const refuse = (reason: SheetRefusal) => reply({ t: 'sheet', item: slot, sheet: null, reason });
+    /** The proposer's note, while its receipt still shows the slot as a pad. */
+    const noteNow = (): string | null => {
+      const ref = this.receipts.get(tag.receiptId);
+      return ref && ref.memoEnabled && ref.items.includes(slot) ? noteOf(ref, slot) : null;
+    };
+
+    // A slot that is not a pad of this receipt says nothing about any note (not even one it would map to).
+    const note = noteNow();
+    if (!note) return refuse('closed');
+    const decided = this.sheets[note];
+    if (decided) return reply({ t: 'sheet', item: slot, sheet: decided });
+    if (!this.isOpen(note)) return refuse('closed');
+    if (!SHEET_VERSIONS.includes(msg.v)) return refuse('version');
+    // Numbers that cannot be a sheet of any item need no read of the receipt.
+    if (!sheetProposalWellFormed(msg)) return refuse('mismatch');
+
+    let item: SheetItem | null;
+    try {
+      item = await loadSheetItemForReceipt(this.env, tag.receiptId, slot);
+    } catch (err) {
+      console.error('live_sheet_read_failed', err);
+      return refuse('unavailable');
+    }
+
+    // The read was awaited: ink, another proposal or a revoked receipt may have come in meanwhile. Check again.
+    if (noteNow() !== note) return refuse('closed');
+    const meanwhile = this.sheets[note];
+    if (meanwhile) return reply({ t: 'sheet', item: slot, sheet: meanwhile });
+    if (!this.isOpen(note)) return refuse('closed');
+
+    const sheet = item ? this.acceptedSheet(item, msg) : null;
+    if (!sheet) return refuse('mismatch');
+
+    // Decided: from here no await comes before the record is in memory, so nothing can slip in between.
+    this.sheets[note] = sheet;
+    const cur = this.notes[note] ?? emptyItemState();
+    const next: LiveItemState = { ...cur, pages: Math.max(cur.pages, sheetStartPages(sheet.layout.h)) };
+    this.notes[note] = next;
+    const { strokes: _s, ...fields } = next;
+    try {
+      // One put: the record and the raised pages are stored together or not at all.
+      await this.state.storage.put({ [`sh:${note}`]: sheet, [`i:${note}`]: fields satisfies ItemFields });
+    } catch (err) {
+      console.error('live_sheet_store_failed', err);
+      if (this.sheets[note] === sheet) delete this.sheets[note];
+      if (this.notes[note] === next) this.notes[note] = cur;
+      return refuse('unavailable');
+    }
+    // Pages first, so a pad that switches to the sheet already has its room under the item.
+    this.forEachSocket((ws, t) => {
+      const s = this.slotFor(t, note);
+      const r = this.receipts.get(t.receiptId);
+      if (!s || !r) return;
+      this.safeSend(ws, { t: 'item', item: s, state: itemViewForRole(next, t.role, r.revealAnswers) });
+      this.safeSend(ws, { t: 'sheet', item: s, sheet });
+    });
+    if (!origin) {
+      const ref = this.receipts.get(tag.receiptId);
+      if (ref) reply({ t: 'item', item: slot, state: itemViewForRole(next, tag.role, ref.revealAnswers) });
+      reply({ t: 'sheet', item: slot, sheet });
+    }
+  }
+
+  /**
+   * The note to store when a proposal fits the room's own item exactly, else null: the hash of the item, a layout
+   * within the bounds of `layoutFitsItem` for that item, `h` equal to `sheetHeight` and at most `SHEET_MAX_H`, and a
+   * record every viewer reads back unchanged (`sanitizeSheetNote`).
+   */
+  private acceptedSheet(item: SheetItem, msg: Extract<ClientMsg, { t: 'sheet' }>): SheetNote | null {
+    const hash = sheetItemHash(item);
+    if (hash !== msg.hash) return null;
+    if (!layoutFitsItem(item, msg.layout)) return null;
+    if (msg.layout.h > SHEET_MAX_H || sheetHeight(item, msg.layout) !== msg.layout.h) return null;
+    return sanitizeSheetNote({ v: msg.v, hash, item, layout: msg.layout });
+  }
+
   /* ------------------------------------------------------------ ATIMATH exchange (from the Worker only) */
 
   /**
@@ -390,7 +546,15 @@ export class ReceiptRoom {
     if (!open && seq <= ext.seq) return Response.json({ error: 'stale', rev: this.logCount[note] ?? 0 }, { status: 409 });
 
     const before = this.notes[note] ?? emptyItemState();
-    const plan = planInkMerge({ current: before.strokes, known: ext.known, incoming, keepIds });
+    const wasOpen = this.isOpen(note);
+    // Our paper prints the item at the top of page 1 and ATIMATH's page starts directly under it (contract 4.8):
+    // its ink comes down by the item's height here (after `parseExStrokes` checked it in ATIMATH's own frame), ours
+    // goes up by it in the `open` answer, and ink above that line (marks on the item) stays on our side. `dy` never
+    // changes for a note and `known` is learned from the shifted strokes, so the three-way merge is unaffected.
+    // Without a sheet `dy` is 0 and this is the exchange as it always was.
+    const dy = this.sheetShift(note);
+    const theirs = dy ? incoming.map((s) => shiftStroke(s, dy)) : incoming;
+    const plan = planInkMerge({ current: before.strokes, known: ext.known, incoming: theirs, keepIds });
     const now = Date.now();
     let state = before;
     let lastStudentTs = 0;
@@ -435,11 +599,15 @@ export class ReceiptRoom {
         if (s) this.safeSend(ws, { t: 'op', ts: entry.ts, by: entry.by, from: EXT_SENDER, op: { ...entry.op, item: s } as LiveOp });
       });
     }
+    // ATIMATH ink that reaches an open note first was written on blank paper: the note stays blank (4.2-5).
+    if (wasOpen && entries.length) this.announceClosed(note);
+    const ours = dy ? state.strokes.map((s) => shiftStroke(s, -dy)) : state.strokes;
     return Response.json({
       rev: this.logCount[note] ?? 0,
       pending: plan.pending,
-      // Strokes that cannot cross (below page 9, off the paper, ids ATIMATH would refuse) stay here only.
-      ...(open ? { strokes: state.strokes.filter(exchangeable).map(toExStroke) } : {}),
+      // Strokes that cannot cross (on the printed item, below page 9, off the paper, ids ATIMATH would refuse)
+      // stay here only.
+      ...(open ? { strokes: ours.filter(exchangeable).map(toExStroke) } : {}),
     });
   }
 
@@ -540,6 +708,12 @@ export class ReceiptRoom {
     }
     for (const it of Object.values(notes)) it.strokes.sort((a, b) => a.t0 - b.t0 || (a.id < b.id ? -1 : 1));
     this.notes = notes;
+    // Sheets are kept as stored (they were checked when stored); clients sanitize what they draw.
+    const sheets: Record<string, SheetNote> = {};
+    for (const [k, sheet] of await this.state.storage.list<SheetNote>({ prefix: 'sh:' })) {
+      if (sheet && typeof sheet === 'object') sheets[k.slice(3)] = sheet;
+    }
+    this.sheets = sheets;
     this.logCount = {};
     this.logTail = {};
     const counts = await this.state.storage.list<number>({ prefix: 'ln:' });
@@ -600,11 +774,14 @@ export class ReceiptRoom {
           const item = recovered[slot];
           if (!item) continue;
           const note = noteOf(ref, slot);
+          const wasOpen = this.isOpen(note);
           this.notes[note] = item;
           const { strokes, ...fields } = item;
           const puts: Record<string, unknown> = { [`i:${note}`]: fields };
           for (const s of strokes) puts[`s:${note}:${s.id}`] = s;
           await this.state.storage.put(puts);
+          // Recovered ink was written on blank paper (the copy keeps no sheet): the note is no longer open.
+          if (wasOpen && !this.isOpen(note)) this.announceClosed(note);
         }
       }
     }
@@ -658,14 +835,29 @@ export class ReceiptRoom {
     return out.sort((a, b) => a.ts - b.ts);
   }
 
+  /**
+   * One receipt's view of the room, in its slot names. `sheets` (the slots whose note has a sheet) and `sheetOpen`
+   * (pads whose note may still take one) are left out when empty, so a room without sheets answers as before.
+   */
   private roomState(receiptId: string, role: LiveRole): LiveRoomState {
     const ref = this.receipts.get(receiptId);
     const items: LiveRoomState['items'] = {};
     if (!ref) return { items, revealAnswers: false };
+    const sheets: NonNullable<LiveRoomState['sheets']> = {};
+    const sheetOpen: LiveItemKey[] = [];
     for (const slot of ref.items) {
-      items[slot] = itemViewForRole(this.notes[noteOf(ref, slot)] ?? emptyItemState(), role, ref.revealAnswers);
+      const note = noteOf(ref, slot);
+      items[slot] = itemViewForRole(this.notes[note] ?? emptyItemState(), role, ref.revealAnswers);
+      const sheet = this.sheets[note];
+      if (sheet) sheets[slot] = sheet;
+      else if (ref.memoEnabled && this.isOpen(note)) sheetOpen.push(slot);
     }
-    return { items, revealAnswers: ref.revealAnswers };
+    return {
+      items,
+      revealAnswers: ref.revealAnswers,
+      ...(Object.keys(sheets).length ? { sheets } : {}),
+      ...(sheetOpen.length ? { sheetOpen } : {}),
+    };
   }
 
   /* ------------------------------------------------------------ sockets */
@@ -802,6 +994,7 @@ export class ReceiptRoom {
       await this.state.storage.deleteAlarm();
       await this.state.storage.deleteAll();
       this.notes = {};
+      this.sheets = {};
       this.logCount = {};
       this.logTail = {};
       this.dirty.clear();
@@ -821,7 +1014,7 @@ export class ReceiptRoom {
 
   private wouldDeleteNotes(): boolean {
     const used = this.usedNotes();
-    return [...Object.keys(this.notes), ...Object.keys(this.logCount)].some((note) => !used.has(note));
+    return [...Object.keys(this.notes), ...Object.keys(this.logCount), ...Object.keys(this.sheets)].some((note) => !used.has(note));
   }
 
   /**
@@ -844,15 +1037,17 @@ export class ReceiptRoom {
 
   private async collectUnusedNotes(): Promise<void> {
     const used = this.usedNotes();
-    const known = new Set([...Object.keys(this.notes), ...Object.keys(this.logCount)]);
+    const known = new Set([...Object.keys(this.notes), ...Object.keys(this.logCount), ...Object.keys(this.sheets)]);
     for (const note of known) {
       if (used.has(note)) continue;
-      const keys = [`i:${note}`, `ln:${note}`, `x:${note}`, `xe:${note}`];
+      // The sheet is a copy of the item, deleted with the note by the rule the note already has (contract 4.9).
+      const keys = [`i:${note}`, `ln:${note}`, `x:${note}`, `xe:${note}`, `sh:${note}`];
       for (const prefix of [`s:${note}:`, `l:${note}:`]) {
         for (const k of (await this.state.storage.list({ prefix })).keys()) keys.push(k);
       }
       for (let i = 0; i < keys.length; i += 128) await this.state.storage.delete(keys.slice(i, i + 128));
       delete this.notes[note];
+      delete this.sheets[note];
       delete this.logCount[note];
       delete this.logTail[note];
       this.dirty.delete(note);

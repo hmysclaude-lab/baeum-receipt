@@ -132,7 +132,8 @@ function build(fields: PrintedFields): SheetItem | null {
  *
  * `problem`: heading 「핵심 문제」, the problem text with ①~⑤ written inside it split off into choices, the
  * problem's figure (or its words when there is no figure). `reconstructed`: heading
- * 「<난이도 이름> · 재구성 문항」, the prompt, box, 배점, figure (or its words), and the choices with text.
+ * 「<난이도 이름> · 재구성 문항」, the prompt, box, 배점, figure (or its words), and the choices with text; an item
+ * with no such choice whose prompt carries ①~⑤ gets them split off by the same rule as the core problem.
  */
 export function sheetItemFromSnapshot(snapshot: Partial<ReceiptSnapshot> | null | undefined, slot: LiveItemKey): SheetItem | null {
   if (!isRecord(snapshot)) return null;
@@ -153,15 +154,20 @@ export function sheetItemFromSnapshot(snapshot: Partial<ReceiptSnapshot> | null 
     const source = snapshot.reconstructedItem;
     if (!isRecord(source)) return null;
     const label = trimmed(source.difficultyLabel);
+    // An item without choices of its own whose prompt carries ①~⑤ (a problem read from a photo) prints them
+    // as choices, as the exam item on every other screen does.
+    const own = readChoices(source.choices);
+    const split = own ? null : splitInlineChoices(trimmed(source.prompt));
+    const inline = split && split.choices.length > 0 ? split : null;
     return build({
       heading: label ? `${label} · ${VARIANT_HEADING}` : VARIANT_HEADING,
-      stem: source.prompt,
+      stem: inline ? inline.stem : source.prompt,
       points: source.points,
       box: source.box,
       figure: source.figure,
       figurePresentation: source.figurePresentation,
       figureText: source.figureText,
-      choices: source.choices,
+      choices: own ?? inline?.choices,
     });
   }
   return null;

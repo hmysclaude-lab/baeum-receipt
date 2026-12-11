@@ -687,6 +687,64 @@
   font-size: 12.5px;
 }
 
+/* 문제지 (SHEET-CONTRACT 5.2, 5.10): the waiting, changed and refresh lines of a teacher pad whose paper prints the
+   item, and a paper-coloured stand-in where the pad will be while its paper is decided. */
+.teacher-sheet-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+  word-break: keep-all;
+}
+
+.teacher-sheet-note.is-changed {
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+}
+
+.teacher-sheet-note.is-reload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+}
+
+.teacher-sheet-note-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  margin: 0;
+}
+
+.teacher-sheet-placeholder {
+  padding: 64px 12px 66px;
+  border-radius: var(--radius-lg);
+  background: #e9eef5;
+}
+
+.teacher-sheet-placeholder-paper {
+  display: grid;
+  place-items: center;
+  width: min(100%, 560px);
+  aspect-ratio: 5 / 3;
+  margin: 0 auto;
+  padding: 16px;
+  box-sizing: border-box;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 650;
+  text-align: center;
+  word-break: keep-all;
+}
+
 /* ── 리플레이 플레이어 (ReplayPlayer) ──────────────────────────────── */
 .live-replay-wrap {
   display: flex;
@@ -1681,5 +1739,27 @@
 @media (prefers-reduced-motion: reduce) {
   .live-pulse-dot {
     animation: none;
+  }
+}
+
+@media (max-width: 599px) {
+  /* The phone views scroll inside a full-screen sheet of their own, under their own header: a pad's tool strip
+     sticks to the top of that scroller, not under the app's bar (SHEET-CONTRACT 1.5). */
+  .teacher-live-view,
+  .case-solutions-view {
+    --atx-pad-sticky-top: 0px;
+  }
+
+  .teacher-sheet-note.is-reload > button {
+    width: 100%;
+  }
+
+  .teacher-sheet-placeholder {
+    padding: 64px 0 66px;
+  }
+
+  /* A replay on printed paper keeps its folded bottom bar: zoom, fullscreen and 「그림으로 저장」 stay (5.8). */
+  .live-replay-wrap .atx-pad[data-sheet] .atx-pad-controls-toggle {
+    display: flex;
   }
 }

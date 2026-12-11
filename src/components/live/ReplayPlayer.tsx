@@ -12,6 +12,7 @@ import {
   type LiveStroke,
 } from '../../lib/live/protocol.ts';
 import { buildReplay, replayMarks, strokesAt } from '../../lib/live/replay.ts';
+import type { SheetNote } from '../../lib/sheet/types.ts';
 import { VariantScratchpadCanvas } from '../hsteps/VariantScratchpadCanvas.tsx';
 import { formatReplayClock, liveItemLabel } from './liveStatus.ts';
 import '../../styles/live.css';
@@ -59,11 +60,18 @@ export interface ReplayPlayerProps {
   log: LiveLogEntry[];
   item: LiveItemKey;
   pages: number;
+  /**
+   * The item printed on the note's paper, from the live view (SHEET-CONTRACT 5.3): the strokes replay on it. null or
+   * absent for blank paper. Not shown while nothing was written (the empty state stays).
+   */
+  sheet?: SheetNote | null;
+  /** File name without extension for 「그림으로 저장」 on a sheet. */
+  exportName?: string;
   loading?: boolean;
   onRefresh?: () => void;
 }
 
-export function ReplayPlayer({ log, item, pages, loading = false, onRefresh }: ReplayPlayerProps) {
+export function ReplayPlayer({ log, item, pages, sheet = null, exportName, loading = false, onRefresh }: ReplayPlayerProps) {
   const [compressGaps, setCompressGaps] = useState(true);
   const [colorByAuthor, setColorByAuthor] = useState(true);
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
@@ -200,14 +208,29 @@ export function ReplayPlayer({ log, item, pages, loading = false, onRefresh }: R
         )}
       </div>
 
-      <VariantScratchpadCanvas
-        readOnly
-        disabled
-        strokes={visibleStrokes}
-        onChange={() => {}}
-        pages={replayPages}
-        ariaLabel={`${liveItemLabel(item)} 풀이 리플레이 캔버스`}
-      />
+      {sheet ? (
+        <VariantScratchpadCanvas
+          key={`sheet-${sheet.hash}`}
+          readOnly
+          disabled
+          sheet={sheet}
+          exportName={exportName}
+          strokes={visibleStrokes}
+          onChange={() => {}}
+          pages={replayPages}
+          ariaLabel={`${liveItemLabel(item)} 풀이 리플레이 캔버스`}
+        />
+      ) : (
+        <VariantScratchpadCanvas
+          key="blank"
+          readOnly
+          disabled
+          strokes={visibleStrokes}
+          onChange={() => {}}
+          pages={replayPages}
+          ariaLabel={`${liveItemLabel(item)} 풀이 리플레이 캔버스`}
+        />
+      )}
 
       <div className="live-replay-controls">
         <div className="live-replay-transport">

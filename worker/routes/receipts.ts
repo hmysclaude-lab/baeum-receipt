@@ -22,6 +22,7 @@ import {
 import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
 import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
 import type { SheetItem } from '../../src/lib/sheet/types.ts';
+import { sheetItemsFromSnapshot } from '../../src/lib/sheet/item.ts';
 import { atiEnabled } from '../ati/config.ts';
 import { atiUnitOf, closeAtiLinkIfUnused, ensureAtiLink, loadAtiSettings } from '../ati/links.ts';
 import { loadAtiDashboardLookup, publicAtiInfo } from './ati.ts';
@@ -252,16 +253,46 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
 }
 
 /**
+ * What a receipt prints on its sheets, per pad slot: the snapshot through `pickStudentSafeSnapshot` (the same
+ * whitelist as the student's page), then `sheetItemsFromSnapshot`. Nothing the whitelist drops can reach a sheet.
+ * Used for the room's copy of the item and for the teacher's workspace answer, so both build it the same way.
+ */
+export function sheetItemsForReceiptRow(row: { snapshot?: unknown; serial_no?: unknown }): Partial<Record<LiveItemKey, SheetItem>> {
+  const safe = pickStudentSafeSnapshot(row.snapshot, typeof row.serial_no === 'string' ? row.serial_no : undefined);
+  return safe ? sheetItemsFromSnapshot(safe) : {};
+}
+
+/** The room's last reads, per receipt (contract 4.2-3: repeated proposals within 60 s cost no request). */
+const SHEET_ITEM_TTL_MS = 60_000;
+const SHEET_ITEM_CACHE_MAX = 256;
+const sheetItemReads = new Map<string, { at: number; items: Partial<Record<LiveItemKey, SheetItem>> }>();
+
+/**
  * What a receipt prints on the sheet of one pad slot, for the room (worker/live/receiptRoom.ts): the stored
- * snapshot through `pickStudentSafeSnapshot`, then `sheetItemFromSnapshot`.
+ * snapshot through `pickStudentSafeSnapshot`, then `sheetItemFromSnapshot` (`sheetItemsForReceiptRow`). The last
+ * read of each receipt is kept in memory for 60 s; a failed read is not kept.
  * null: the receipt has no such item. Throws when the row cannot be read.
  */
-// STUB(sheet): leaf 1.2.5 — final signature; reads nothing yet and answers "no such item".
 export async function loadSheetItemForReceipt(env: WorkerEnv, receiptId: string, slot: LiveItemKey): Promise<SheetItem | null> {
-  void env;
-  void receiptId;
-  void slot;
-  return null;
+  const now = Date.now();
+  const kept = sheetItemReads.get(receiptId);
+  if (kept && now >= kept.at && now - kept.at < SHEET_ITEM_TTL_MS) return kept.items[slot] ?? null;
+  if (!hasSupabaseConfig(env)) throw new Error('sheet item: receipt store not configured');
+  const res = await sbAdminFetch(env, `/rest/v1/receipts?id=eq.${encodeURIComponent(receiptId)}&select=serial_no,snapshot`);
+  if (!res.ok) throw new Error(`sheet item: receipt read ${res.status}`);
+  const rows = (await res.json()) as unknown;
+  if (!Array.isArray(rows)) throw new Error('sheet item: receipt read gave no list');
+  const row = rows[0] as { snapshot?: unknown; serial_no?: unknown } | undefined;
+  // A receipt that is gone has nothing to print: that is an answer, not a failed read.
+  const items = row && typeof row === 'object' ? sheetItemsForReceiptRow(row) : {};
+  sheetItemReads.delete(receiptId);
+  sheetItemReads.set(receiptId, { at: now, items });
+  while (sheetItemReads.size > SHEET_ITEM_CACHE_MAX) {
+    const oldest = sheetItemReads.keys().next().value;
+    if (oldest === undefined) break;
+    sheetItemReads.delete(oldest);
+  }
+  return items[slot] ?? null;
 }
 
 const PUBLIC_RECEIPT_HEADERS = {
@@ -473,14 +504,12 @@ export async function handleTeacherReceiptsRoute(
   if (!hasSupabaseConfig(env)) return jsonResponse({ error: 'Supabase 미연결 상태입니다.' }, 503);
 
   // Live solution pads: inbox, tickets, workspace (worker/routes/live.ts)
-  const liveRes = await handleTeacherLiveRoute(
-    request,
-    env,
-    user,
-    subpath,
+  const liveRes = await handleTeacherLiveRoute(request, env, user, subpath, {
     // Inbox rows gain 「탐구에서 보기」 addresses when the ATIMATH link is on (a no-op lookup otherwise).
-    subpath === '/submissions' ? { atiUrlFor: await loadAtiDashboardLookup(env, user.id) } : undefined,
-  );
+    ...(subpath === '/submissions' ? { atiUrlFor: await loadAtiDashboardLookup(env, user.id) } : {}),
+    // The workspace answer names what this receipt prints on each pad's sheet (contract 4.3, 5.2).
+    sheetItemsFor: sheetItemsForReceiptRow,
+  });
   if (liveRes) return liveRes;
 
   // POST /api/receipts — Create receipt snapshot + share token (allowlist-sanitized, server serial)
