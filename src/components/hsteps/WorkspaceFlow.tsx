@@ -287,6 +287,7 @@ export function WorkspaceFlow({
           core={core}
           studentCase={studentCase}
           photo={expressPhoto}
+          problemPhoto={scanPhoto}
           photoExpiresAt={expressPhotoExpiresAt}
           onPickImageFile={(f) => onPickPhoto('express', f)}
           onRecropImage={() => onRecropPhoto('express')}

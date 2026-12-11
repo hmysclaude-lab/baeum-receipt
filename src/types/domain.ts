@@ -382,6 +382,12 @@ export interface ReflectState {
    * Items already made are not touched; each item's own `points` is changed in the item editor.
    */
   includePoints?: boolean;
+  /**
+   * 「요청 사항」: what the teacher wants of the items 「AI 동형문항 만들기」 and 「배치 미리 만들기 (4종)」 make, in their
+   * own words (wording, situation, conditions, choices, figure, illustration). Kept per case as typed and sent with
+   * every generation as `teacherRequest`; the Worker cleans it and cuts it at 500. Empty or missing: nothing asked.
+   */
+  teacherRequest?: string;
   batchCount: number;
   items: ReconstructedItem[];
   selectedItemId: string | null;

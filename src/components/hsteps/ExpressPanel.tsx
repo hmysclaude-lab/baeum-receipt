@@ -46,6 +46,7 @@ export function ExpressPanel({
   studentCase,
   photo,
   photoExpiresAt,
+  problemPhoto,
   onPickImageFile,
   onRecropImage,
   onRemoveImage,
@@ -60,6 +61,8 @@ export function ExpressPanel({
   studentCase: StudentCase;
   photo: CroppedImageResult | null;
   photoExpiresAt?: string | null;
+  /** S's problem photo (the store's `scanPhoto`), shown above the problem when E's problem is the one taken from S. */
+  problemPhoto?: CroppedImageResult | null;
   onPickImageFile: (file: File) => void;
   onRecropImage: () => void;
   onRemoveImage: () => void;
@@ -118,6 +121,16 @@ export function ExpressPanel({
       },
     }));
   const ex = studentCase.express;
+  // The uploaded photo E's problem came from, shown as it is above what AI read: S's problem photo when the
+  // problem is S's (「Scan 핵심 문제 가져오기」), the solution photo when AI read the problem from it.
+  const problemSource = ((): { photo: CroppedImageResult; alt: string; note: string } | null => {
+    const mine = ex.problem.replace(/\s+/g, ' ').trim();
+    if (!mine) return null;
+    if (mine === (studentCase.scan.problem || '').replace(/\s+/g, ' ').trim()) {
+      return problemPhoto ? { photo: problemPhoto, alt: '핵심 문제 사진', note: 'S 단계에서 올린 사진' } : null;
+    }
+    return ex.problemOrigin === 'ai' && photo ? { photo, alt: '학생 풀이 사진', note: '이 풀이 사진에서 문제를 읽었어요' } : null;
+  })();
 
   const summarizeScanSignals = () => {
     if (!studentCase.scan.result) return '';
@@ -339,7 +352,15 @@ export function ExpressPanel({
             rows={3}
             editLabel={ex.problem.trim() ? '수정' : '입력'}
           />
-          <StageProblemCard slot="express" studentCase={studentCase} onUpdateCase={onUpdateCase} onToast={onToast} />
+          <StageProblemCard
+            slot="express"
+            studentCase={studentCase}
+            onUpdateCase={onUpdateCase}
+            onToast={onToast}
+            photo={problemSource?.photo}
+            photoAlt={problemSource?.alt}
+            photoNote={problemSource?.note}
+          />
           <div className="row" style={{ marginTop: 10 }}>
             <Button
               label="Scan 핵심 문제 가져오기"

@@ -1,0 +1,317 @@
+/*
+ * 「문항 수정하기」 (src/components/hsteps/ItemReviseDialog.tsx) and its button at the item card's top right
+ * (src/components/hsteps/ReflectPanel.tsx). Loaded with the dialog module, after the phone layouts
+ * (mobile-workspace.css), so the selectors here are written to win on their own specificity, not on order.
+ */
+
+/* ---------------------------------------------------------------- the card head */
+
+/*
+ * Wide cards: badges and title, then the mode switch, then 「문항 수정하기」 at the far right of the head.
+ * Narrower: the button stays at the top right beside the badges (the user's mark on the phone screenshot) and the
+ * mode switch takes the row below. The title column may shrink to nothing, so the head never overflows.
+ */
+.variant-active-card > .row.variant-card-head.variant-card-head--revise {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: 'meta switch revise';
+  align-items: center;
+  column-gap: var(--spacing-3, 12px);
+  row-gap: var(--spacing-2, 8px);
+}
+
+.variant-card-head--revise > .variant-card-meta {
+  grid-area: meta;
+  min-width: 0;
+}
+
+.variant-card-head--revise > .variant-mode-switch {
+  grid-area: switch;
+  min-width: 0;
+}
+
+/* On one row the switch gets room for both labels in bold (the selected one was cut to 「문제 풀기 · 연…」). */
+@media (min-width: 1100px) {
+  .variant-card-head--revise > .variant-mode-switch {
+    min-width: 17.5rem;
+  }
+}
+
+.variant-card-head--revise > .variant-card-revise {
+  grid-area: revise;
+  justify-self: end;
+  display: flex;
+}
+
+@media (max-width: 1099px) {
+  .variant-active-card > .row.variant-card-head.variant-card-head--revise {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'meta revise'
+      'switch switch';
+    align-items: start;
+  }
+
+  .variant-card-head--revise > .variant-mode-switch {
+    justify-self: stretch;
+  }
+}
+
+.hsteps-workspace .variant-card-head--revise > .variant-card-revise > button {
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- the dialog */
+
+.item-revise-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-4, 16px);
+}
+
+.item-revise-ask {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.item-revise-required {
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.item-revise-body textarea.item-revise-input {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+}
+
+.item-revise-body textarea.item-revise-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.item-revise-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+.item-revise-count {
+  margin-left: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.item-revise-field-error {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+/* The one-press requests on the left, 「수정안 만들기」 / 「다시 요청」 on the right of the same row. */
+.item-revise-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-3, 12px);
+  margin-top: var(--spacing-3, 12px);
+}
+
+.item-revise-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 20rem;
+  gap: var(--spacing-2, 8px);
+  min-width: 0;
+}
+
+.item-revise-run {
+  display: flex;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.item-revise-stale {
+  margin: 0;
+}
+
+.item-revise-changes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.item-revise-changes ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item-revise-changes li {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--accent-strong);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.item-revise-asked {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* Side by side on a wide dialog, one above the other on a narrow one (current first, as read). */
+.item-revise-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-3, 12px);
+  align-items: start;
+}
+
+.item-revise-compare.is-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.item-revise-side {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.item-revise-side.is-revision {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.item-revise-side-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 750;
+  color: var(--muted);
+}
+
+.item-revise-side.is-revision .item-revise-side-title {
+  color: var(--accent-strong);
+}
+
+.item-revise-side .item-revise-exam {
+  margin: 0;
+}
+
+/* 정답 / 해설 / 힌트 as label–value rows, the labels in one column as wide as the longest (「정답 · 바뀜」). */
+.item-revise-key {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 12px;
+  align-items: baseline;
+  margin: 10px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.item-revise-key > div {
+  display: contents;
+}
+
+.item-revise-key dt {
+  font-size: 13px;
+  font-weight: 750;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.item-revise-key .is-changed dt {
+  color: var(--accent-strong);
+}
+
+.item-revise-changed-tag {
+  font-weight: 650;
+}
+
+.item-revise-key dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.item-revise-steps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.item-revise-dialog .astryx-dialog-header {
+  padding: var(--spacing-4, 16px) var(--spacing-5, 20px) var(--spacing-3, 12px);
+}
+
+.item-revise-dialog .item-revise-foot {
+  justify-content: space-between;
+}
+
+.item-revise-receipt-note {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.item-revise-foot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--spacing-2, 8px);
+}
+
+@media (max-width: 759px) {
+  .item-revise-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * Phone (the dialog fills the screen): the note on top of the foot and the three buttons on one row, so the foot
+ * stays short and the item, the request and the two versions get the height.
+ */
+@media (max-width: 599px) {
+  .item-revise-run {
+    flex: 1 1 100%;
+  }
+
+  .item-revise-run > button {
+    width: 100%;
+  }
+
+  .item-revise-dialog .item-revise-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--spacing-2, 8px);
+  }
+
+  .item-revise-receipt-note {
+    flex: none;
+    font-size: 12.5px;
+    line-height: 1.45;
+  }
+
+  .item-revise-foot-actions {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+    width: 100%;
+  }
+
+  .item-revise-foot-actions > button {
+    width: 100%;
+  }
+}

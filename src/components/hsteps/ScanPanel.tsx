@@ -334,16 +334,21 @@ export function ScanPanel({
           rows={3}
           editLabel={scan.problem.trim() ? '수정' : '입력'}
         />
-        <StageProblemCard slot="scan" studentCase={studentCase} onUpdateCase={onUpdateCase} onToast={onToast} />
-        {photo && (
-          <div className="photo-thumb">
-            <img src={photo.url} alt="첨부한 핵심 문제" />
-            <div className="photo-thumb-acts">
+        {/* The uploaded photo first, as it is (press to see it large); under it what AI read from it. */}
+        <StageProblemCard
+          slot="scan"
+          studentCase={studentCase}
+          onUpdateCase={onUpdateCase}
+          onToast={onToast}
+          photo={photo}
+          photoAlt="핵심 문제 사진"
+          photoActions={
+            <>
               <Button label="다시 자르기" variant="secondary" size="lg" icon={<Scissors size={14} />} onClick={onRecropImage} />
               <Button label="삭제" variant="destructive" size="lg" onClick={onRemoveImage} />
-            </div>
-          </div>
-        )}
+            </>
+          }
+        />
         <div className="row photo-capture-actions">
           <input
             ref={cameraInputRef}

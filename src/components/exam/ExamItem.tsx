@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ExamBox, ExamPoints } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
-import { FigureView } from '../../lib/figure/FigureView.tsx';
+import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
 import { MathText } from '../MathText.tsx';
 
 /**
@@ -201,7 +201,7 @@ export function ExamItem({
       {box && box.items.length > 0 && <ExamBoxView box={box} />}
       {figure ? (
         <div className="exam-figure">
-          <FigureView figure={figure} presentation={figurePresentation} fallbackUrl="" caption="" alt={label ? `${label} 그림` : '문제 그림'} />
+          <BaeumFigureView figure={figure} presentation={figurePresentation} fallbackUrl="" caption="" alt={label ? `${label} 그림` : '문제 그림'} />
         </div>
       ) : words ? (
         <pre className="exam-figure-text">{words}</pre>

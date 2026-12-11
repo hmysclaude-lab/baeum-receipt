@@ -3,27 +3,13 @@
  * Real Cloudflare Workers (`workerd` via `wrangler dev --local`) runtime security & routing verifier.
  * Verifies every P0/P1 HTTP, auth, CSP, cache, and fail-closed contract against a live local Worker.
  */
-import { spawn } from 'node:child_process';
+import { startStack } from './local-stack/stack.mjs';
 
-const PORT = 8789;
-const BASE = `http://127.0.0.1:${PORT}`;
+const stack = await startStack();
+const BASE = stack.origin;
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
-}
-
-async function waitForHealth(timeoutMs = 25_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const r = await fetch(`${BASE}/api/health`);
-      if (r.ok) return await r.json();
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  throw new Error('Timed out waiting for local wrangler dev server on /api/health');
 }
 
 async function runChecks() {
@@ -165,25 +151,8 @@ async function runChecks() {
   console.log(`\nALL ${results.length} WORKERD SECURITY CHECKS PASSED!`);
 }
 
-const child = spawn(
-  'npx',
-  ['wrangler', 'dev', '--local', '--port', String(PORT), '--ip', '127.0.0.1'],
-  { stdio: ['ignore', 'pipe', 'pipe'] },
-);
-
-let stderrBuf = '';
-child.stderr.on('data', (chunk) => {
-  stderrBuf += chunk.toString();
-});
-
 try {
-  await waitForHealth();
   await runChecks();
-  child.kill('SIGTERM');
-  process.exit(0);
-} catch (err) {
-  console.error('\nWORKERD SECURITY VERIFICATION FAILED:', err);
-  if (stderrBuf) console.error('--- wrangler stderr ---\n', stderrBuf.slice(-1500));
-  child.kill('SIGTERM');
-  process.exit(1);
+} finally {
+  await stack.stop();
 }
