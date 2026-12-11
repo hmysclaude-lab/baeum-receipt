@@ -25,7 +25,7 @@ import { sheetItemHash } from '../../src/lib/sheet/item.ts';
 import type { VariantStroke } from '../../src/types/domain.ts';
 import { exchangeable, parseExStrokes, planInkMerge, toExStroke } from '../ati/inkMerge.ts';
 import { loadActiveCaseMetas } from '../routes/live.ts';
-import { loadSheetItemForReceipt } from '../routes/receipts.ts';
+import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts';
 
 /**
  * ReceiptRoom — one Durable Object per student case (`case:<caseId>`) or, for receipts without case notes,
@@ -115,6 +115,8 @@ function slotOf(ref: ReceiptRef, note: string): LiveItemKey | null {
 }
 
 export class ReceiptRoom {
+  // Only new R receipt writes wait for each other. Student operations and retention keep their normal paths.
+  private lastVariantIssue: Promise<void> = Promise.resolve();
   private loaded = false;
   private receipts = new Map<string, ReceiptRef>();
   private notes: Record<string, LiveItemState> = {};
@@ -140,6 +142,12 @@ export class ReceiptRoom {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/issue-variant' && request.method === 'POST') {
+      // The next lookup starts after the previous INSERT commits or fails, including across concurrent revocation.
+      const saved = this.lastVariantIssue.then(() => saveCaseVariant(request, this.env, this.state.storage));
+      this.lastVariantIssue = saved.then(() => undefined, () => undefined);
+      return saved;
+    }
     const metaHeader = request.headers.get('x-live-meta');
     if (!metaHeader) return new Response('missing meta', { status: 400 });
     let meta: LiveRoomMeta;

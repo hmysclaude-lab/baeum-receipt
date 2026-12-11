@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LiveRoomMeta, ServerMsg } from '../src/lib/live/protocol.ts';
 import { ReceiptRoom } from '../worker/live/receiptRoom.ts';
-import { buildRoomMeta, loadReceiptSiblings, roomName, type LiveReceiptRow } from '../worker/routes/live.ts';
+import { buildRoomMeta, callRoom, loadReceiptSiblings, roomName, type LiveReceiptRow } from '../worker/routes/live.ts';
 import type { WorkerEnv } from '../worker/env.ts';
+import { handlePublicReceiptRoute, handleTeacherReceiptsRoute, sheetItemsForReceiptRow } from '../worker/routes/receipts.ts';
+import { sheetItemHash } from '../src/lib/sheet/item.ts';
+import { makeBackend } from './helpers/fakeBackend.ts';
 
 /** 문항당 노트 1개 (decided 2026-12-10): one room per student case, receipts map their slots onto shared notes. */
 
@@ -44,6 +47,224 @@ describe('case note mapping', () => {
     expect(buildRoomMeta({ ...R1, id: 'x' }).notes?.reconstructed).toBe(n1); // same problem reissued → same note
     expect(buildRoomMeta(R2).notes?.reconstructed).not.toBe(n1);
     expect(buildRoomMeta({ ...S, live_scope: 'receipt' }).notes).toBeUndefined();
+  });
+});
+
+describe('issuing reconstructed notes by their printed item', () => {
+  const original = {
+    prompt: '그림의 두 길이를 비교하세요.',
+    box: { kind: 'conditions', items: ['AB = 3'] },
+    choices: [{ id: 'a', text: '같다' }, { id: 'b', text: '다르다' }],
+    figureText: '선분 AB 위의 점 P',
+  };
+  const revised = { ...original, box: { kind: 'conditions', items: ['AB = 5'] } };
+
+  function issuer() {
+    const backend = makeBackend({ ATI_LINK_ENABLED: '0' });
+    backend.sessionUser = {
+      id: TEACHER, email: 'teacher@example.com', email_confirmed_at: '2026-12-01T00:00:00Z',
+      app_metadata: { role: 'teacher', provider: 'google', providers: ['google'] },
+    };
+    backend.tables.cases.push({ id: CASE, teacher_id: TEACHER });
+    function post(variant: Record<string, unknown>, caseId = CASE) {
+      const request = new Request('https://example.com/api/receipts', {
+        method: 'POST', headers: { Authorization: 'Bearer token' },
+        body: JSON.stringify({ caseId, stage: 'reflect', memoEnabled: true,
+          snapshot: { stage: 'reflect', reconstructedItem: variant, variantNoteId: 'bad0bad0bad0bad0' } }),
+      });
+      return handleTeacherReceiptsRoute(request, backend.env, '');
+    }
+    async function issue(variant: Record<string, unknown>) {
+      const response = await post(variant);
+      expect(response.status).toBe(200);
+      const issued = await response.json() as { id: string; shareToken: string; snapshot: Record<string, unknown> };
+      expect(issued.snapshot).not.toHaveProperty('variantNoteId');
+      const dbRow = backend.tables.receipts.find((r) => r.id === issued.id) as unknown as LiveReceiptRow;
+      const note = buildRoomMeta(dbRow).notes?.reconstructed;
+      expect(note).toMatch(/^variant:[a-f0-9]{16}$/);
+      expect(note).not.toBe('variant:bad0bad0bad0bad0');
+      const meta = backend.rooms.get(`case:${CASE}`)?.storage.map.get(`r:${issued.id}`) as LiveRoomMeta;
+      expect(meta.notes?.reconstructed).toBe(note);
+      return { ...issued, note };
+    }
+    function addLegacy(variant: Record<string, unknown>) {
+      const legacy = row(crypto.randomUUID(), 'reflect', { reconstructedItem: variant });
+      backend.tables.receipts.push({ ...legacy, share_enabled: true });
+      return legacy;
+    }
+    return { backend, issue, post, addLegacy };
+  }
+
+  /** Hold a single SQL INSERT after note selection but before the row becomes visible to the following SELECT. */
+  function pauseFirstInsert() {
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<boolean>();
+    const mock = vi.mocked(globalThis.fetch);
+    const backendFetch = mock.getMockImplementation()!;
+    let first = true;
+    mock.mockImplementation(async (input, init) => {
+      if (first && new URL(String(input)).pathname === '/rest/v1/receipts' && init?.method === 'POST') {
+        first = false;
+        entered.resolve();
+        if (!(await released.promise)) throw new Error('simulated aborted INSERT');
+      }
+      return backendFetch(input, init);
+    });
+    return { entered: entered.promise, release: released.resolve };
+  }
+
+  it('splits box and figure changes, converges on concurrent identical issues and hides the mapping from students', async () => {
+    const { backend, issue } = issuer();
+    const [first, duplicate, changed] = await Promise.all([issue(original), issue(original), issue(revised)]);
+    expect(first.shareToken).not.toBe(duplicate.shareToken);
+    expect(first.note).toBe(duplicate.note);
+    expect(changed.note).not.toBe(first.note);
+    expect((await issue({ ...original, hint: '다시 읽기' })).note).toBe(first.note);
+    expect((await issue({ ...original, figureText: '선분 AC 위의 점 Q' })).note).not.toBe(first.note);
+    const res = await handlePublicReceiptRoute(new Request('https://example.com/'), backend.env, first.shareToken);
+    expect(res.status).toBe(200);
+    const publicReceipt = await res.json() as { snapshot: Record<string, unknown> };
+    expect(publicReceipt.snapshot).toMatchObject({ reconstructedItem: original });
+    expect(JSON.stringify(publicReceipt)).not.toMatch(/variantNoteId|variantSheetHash/);
+
+    const list = await handleTeacherReceiptsRoute(new Request('https://example.com/api/receipts', {
+      headers: { Authorization: 'Bearer token' },
+    }), backend.env, '');
+    expect(list.status).toBe(200);
+    const history = await list.json() as { items: Array<{ id: string; snapshot: Record<string, unknown> }> };
+    expect(history.items.find((r) => r.id === first.id)?.snapshot).toEqual(first.snapshot);
+    expect(JSON.stringify(history)).not.toMatch(/variantNoteId|variantSheetHash/);
+  });
+
+  it('reuses an identical legacy sheet and remembers the bridge after the original receipt is removed', async () => {
+    const { backend, issue, addLegacy } = issuer();
+    const legacy = addLegacy(original);
+    const oldNote = buildRoomMeta(legacy).notes?.reconstructed;
+    const [same, different] = await Promise.all([issue(original), issue(revised)]);
+    expect(same.note).toBe(oldNote);
+    expect(different.note).not.toBe(oldNote);
+    backend.tables.receipts = backend.tables.receipts.filter((r) => r.id !== legacy.id);
+    expect((await issue(original)).note).toBe(oldNote);
+    expect((await issue(revised)).note).toBe(different.note);
+  });
+
+  it('shares the legacy note for simultaneous first issues with equivalent printed stems', async () => {
+    const { issue, addLegacy } = issuer();
+    const legacy = addLegacy(original);
+    const old = buildRoomMeta(legacy).notes?.reconstructed;
+    const [same, padded] = await Promise.all([issue(original), issue({ ...original, prompt: `  ${original.prompt}  ` })]);
+    expect([same.note, padded.note]).toEqual([old, old]);
+  });
+
+  it('prioritizes the saved sheet mapping when a differently printed item previously adopted this spelling’s legacy note', async () => {
+    const { backend, issue, addLegacy } = issuer();
+    const whitespace = { ...original, prompt: ` ${original.prompt} ` };
+    const legacyA = addLegacy(original);
+    const legacyB = addLegacy({ ...revised, prompt: whitespace.prompt });
+    const keyForA = buildRoomMeta(legacyA).notes?.reconstructed;
+    const keyForB = buildRoomMeta(legacyB).notes?.reconstructed;
+    expect(keyForA).not.toBe(keyForB);
+    // The divergent mapping appears first in the receipt store.
+    expect((await issue(revised)).note).toBe(keyForB);
+    expect((await issue(original)).note).toBe(keyForA);
+    backend.tables.receipts = backend.tables.receipts.filter((r) => r.id !== legacyA.id && r.id !== legacyB.id);
+    expect((await issue(whitespace)).note).toBe(keyForA);
+  });
+
+  it.each([false, true])('serializes the actual INSERT through deletion of the last legacy receipt (changed = %s)', async (changed) => {
+    const { backend, issue, post, addLegacy } = issuer();
+    const legacy = addLegacy(original);
+    const oldNote = buildRoomMeta(legacy).notes!.reconstructed!;
+    await callRoom(backend.env, legacy, '/register', { method: 'POST' });
+
+    const hold = pauseFirstInsert();
+    const first = issue(original);
+    await hold.entered;
+    backend.tables.receipts = backend.tables.receipts.filter((r) => r.id !== legacy.id);
+    await callRoom(backend.env, legacy, '/purge', { method: 'POST' });
+    expect(backend.rooms.get(`case:${CASE}`)!.storage.map.size).toBe(0);
+    if (changed) addLegacy(revised); // Different print, same legacy ID: the second request would try to adopt it.
+
+    const room = backend.rooms.get(`case:${CASE}`)!.room;
+    const entered = Promise.withResolvers<void>();
+    const run = room.fetch.bind(room);
+    vi.spyOn(room, 'fetch').mockImplementation((request) => {
+      if (new URL(request.url).pathname === '/issue-variant') entered.resolve();
+      return run(request);
+    });
+    const next = issue(changed ? revised : original);
+    await entered.promise;
+    // A different case can finish while the first is still blocked. The waiting case hasn't re-read SQL.
+    const other = 'cccccccc-1111-4222-8333-555555555555';
+    backend.tables.cases.push({ id: other, teacher_id: TEACHER });
+    expect((await post(original, other)).status).toBe(200);
+    const exactReads = backend.requests.filter(({ url }) => {
+      const query = new URL(url).searchParams;
+      return query.get('case_id') === `eq.${CASE}` && query.has('snapshot->>variantSheetHash');
+    });
+    expect(exactReads).toHaveLength(1);
+    hold.release(true);
+    expect((await first).note).toBe(oldNote);
+    if (changed) expect((await next).note).not.toBe(oldNote);
+    else expect((await next).note).toBe(oldNote);
+  });
+
+  it('releases the case queue after an INSERT rejects and a retry reuses the one committed note', async () => {
+    const { backend, issue, post, addLegacy } = issuer();
+    const legacy = addLegacy(original);
+    const hold = pauseFirstInsert();
+    const failed = post(original);
+    await hold.entered;
+    const next = issue(original);
+    hold.release(false);
+    expect((await failed).status).toBe(503);
+    const successor = await next;
+    expect(successor.note).toBe(buildRoomMeta(legacy).notes?.reconstructed);
+    expect(backend.tables.receipts.filter((r) => r.id !== legacy.id)).toHaveLength(1);
+    expect((await issue(original)).note).toBe(successor.note);
+  });
+
+  it.each([false, true])('uses the frozen paper when the receipt that printed it is gone (revised = %s)', async (changed) => {
+    const { backend, issue, addLegacy } = issuer();
+    // The surviving legacy receipt still points at the old note. Its sibling that printed the paper is gone.
+    const survivor = addLegacy(changed ? revised : original);
+    const oldNote = buildRoomMeta(survivor).notes!.reconstructed!;
+    await callRoom(backend.env, survivor, '/register', { method: 'POST' });
+    const storage = backend.rooms.get(`case:${CASE}`)!.storage;
+    const oldSheet = sheetItemsForReceiptRow({ snapshot: { stage: 'reflect', reconstructedItem: original } }).reconstructed!;
+    const frozen = { v: 1, hash: sheetItemHash(oldSheet), item: oldSheet, layout: { h: 400, runs: [] } };
+    await storage.put(`sh:${oldNote}`, frozen);
+    await storage.put(`s:${oldNote}:previous`, { id: 'previous' });
+    const result = await issue(changed ? revised : original);
+    if (changed) expect(result.note).not.toBe(oldNote);
+    else expect(result.note).toBe(oldNote);
+    expect(storage.map.get(`sh:${oldNote}`)).toEqual(frozen);
+    expect(storage.map.get(`s:${oldNote}:previous`)).toEqual({ id: 'previous' });
+  });
+
+  it('does not issue a link if the legacy paper cannot be checked', async () => {
+    const { backend, post, addLegacy } = issuer();
+    addLegacy(original);
+    delete backend.env.RECEIPT_ROOM;
+    expect((await post(original)).status).toBe(503);
+    expect(backend.tables.receipts).toHaveLength(1);
+  });
+
+  it('leaves already-colliding legacy links intact and assigns separate new notes to both printed items', async () => {
+    const { issue, addLegacy } = issuer();
+    const a = addLegacy(original);
+    const b = addLegacy(revised);
+    const old = buildRoomMeta(a).notes?.reconstructed;
+    expect(buildRoomMeta(b).notes?.reconstructed).toBe(old);
+    const [one, two] = await Promise.all([issue(original), issue(revised)]);
+    expect(new Set([one.note, two.note, old]).size).toBe(3);
+  });
+
+  it('avoids adopting a legacy note when the bounded compatibility lookup cannot establish its content', async () => {
+    const { issue, addLegacy } = issuer();
+    for (let i = 0; i < 16; i++) addLegacy(original);
+    const other = addLegacy(revised);
+    expect((await issue(original)).note).not.toBe(buildRoomMeta(other).notes?.reconstructed);
   });
 });
 

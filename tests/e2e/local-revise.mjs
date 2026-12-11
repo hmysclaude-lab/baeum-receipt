@@ -12,6 +12,7 @@
  * `LOCAL REVISE CHECKS PASSED` only when every step passed and that number is 0. Exit code 0 or 1. Screenshots go
  * to .unlazy/baeum-sheet-20261211/reports/leaf-1.3-shots/.
  */
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -889,6 +890,103 @@ try {
     );
     check(stored.figure === null, 'the removed figure is still stored');
     return 'the revision, the replaced card and the saved item have no figure';
+  });
+
+  let originalReceipt;
+  let originalSnapshot;
+  let originalStroke;
+  let revisedReceipt;
+  const originalInk = [235, 315, 565, 345];
+  const revisedInkArea = [335, 405, 665, 435];
+  const studentFigures = (studentPage) =>
+    studentPage.locator(h.SELECTORS.padSection('reconstructed')).locator('.xs1 [data-sheet-part="fig"] img');
+  const readStrokes = async (receipt) =>
+    (await h.readWorkspace(stack, teacher.session, receipt.id)).state.items.reconstructed.strokes;
+
+  await step('the original QR prints the figure-free question and saves student ink', async () => {
+    originalReceipt = await h.issueReceipt(stack, page());
+    await h.closeReceiptDialog(page());
+    originalSnapshot = (await h.readPublicReceipt(stack, originalReceipt.shareToken)).snapshot;
+    check(!originalSnapshot.reconstructedItem.figure, 'the original receipt unexpectedly contains a figure');
+    const student = await h.newStudentContext(stack, browser, { outside: 'block' });
+    await h.openStudentReceipt(student.page, originalReceipt.shareUrl);
+    await h.waitForSheet(student.page);
+    check(await studentFigures(student.page).count() === 0, 'the original student paper has a figure');
+    await h.drawStroke(student.page, { points: [[250, 330], [550, 330]] });
+    const strokes = await until(() => readStrokes(originalReceipt), (saved) => saved.length === 1, 'original student ink was not saved');
+    [originalStroke] = strokes;
+    await student.context.close();
+    return 'original QR opened on a phone, one stroke saved';
+  });
+
+  await step('a figure-only revision opens as a new student paper with the revised figure and no prior ink', async () => {
+    reviseAnswer = revisionSix({ prompt: originalSnapshot.reconstructedItem.prompt });
+    await reviseButton().click();
+    await dialog().locator('textarea[name="reviseRequest"]').fill('발문과 선택지는 그대로 두고 두 원의 그림만 추가해 주세요.');
+    await dialog().getByRole('button', { name: /수정안 만들기|다시 요청/ }).click();
+    await dialog().locator('[data-revise-side="revision"] figure.ac-figure img').waitFor();
+    await dialog().getByRole('button', { name: '바꾸기', exact: true }).click();
+    await dialog().waitFor({ state: 'hidden' });
+    await cardFigure().locator('img').waitFor();
+    revisedReceipt = await h.issueReceipt(stack, page());
+    await h.closeReceiptDialog(page());
+    assert.notEqual(revisedReceipt.shareToken, originalReceipt.shareToken);
+    const revised = (await h.readPublicReceipt(stack, revisedReceipt.shareToken)).snapshot.reconstructedItem;
+    const withoutFigure = (item) => ({ ...item, figure: undefined, figurePresentation: undefined });
+    assert.deepEqual(withoutFigure(revised), withoutFigure(originalSnapshot.reconstructedItem), 'the test must change only the figure');
+    assert.deepEqual(revised.figure, ringFigure(6));
+    const student = await h.newStudentContext(stack, browser, { outside: 'block' });
+    await h.openStudentReceipt(student.page, revisedReceipt.shareUrl);
+    await h.waitForSheet(student.page);
+    assert.equal(await studentFigures(student.page).count(), 1, 'new QR printed the original figure-free sheet');
+    assert.deepEqual(await readStrokes(revisedReceipt), [], 'new QR inherited ink from the original version');
+    await h.drawStroke(student.page, { points: [[350, 420], [650, 420]] });
+    await until(() => readStrokes(revisedReceipt), (saved) => saved.length === 1, 'revised sheet ink was not saved');
+    await student.context.close();
+    return 'same prompt and choices, revised ring printed, separate ink saved';
+  });
+
+  await step('the old link retains its paper and ink, and reissuing the unchanged revision shares its note', async () => {
+    const old = await h.newStudentContext(stack, browser, { outside: 'block' });
+    await h.openStudentReceipt(old.page, originalReceipt.shareUrl);
+    await h.waitForSheet(old.page);
+    assert.equal(await studentFigures(old.page).count(), 0);
+    await h.waitForInk(old.page, { rect: originalInk });
+    assert.deepEqual((await h.readPublicReceipt(stack, originalReceipt.shareToken)).snapshot, originalSnapshot);
+    assert.deepEqual(await readStrokes(originalReceipt), [originalStroke]);
+    await old.context.close();
+    const same = await h.issueReceipt(stack, page());
+    await h.closeReceiptDialog(page());
+    assert.notEqual(same.shareToken, revisedReceipt.shareToken);
+    const revisedInk = await readStrokes(revisedReceipt);
+    assert.equal(revisedInk.length, 1);
+    assert.notEqual(revisedInk[0].id, originalStroke.id);
+    assert.deepEqual(await readStrokes(same), revisedInk);
+    const duplicate = await h.newStudentContext(stack, browser, { outside: 'block' });
+    await h.openStudentReceipt(duplicate.page, same.shareUrl);
+    await h.waitForSheet(duplicate.page);
+    assert.equal(await studentFigures(duplicate.page).count(), 1);
+    await h.waitForInk(duplicate.page, { rect: revisedInkArea });
+    await duplicate.context.close();
+    return 'old QR and identical reissue each showed their own stored ink in a fresh browser';
+  });
+
+  await step('simultaneous first issues of an identical sheet share student ink and a changed condition keeps its own note', async () => {
+    const item = h.variantItem({ prompt: '조건을 읽고 알맞은 답을 고르세요.', box: { kind: 'conditions', items: ['AB = 3'] } });
+    const issue = (variant) => h.issueReceiptByApi(stack, teacher.session, { item: variant, caseId: seeded.id });
+    const [first, second, different] = await Promise.all([
+      issue(item), issue(item), issue({ ...item, box: { kind: 'conditions', items: ['AB = 5'] } }),
+    ]);
+    assert.equal(new Set([first.shareToken, second.shareToken, different.shareToken]).size, 3);
+    const student = await h.newStudentContext(stack, browser, { outside: 'block' });
+    await h.openStudentReceipt(student.page, first.shareUrl);
+    await h.waitForSheet(student.page);
+    await h.drawStroke(student.page, { points: [[250, 330], [550, 330]] });
+    const strokes = await until(() => readStrokes(first), (saved) => saved.length === 1, 'first QR did not save ink');
+    assert.deepEqual(await readStrokes(second), strokes);
+    assert.deepEqual(await readStrokes(different), []);
+    await student.context.close();
+    return 'three parallel teacher requests, one mobile stroke visible to the identical QR only';
   });
 
   await step('no page errors', async () => {
