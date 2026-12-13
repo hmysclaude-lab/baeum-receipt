@@ -110,12 +110,12 @@ function FigureRequestField({
         rows={2}
         maxLength={REQUEST_MAX}
         value={value}
-        placeholder="예: 작은 원은 흰색으로 비우고 나머지만 색칠 / 반지름 표시를 왼쪽으로 / 주머니에서 공을 꺼내는 상황 일러스트로"
+        placeholder="예: 작은 원은 흰색으로 비우고 나머지만 색칠 / 반지름 표시를 왼쪽으로 / 두 학생이 반대 방향으로 출발하는 상황 일러스트로"
         aria-describedby={hintId}
         onChange={(e) => onChange(e.target.value)}
       />
       <p id={hintId} className="hint figure-request-hint">
-        <span>비워 두면 문항대로 도형이나 교과서 흑백 선화 일러스트를 그려요. 발문의 조건과 어긋나는 요청은 따르지 않아요. 200자까지 적을 수 있어요.</span>
+        <span>비워 두면 문항에 맞는 도형이나 맥락 이해용 교과서 흑백 선화 일러스트를 그려요(단순 장식·정답 노출 제외). 발문의 조건과 어긋나는 요청은 따르지 않아요. 200자까지 적을 수 있어요.</span>
         <span className="figure-request-count" aria-hidden="true">
           {value.length}/{REQUEST_MAX}
         </span>
@@ -421,7 +421,7 @@ export function VariantFigureTools({
         subtitle={cleanRequest(request) ? `요청: ${cleanRequest(request)}` : undefined}
         stageHint={
           runningIllustration
-            ? '수능·교과서 흑백 선화 스타일로 그리고, 문자·정답 노출과 상황 일치를 검수하고 있어요.'
+            ? '교과서 흑백 선화로 문제 맥락과 조건을 그리고, 단순 장식 여부와 미지수·정답 노출을 검수하고 있어요.'
             : '문항의 수치와 조건에 맞게 그리고, 길이·각도·좌표가 맞는지 검사하고 있어요. 통과하지 못하면 그 사유를 알려 드려요.'
         }
       />

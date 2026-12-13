@@ -10,8 +10,12 @@ import {
 } from '../src/lib/illustration/types.ts';
 import {
   buildIllustrationGenerationPrompt,
+  buildIllustrationReviewPrompt,
   detachFigureReference,
   EXPLICIT_ILLUSTRATION_REQUEST_RE,
+  guardIllustrationPlanAgainstAnswerLeak,
+  ILLUSTRATION_REVIEW_SYSTEM,
+  ILLUSTRATION_TOPIC_CUES,
 } from '../src/lib/illustration/style.ts';
 import { STYLE_REF_G3A11I_BASE64, STYLE_REF_G3A11I_MIME } from '../src/lib/illustration/styleRefAsset.ts';
 import { ReceiptTokenProvider } from '../src/lib/illustration/ReceiptTokenContext.tsx';
@@ -100,11 +104,21 @@ describe('illustration contracts & style reference asset', () => {
     expect(pub).not.toHaveProperty('source');
   });
 
-  it('builds A3 mixed-text prompts (strictly blank by default, minimal allowed numerals only when specified)', () => {
-    const blank = buildIllustrationGenerationPrompt('A cloth bag with 3 white balls and 2 solid black balls.');
+  it('builds pedagogical context-aid & spoiler-free generation and Vision QA review prompts', () => {
+    const blank = buildIllustrationGenerationPrompt('A student setting a drawn ball aside next to an opaque cloth bag.', {
+      comprehensionGoal: '비복원 추출(꺼낸 공을 다시 넣지 않음)과 주머니 안 미지 개수를 이해시킨다.',
+      mustShow: ['Student placing one drawn ball beside the bag', 'Opaque drawstring bag'],
+      mustHide: ['Unknown number of balls remaining inside the bag', 'Final probability value'],
+    });
+    expect(blank).toContain('math-problem-context-illustration');
     expect(blank).toContain('STYLE REFERENCE ONLY');
     expect(blank).toContain('#FFFFFF');
     expect(blank).toContain('STRICTLY NO letters, NO Korean (Hangul)');
+    expect(blank).toContain('Comprehension goal');
+    expect(blank).toContain('Condition anchors that MUST be clearly visible');
+    expect(blank).toContain('SPOILER-FREE CONCEALMENT');
+    expect(blank).toContain('Opaque drawstring bag');
+    expect(blank).toContain('Unknown number of balls remaining inside the bag');
 
     const withDigits = buildIllustrationGenerationPrompt('Five blank square cards laid in a row.', {
       allowedText: 'card digits 1, 2, 3, 4, 5',
@@ -113,6 +127,62 @@ describe('illustration contracts & style reference asset', () => {
     expect(withDigits).toContain('STRICTLY NO Korean (Hangul)');
     expect(withDigits).toContain('card digits 1, 2, 3, 4, 5');
     expect(withDigits).toContain('Remove shading inside cards');
+    expect(withDigits).toContain('Spoiler-free guard:');
+
+    expect(ILLUSTRATION_REVIEW_SYSTEM).toContain('정답·미지수 직간접 스포일러');
+    expect(ILLUSTRATION_REVIEW_SYSTEM).toContain('단순 장식·맥락 이해 기여 부족');
+    const review = buildIllustrationReviewPrompt({
+      stem: '호수 둘레를 두 학생이 같은 지점에서 반대 방향으로 동시에 출발한다.',
+      scene: 'Two Korean students at a lake path start point facing opposite directions.',
+      comprehensionGoal: '같은 지점에서 반대 방향으로 출발하는 상대 이동 구조를 파악한다.',
+      mustShow: ['Two students facing opposite directions at one start point'],
+      mustHide: ['Exact meeting point or distance ratio'],
+      answerCanonical: '12',
+    });
+    expect(review).toContain('[이해 목표');
+    expect(review).toContain('[반드시 보여줄 조건 앵커 (mustShow)]');
+    expect(review).toContain('[절대 드러내지 말아야 할 미지수·결과 스포일러 (mustHide)]');
+  });
+
+  it('triggers topic cues broadly across math contexts while excluding pure decorative word problems', () => {
+    const matchesCue = (s: string) => ILLUSTRATION_TOPIC_CUES.some((re) => re.test(s));
+    expect(matchesCue('두 학생이 호수 둘레를 같은 지점에서 반대 방향으로 출발한다.')).toBe(true);
+    expect(matchesCue('한쪽 벽면을 이용하여 직사각형 모양의 울타리를 치려고 한다.')).toBe(true);
+    expect(matchesCue('길이가 10cm인 테이프를 2cm씩 겹쳐 이어 붙일 때 전체 길이는?')).toBe(true);
+    expect(matchesCue('두 수도관 A, B로 빈 수조에 물을 채우려고 한다.')).toBe(true);
+    expect(matchesCue('주머니에서 공을 한 개 꺼내고 다시 넣지 않을 때 확률은?')).toBe(true);
+    expect(matchesCue('문구점에서 연필 3자루와 공책 2권을 샀더니 4500원이었다.')).toBe(false);
+    expect(matchesCue('현재 형의 나이는 동생의 나이의 2배이다.')).toBe(false);
+  });
+
+  it('deterministically strips unstated standalone answer leaks from illustrationPlan allowedText and alt', () => {
+    const leaked = {
+      needed: true,
+      required: false,
+      comprehensionGoal: '불투명 주머니에서 공을 꺼내는 상황 이해',
+      mustShow: ['불투명 주머니와 꺼내는 손'],
+      mustHide: ['주머니 속 흰 공 개수'],
+      scene: 'A student reaching into an opaque drawstring bag.',
+      allowedText: '7',
+      alt: '흰 공 7개가 들어 있는 주머니',
+    };
+    const guarded = guardIllustrationPlanAgainstAnswerLeak(
+      leaked,
+      '주머니에 흰 공 $x$개와 검은 공 $3$개가 들어 있다. $x$의 값은?',
+      '$7$',
+    );
+    expect(guarded.allowedText).toBeUndefined();
+    expect(guarded.alt).toBe('문제 상황을 나타낸 흑백 선화 삽화');
+    expect(guarded.mustHide?.some((h) => h.includes('7'))).toBe(true);
+
+    // Stated stem number (3) is NOT treated as an unstated leak
+    const safe = guardIllustrationPlanAgainstAnswerLeak(
+      { ...leaked, allowedText: '3', alt: '검은 공 3개와 불투명 주머니' },
+      '주머니에 흰 공 $x$개와 검은 공 $3$개가 들어 있다.',
+      '$3$',
+    );
+    expect(safe.allowedText).toBe('3');
+    expect(safe.alt).toBe('검은 공 3개와 불투명 주머니');
   });
 
   it('detaches leading figure references cleanly for text-complete fallback', () => {
@@ -126,21 +196,27 @@ describe('illustration contracts & style reference asset', () => {
     expect(EXPLICIT_ILLUSTRATION_REQUEST_RE.test('수능 스타일 일러스트 넣어 주세요')).toBe(true);
   });
 
-  it('validates illustrationPlan and sniffs PNG header dimensions', () => {
+  it('validates illustrationPlan (including pedagogical goal/mustShow/mustHide) and sniffs PNG header dimensions', () => {
     expect(sanitizeIllustrationPlan({ needed: false, scene: 'ignored' })).toBeNull();
     expect(
       sanitizeIllustrationPlan({
         needed: true,
         required: false,
-        scene: 'Two students standing at a table tennis table.',
+        comprehensionGoal: '두 학생이 같은 지점에서 반대 방향으로 출발하는 상황을 이해한다.',
+        mustShow: ['출발 지점에 선 두 학생', '반대 방향으로 몸을 돌린 자세', '출발 지점에 선 두 학생'],
+        mustHide: '최종 만남 지점과 거리 비율',
+        scene: 'Two Korean students at a park track starting line facing opposite directions.',
         allowedText: '',
-        alt: '탁구대 양쪽에 선 두 학생',
+        alt: '트랙 출발선에서 반대 방향을 향해 선 두 학생',
       }),
     ).toEqual({
       needed: true,
       required: false,
-      scene: 'Two students standing at a table tennis table.',
-      alt: '탁구대 양쪽에 선 두 학생',
+      comprehensionGoal: '두 학생이 같은 지점에서 반대 방향으로 출발하는 상황을 이해한다.',
+      mustShow: ['출발 지점에 선 두 학생', '반대 방향으로 몸을 돌린 자세'],
+      mustHide: ['최종 만남 지점과 거리 비율'],
+      scene: 'Two Korean students at a park track starting line facing opposite directions.',
+      alt: '트랙 출발선에서 반대 방향을 향해 선 두 학생',
     });
     expect(sniffImageDimensions(fakePngBytes(1536, 1024))).toEqual({
       mimeType: 'image/png',

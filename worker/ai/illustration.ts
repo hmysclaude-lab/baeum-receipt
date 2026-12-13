@@ -9,6 +9,7 @@ import {
 import {
   buildIllustrationGenerationPrompt,
   buildIllustrationReviewPrompt,
+  guardIllustrationPlanAgainstAnswerLeak,
   ILLUSTRATION_REVIEW_SYSTEM,
 } from '../../src/lib/illustration/style.ts';
 import { STYLE_REF_G3A11I_BASE64, STYLE_REF_G3A11I_MIME } from '../../src/lib/illustration/styleRefAsset.ts';
@@ -358,6 +359,9 @@ export async function reviewIllustration(
     stem: string;
     scene: string;
     allowedText?: string;
+    comprehensionGoal?: string;
+    mustShow?: readonly string[];
+    mustHide?: readonly string[];
     answerCanonical?: string;
     waitUntil?: (p: Promise<unknown>) => void;
   },
@@ -374,6 +378,9 @@ export async function reviewIllustration(
         stem: params.stem,
         scene: params.scene,
         allowedText: params.allowedText,
+        comprehensionGoal: params.comprehensionGoal,
+        mustShow: params.mustShow,
+        mustHide: params.mustHide,
         answerCanonical: params.answerCanonical,
       }),
       image: { base64, mimeType: params.mimeType },
@@ -419,11 +426,15 @@ export async function produceCloudIllustration(
   env: WorkerEnv,
   params: ProduceCloudIllustrationParams,
 ): Promise<ProduceCloudIllustrationResult> {
+  const safePlan = guardIllustrationPlanAgainstAnswerLeak(params.plan, params.stem, params.answerCanonical);
   let prevIssues: string[] = [];
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const promptText = buildIllustrationGenerationPrompt(params.plan.scene, {
-      allowedText: params.plan.allowedText,
+    const promptText = buildIllustrationGenerationPrompt(safePlan.scene, {
+      allowedText: safePlan.allowedText,
+      comprehensionGoal: safePlan.comprehensionGoal,
+      mustShow: safePlan.mustShow,
+      mustHide: safePlan.mustHide,
       issues: prevIssues.length ? prevIssues : undefined,
       teacherRequest: params.teacherRequest,
     });
@@ -439,8 +450,11 @@ export async function produceCloudIllustration(
       bytes: gen.bytes,
       mimeType: gen.mimeType,
       stem: params.stem,
-      scene: params.plan.scene,
-      allowedText: params.plan.allowedText,
+      scene: safePlan.scene,
+      allowedText: safePlan.allowedText,
+      comprehensionGoal: safePlan.comprehensionGoal,
+      mustShow: safePlan.mustShow,
+      mustHide: safePlan.mustHide,
       answerCanonical: params.answerCanonical,
       waitUntil: params.waitUntil,
     });
@@ -451,8 +465,8 @@ export async function produceCloudIllustration(
           teacherId: params.teacherId,
           caseId: params.caseId,
           bytes: gen.bytes,
-          alt: params.plan.alt,
-          prompt: params.plan.scene,
+          alt: safePlan.alt,
+          prompt: safePlan.scene,
           source: gen.source,
         });
         return {

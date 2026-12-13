@@ -34,11 +34,26 @@ export interface PublicItemIllustration {
   dataUrl?: string;
 }
 
-/** Authoring model's plan for generating a situation illustration instead of an ati-figure/1 math diagram. */
+/** Authoring model's plan for generating a comprehension-aid situation illustration instead of an ati-figure/1 math diagram. */
 export interface IllustrationPlan {
   needed: boolean;
   /** True only when the stem cannot be solved without seeing the picture; false means text-complete fallback is valid. */
   required: boolean;
+  /**
+   * Teacher/pipeline-only pedagogical goal (never exposed to student receipts):
+   * which specific condition, spatial constraint, motion/direction, or action mechanic this picture helps clarify.
+   */
+  comprehensionGoal?: string;
+  /**
+   * Teacher/pipeline-only positive condition anchors (1~4 items):
+   * concrete given conditions, actions, or prop placements that MUST be clearly readable in the illustration.
+   */
+  mustShow?: string[];
+  /**
+   * Teacher/pipeline-only spoiler-prevention list (1~4 items):
+   * unknowns, final solved states, countable unknown quantities, or answer-revealing visual ratios that MUST be concealed.
+   */
+  mustHide?: string[];
   /** English scene description (2~5 sentences) fed into GPT Image 2 or Gemini Image. */
   scene: string;
   /** Exact minimal numbers/symbols allowed inside the illustration (e.g. card numbers); empty means strictly no text. */
@@ -140,17 +155,41 @@ export function sanitizePublicIllustration(raw: unknown): PublicItemIllustration
   };
 }
 
+function cleanTextList(v: unknown, maxItems: number, maxLen: number): string[] {
+  if (typeof v === 'string') {
+    const single = cleanText(v, maxLen);
+    return single ? [single] : [];
+  }
+  if (!Array.isArray(v)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of v) {
+    const cleaned = cleanText(entry, maxLen);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 /** Validates an author model's illustrationPlan object. Returns null if not needed or empty. */
 export function sanitizeIllustrationPlan(raw: unknown): IllustrationPlan | null {
   if (!isRecord(raw)) return null;
   if (raw.needed === false) return null;
   const scene = cleanText(raw.scene, 1_400);
   if (!scene) return null;
+  const comprehensionGoal = cleanText(raw.comprehensionGoal, 280);
+  const mustShow = cleanTextList(raw.mustShow, 4, 180);
+  const mustHide = cleanTextList(raw.mustHide, 4, 180);
   const allowedText = cleanText(raw.allowedText, 120);
   const alt = cleanText(raw.alt, MAX_ILLUSTRATION_ALT_CHARS) || '문제 상황을 나타낸 흑백 선화 삽화';
   return {
     needed: true,
     required: raw.required === true,
+    ...(comprehensionGoal ? { comprehensionGoal } : {}),
+    ...(mustShow.length ? { mustShow } : {}),
+    ...(mustHide.length ? { mustHide } : {}),
     scene,
     ...(allowedText ? { allowedText } : {}),
     alt,

@@ -8,19 +8,52 @@ import { createWorkerClient, parseJob } from './client.mjs';
 import { ConfigError, loadConfig, readWorkerSecret, resolveConfig, TOOL_DIR, validateConfig } from './config.mjs';
 import { createLogger } from './log.mjs';
 import { runJob } from './pipeline.mjs';
-import { loadGuidelines } from './prompts.mjs';
-import { buildIllustrationGenerationPrompt, detachFigureReference, sanitizeIllustrationPlan } from './style.mjs';
+import { ILLUSTRATION_PLAN_SCHEMA, loadGuidelines } from './prompts.mjs';
+import {
+  buildIllustrationGenerationPrompt,
+  buildIllustrationReviewPrompt,
+  detachFigureReference,
+  ILLUSTRATION_REVIEW_SYSTEM,
+  ILLUSTRATION_TOPIC_CUES,
+  sanitizeIllustrationPlan,
+} from './style.mjs';
 import { answersLocallyEqual, cleanFigureSpec, lintExamItem, normalizeExamItem } from './validate.mjs';
 import { createImageState, parseArgs, runWorker } from './worker.mjs';
 
-test('style.mjs mirrors CSAT prompt structure and detaches leading figure reference cleanly', () => {
-  const prompt = buildIllustrationGenerationPrompt('Two Korean students drawing balls from a cloth bag with exactly 3 white balls and exactly 4 black balls.', {
+test('style.mjs mirrors pedagogical CSAT prompt structure, broad topic cues, and detaches leading figure reference cleanly', () => {
+  const prompt = buildIllustrationGenerationPrompt('A student setting one drawn ball beside an opaque cloth bag.', {
+    comprehensionGoal: '비복원 추출 동작과 미지 개수의 은닉을 이해시킨다.',
+    mustShow: ['Drawn ball placed beside the bag', 'Opaque closed cloth bag'],
+    mustHide: ['Unknown remaining ball count inside bag'],
     allowedText: '',
     issues: ['Remove stray letter A'],
   });
+  assert.match(prompt, /math-problem-context-illustration/);
   assert.match(prompt, /g3A_11i\.png/);
+  assert.match(prompt, /Comprehension goal/);
+  assert.match(prompt, /Condition anchors that MUST be clearly visible/);
+  assert.match(prompt, /SPOILER-FREE CONCEALMENT/);
   assert.match(prompt, /STRICTLY NO letters, NO Korean/);
   assert.match(prompt, /Remove stray letter A/);
+
+  const review = buildIllustrationReviewPrompt({
+    stem: '한쪽 벽면을 이용해 울타리를 친다.',
+    scene: 'A student setting up a three-sided fence against a straight garden wall.',
+    comprehensionGoal: '벽면 한쪽에는 울타리가 필요 없다는 공간 제약을 이해시킨다.',
+    mustShow: ['Straight wall forming one side of the rectangular enclosure'],
+    mustHide: ['Maximum area dimensions or optimal ratio'],
+    answerCanonical: '50',
+  });
+  assert.match(ILLUSTRATION_REVIEW_SYSTEM, /단순 장식·맥락 이해 기여 부족/);
+  assert.match(review, /\[이해 목표/);
+  assert.match(review, /\[반드시 보여줄 조건 앵커 \(mustShow\)\]/);
+  assert.match(review, /\[절대 드러내지 말아야 할 미지수·결과 스포일러 \(mustHide\)\]/);
+  assert.ok(ILLUSTRATION_PLAN_SCHEMA.anyOf[0].required.includes('comprehensionGoal'));
+  assert.ok(ILLUSTRATION_PLAN_SCHEMA.anyOf[0].required.includes('mustShow'));
+  assert.ok(ILLUSTRATION_PLAN_SCHEMA.anyOf[0].required.includes('mustHide'));
+
+  assert.equal(ILLUSTRATION_TOPIC_CUES.some(re => re.test('두 학생이 호수 둘레를 반대 방향으로 출발한다.')), true);
+  assert.equal(ILLUSTRATION_TOPIC_CUES.some(re => re.test('문구점에서 연필 3자루와 지우개 2개를 샀다.')), false);
 
   const withDigits = buildIllustrationGenerationPrompt('Five cards on a desk.', { allowedText: 'card digits 1, 2, 3, 4, 5' });
   assert.match(withDigits, /ONLY draw the minimal numerals\/marks explicitly required by the scene \(card digits 1, 2, 3, 4, 5\)/);
@@ -57,6 +90,9 @@ test('validate.mjs normalizes examItemJson, sorts numeric choices ascending, and
     illustrationPlan: {
       needed: true,
       required: false,
+      comprehensionGoal: '꺼낸 공을 다시 넣지 않는 비복원 추출 상황을 이해시킨다.',
+      mustShow: ['주머니 옆에 꺼내 놓은 첫 번째 공', '주머니 속 흰 공과 검은 공의 구분'],
+      mustHide: ['최종 확률 계산 결과', '수형도'],
       scene: 'Two Korean middle school students beside a desk with an open cloth pouch showing exactly 3 white balls and exactly 5 solid black balls.',
       allowedText: '',
       alt: '주머니 속 흰 공 3개와 검은 공 5개를 보고 있는 두 학생',
@@ -76,7 +112,16 @@ test('validate.mjs normalizes examItemJson, sorts numeric choices ascending, and
   assert.equal(item.answer.choiceId, '1');
   assert.equal(item.answer.canonical, '$\\frac{3}{28}$');
   assert.ok(illustrationPlan && illustrationPlan.needed === true && illustrationPlan.required === false);
+  assert.equal(illustrationPlan.comprehensionGoal, '꺼낸 공을 다시 넣지 않는 비복원 추출 상황을 이해시킨다.');
+  assert.deepEqual(illustrationPlan.mustShow, ['주머니 옆에 꺼내 놓은 첫 번째 공', '주머니 속 흰 공과 검은 공의 구분']);
+  assert.deepEqual(illustrationPlan.mustHide, ['최종 확률 계산 결과', '수형도']);
   assert.deepEqual(lintExamItem(item, { illustrationPlan }), []);
+  // AllowedText leaking an unstated standalone answer number must be caught by lintExamItem
+  const leakedLint = lintExamItem(
+    { ...item, prompt: '주머니에 흰 공 $x$개와 검은 공 $3$개가 있다. $x$의 값은?', responseKind: 'math-input', choices: [], answer: { choiceId: '', canonical: '$7$', acceptable: ['7'] } },
+    { requireFiveChoices: false, illustrationPlan: { ...illustrationPlan, allowedText: '7' } },
+  );
+  assert.ok(leakedLint.some(msg => msg.includes('allowedText')));
   assert.equal(answersLocallyEqual('\\frac{3}{28}', '3/28'), true);
 });
 
@@ -162,6 +207,9 @@ test('pipeline.mjs runs full reconstruct -> verify -> illustration -> vision QA 
     illustrationPlan: {
       needed: true,
       required: false,
+      comprehensionGoal: '꺼낸 공을 다시 넣지 않고 차례로 두 번 뽑는 비복원 추출 규칙을 이해시킨다.',
+      mustShow: ['Student setting the first drawn ball aside instead of returning it', 'Cloth bag with 2 white and 3 black balls'],
+      mustHide: ['Final probability 1/10', 'Tree diagram'],
       scene: 'A cloth bag open on a classroom table with exactly 2 white balls and exactly 3 solid black balls clearly separated.',
       allowedText: '',
       alt: '흰 공 2개와 검은 공 3개가 들어 있는 주머니',
@@ -170,7 +218,9 @@ test('pipeline.mjs runs full reconstruct -> verify -> illustration -> vision QA 
 
   let reviewCalls = 0;
   let imageCalls = 0;
-  const stubRun = async (cmd, args) => {
+  const capturedImagePrompts = [];
+  const capturedReviewPrompts = [];
+  const stubRun = async (cmd, args, opts) => {
     if (cmd === cfg.claudeBin) {
       const schemaIdx = args.indexOf('--json-schema');
       const schema = JSON.parse(args[schemaIdx + 1]);
@@ -190,6 +240,7 @@ test('pipeline.mjs runs full reconstruct -> verify -> illustration -> vision QA 
       }
       if (schema.required.includes('ok')) {
         reviewCalls++;
+        capturedReviewPrompts.push(String(opts?.input ?? ''));
         // First vision pass rejects, second pass approves (tests A4 max 1 retry!)
         const verdict = reviewCalls === 1 ? { ok: false, issues: ['Draw exact count of 2 white balls'] } : { ok: true, issues: [] };
         return { code: 0, stdout: JSON.stringify({ structured_output: verdict }), stderr: '', timedOut: false, aborted: false };
@@ -198,6 +249,8 @@ test('pipeline.mjs runs full reconstruct -> verify -> illustration -> vision QA 
     if (cmd === cfg.image.python) {
       imageCalls++;
       const outIdx = args.indexOf('--output');
+      const promptIdx = args.indexOf('--prompt');
+      if (promptIdx >= 0) capturedImagePrompts.push(args[promptIdx + 1] ?? '');
       // Verify --image g3A_11i.png was passed!
       assert.ok(args.includes('--image'));
       writeFileSync(args[outIdx + 1], Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
@@ -240,6 +293,10 @@ test('pipeline.mjs runs full reconstruct -> verify -> illustration -> vision QA 
 
     assert.equal(imageCalls, 2);
     assert.equal(reviewCalls, 2);
+    assert.match(capturedImagePrompts[0], /Comprehension goal/);
+    assert.match(capturedImagePrompts[0], /SPOILER-FREE CONCEALMENT/);
+    assert.match(capturedReviewPrompts[0], /\[이해 목표/);
+    assert.match(capturedReviewPrompts[0], /\[절대 드러내지 말아야 할 미지수·결과 스포일러/);
     assert.equal(uploadedCalls.length, 1);
     assert.equal(res.model, 'local:claude-opus-5-5+gptimage2');
     assert.equal(res.result.items[0].illustration.id, '11111111-1111-4111-8111-111111111111');

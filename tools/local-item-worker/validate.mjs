@@ -895,6 +895,9 @@ export function lintExamItem(item, { requireFiveChoices = true, illustrationPlan
       if (illustrationPlan?.alt && numbersIn(illustrationPlan.alt).has(ansNum)) {
         issues.push(`illustrationPlan.alt에 정답 수치(${ansNum})가 노출되었습니다.`);
       }
+      if (illustrationPlan?.allowedText && numbersIn(illustrationPlan.allowedText).has(ansNum)) {
+        issues.push(`illustrationPlan.allowedText에 정답 수치(${ansNum})가 노출되었습니다.`);
+      }
     }
   }
 

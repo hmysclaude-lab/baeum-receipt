@@ -39,6 +39,7 @@ import {
   buildIllustrationGenerationPrompt,
   detachFigureReference,
   FIGURE_REFERENCE_RE,
+  guardIllustrationPlanAgainstAnswerLeak,
   sanitizeIllustrationPlan,
 } from './style.mjs';
 import {
@@ -293,6 +294,9 @@ export async function runJob(context) {
         stem,
         scene: plan.scene,
         allowedText: plan.allowedText,
+        comprehensionGoal: plan.comprehensionGoal,
+        mustShow: plan.mustShow,
+        mustHide: plan.mustHide,
         answerCanonical,
         file,
       }),
@@ -311,8 +315,9 @@ export async function runJob(context) {
    *   { status: 'rejected', plan, issues, attempts }
    */
   const produceIllustration = async ({ stem, answerCanonical, plan, caseId, teacherRequest = '', itemIndex = 0 }) => {
-    const cleanPlan = sanitizeIllustrationPlan(plan);
-    if (!cleanPlan) return { status: 'none', attempts: [] };
+    const rawCleanPlan = sanitizeIllustrationPlan(plan);
+    if (!rawCleanPlan) return { status: 'none', attempts: [] };
+    const cleanPlan = guardIllustrationPlanAgainstAnswerLeak(rawCleanPlan, stem, answerCanonical);
     cleanPlan.alt = cleanAlt(cleanPlan.alt);
 
     if (!imageState.available()) {
@@ -332,6 +337,9 @@ export async function runJob(context) {
 
       const fullPrompt = buildIllustrationGenerationPrompt(cleanPlan.scene, {
         allowedText: cleanPlan.allowedText,
+        comprehensionGoal: cleanPlan.comprehensionGoal,
+        mustShow: cleanPlan.mustShow,
+        mustHide: cleanPlan.mustHide,
         issues,
         teacherRequest,
       });

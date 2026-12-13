@@ -79,8 +79,8 @@
 | 평면도형(삼각형·사각형·원·부채꼴·닮음·합동·피타고라스·각도·넓이) | `figure` (`ati-figure/1`) **전용**, `illustrationPlan: null` | 정확한 좌표·길이·각도·비율은 구조화 도판으로만 그려야 한다. 생성 이미지는 도형 수치가 부정확하다. |
 | 좌표평면·함수 그래프(일차·이차·분수·무리·삼각함수, 교점, 절편, 색칠 영역) | `figure` (`ati-figure/1`) **전용**, `illustrationPlan: null` | 축·눈금·함수식은 `ati-figure/1` 그래프만 정확하다. |
 | 평면으로 둘러싸인 입체(직육면체·정육면체·각기둥·각뿔·단면 겨냥도) | `figure` (`ati-figure/1`) **전용**, `illustrationPlan: null` | `kind: "geometry"` 겨냥도로 모서리·점선 정확 표현. |
-| **생활·확률·곡면 입체 상황**: 주머니 공 뽑기, 제비뽑기, 주사위·동전·카드·바둑돌·과녁, 교실·운동장·상점·길·학생 등장 상황, **원기둥·원뿔·구·물 붓는 그릇·유리병**, 또는 **교사가 삽화/일러스트를 명시 요청**한 경우 | `figure: null` + **`illustrationPlan`** (`needed: true`) | `ati-figure/1`로 그릴 수 없는 실생활·인물·확률·곡면 입체 장면을 한국 수능 교과서 흑백 선화 삽화로 그려 이해를 돕는다. |
-| 순수 식 계산·방정식·부등식·수의 성질·물건 없는 단순 문자 나열 | `figure: null`, `illustrationPlan: null` | 장식용 그림 금지(단, 교사가 명시 요청한 경우 제외). |
+| **맥락 이해 보조가 필요한 실생활·물리·시행 상황**(확률에 국한하지 않음): 거리·속력(반대/같은 방향 출발, 트랙·호수, 터널·다리 통과, 강물 배), 일률·혼합물·곡면 입체(수도관·물 붓기·수조·비커·원기둥/원뿔/구), 공간 제약·측량·배치(벽면 울타리, 그림자·사다리, 겹쳐 잇기, 종이접기, 계단·시소·성냥개비·타일 규칙), 확률·경우의 수 시행(비복원/복원 주머니·제비뽑기·주사위·동전·카드·원탁·과녁), 또는 **교사가 삽화/일러스트를 명시 요청**한 경우 | `figure: null` + **`illustrationPlan`** (`needed: true`) | `ati-figure/1`로 그릴 수 없는 상황의 **물리적 구조·동작·제약**을 친근한 한국 교과서 흑백 선화로 시각화해 학생의 발문 이해와 식 세우기를 돕는다(정답·미지수 스포일러 금지). |
+| 순수 식 계산·방정식·부등식·수의 성질, 또는 **단순 단가·나이·개수 사칙연산처럼 그림이 맥락 이해에 기여하지 않는 실생활 문항** | `figure: null`, `illustrationPlan: null` | **단순 꾸밈·장식용 삽화 금지**(단, 교사가 명시 요청한 경우 제외). |
 
 ### 7-1. `ati-figure/1` 도판 규칙 (`figure`)
 - `figure`는 `{ schemaVersion: "ati-figure/1", kind, caption, axes, points, functions, items, checks }`.
@@ -95,17 +95,29 @@
 - 예시(삼각형): `{"schemaVersion":"ati-figure/1","kind":"geometry","caption":"삼각형 ABC에서 AB=5, BC=8, 각 B=60°이고 AC=x","axes":{"xMin":0,"xMax":0,"yMin":0,"yMax":0,"xStep":0,"yStep":0,"xName":"","yName":"","equal":false,"grid":false},"points":[{"name":"B","rule":"xy","refs":[],"values":[0,0],"mark":"none","label":"B"},{"name":"C","rule":"xy","refs":[],"values":[8,0],"mark":"none","label":"C"},{"name":"A","rule":"polar","refs":["B"],"values":[5,60],"mark":"none","label":"A"}],"functions":[],"items":[{"type":"polygon","refs":["A","B","C"],"values":[],"text":"","style":"solid"},{"type":"angle","refs":["C","B","A"],"values":[1],"text":"60°","style":"solid"},{"type":"length","refs":["A","B"],"values":[],"text":"5","style":"solid"},{"type":"length","refs":["B","C"],"values":[],"text":"8","style":"solid"},{"type":"length","refs":["A","C"],"values":[],"text":"x","style":"solid"}],"checks":[{"type":"len","refs":["A","B"],"values":[5]},{"type":"len","refs":["B","C"],"values":[8]},{"type":"angle","refs":["C","B","A"],"values":[60]}]}`
 - 예시(포물선): `{"schemaVersion":"ati-figure/1","kind":"graph","caption":"이차함수 y=x^2-4x+3의 그래프와 점 A, B, C","axes":{"xMin":-1,"xMax":5,"yMin":-2,"yMax":5,"xStep":1,"yStep":1,"xName":"x","yName":"y","equal":false,"grid":false},"points":[{"name":"A","rule":"on-graph","refs":["f"],"values":[1],"mark":"dot","label":"A"},{"name":"B","rule":"on-graph","refs":["f"],"values":[3],"mark":"dot","label":"B"},{"name":"C","rule":"on-graph","refs":["f"],"values":[4],"mark":"dot","label":"C"}],"functions":[{"name":"f","expr":"x^2-4*x+3","min":0,"max":0,"style":"solid","label":"y=x^2-4x+3"}],"items":[{"type":"curve","refs":["f"],"values":[],"text":"","style":"solid"},{"type":"vguide","refs":["C"],"values":[],"text":"4","style":"dashed"},{"type":"hguide","refs":["C"],"values":[],"text":"3","style":"dashed"}],"checks":[{"type":"ongraph","refs":["f","A","B","C"],"values":[]}]}`
 
-### 7-2. 상황 삽화 규칙 (`illustrationPlan`) — 한국 수능 흑백 교과서 선화
-- `illustrationPlan`: `{ needed: true, required: false, scene, allowedText, alt }`.
+### 7-2. 맥락 이해용 상황 삽화 규칙 (`illustrationPlan`) — 한국 수능 흑백 교과서 선화
+- `illustrationPlan`: `{ needed: true, required: false, comprehensionGoal, mustShow, mustHide, scene, allowedText, alt }`.
+- **핵심 원칙 (그냥 예쁜 그림 금지 · 스포일러 금지)**:
+  1. **맥락 이해 기여 게이트**: 그림이 발문의 공간 구조·이동 방향·시행 절차(복원/비복원)·물리적 제약(한쪽 벽면, 겹침, 용기 모양, 그림자 각도 등)을 학생 머릿속에 바로 세워 주는 데 실질적으로 도움이 될 때만 `illustrationPlan`을 작성한다. 단순 가격·나이·개수 사칙연산처럼 그림이 식 세우기에 기여하지 않으면 `illustrationPlan: null`로 생략한다.
+  2. **친근한 교과서 톤 + 조건 앵커 1~2개**: 한국 교과서 흑백 선화의 자연스러운 학생 인물·생활감은 살리되, 웃기만 하는 장식 장면이나 무관한 교실 배경 대신 **발문의 핵심 조건 1~2개가 동작과 소품 배치로 즉시 읽히도록** 화면의 중심을 잡는다.
+  3. **엄격한 미지수·결과 비노출(Spoiler-Free)**:
+     - 구해야 하는 대상이 개수이면(예: 흰 공 $x$개) 불투명 주머니·닫힌 상자·손으로 가려 **눈으로 셀 수 없게** 한다.
+     - 거리·속력·만남·최적화·일률 문항은 **출발 위치·이동 방향·유입/유출·초기/진행 직전 규칙**만 보여 주고, 최종 만남 지점·정확한 비율·최종 수위·완성 결과는 그리지 않는다.
+     - **과도한 생략 금지(구조는 분명히 표현)**: 최적 비율·미지 길이 스포일러를 피하더라도 핵심 공간 구조 자체(예: 벽면 한쪽을 제외한 **ㄷ자 3면 울타리**, 겹쳐 이어 붙인 테이프, 그림자와 물체의 위치 관계)를 돌돌 말린 재료처럼 숨기지 말고, 눈대중 답이 드러나지 않는 **중립적 비율의 배치**로 핵심 제약이 한눈에 읽히게 그린다.
+     - 수형도, 모든 경우 나열, 방정식, 당첨 결과 등 풀이·정답 힌트는 절대 금지.
+- **구조화 설계 3필드** (먼저 채운 뒤 `scene`을 작성):
+  - `comprehensionGoal` (1문장): 이 삽화로 학생이 직관적으로 이해해야 할 핵심 상황·조건.
+  - `mustShow` (1~3개): 동작·배치·소품으로 반드시 보여 줄 주어진 조건 앵커(예: `"꺼낸 공을 주머니에 다시 넣지 않고 책상 옆에 내려놓는 손동작"`, `"두 학생이 같은 지점에서 반대 방향으로 출발하려는 자세와 방향 화살표 없이 몸의 방향"`).
+  - `mustHide` (1~3개): 스포일러 방지를 위해 숨기거나 그리지 말아야 할 요소(예: `"주머니 안 미지 개수"`, `"두 사람이 만나는 최종 지점과 거리 비율"`, `"최종 채워진 물 높이"`).
 - **흑백 소재 원칙**: 시험지는 흑백이다. 두 집단을 구분할 때 빨간 공/파란 공 대신 **"흰 공과 검은 공"**, **"흰 바둑돌과 검은 바둑돌"**처럼 흑백으로 명쾌하게 구별되는 소재를 고른다. 색 이름을 꼭 유지해야 하면 발문에 `"그림에서 색칠한 공이 파란 공이다"`처럼 대응을 명시한다.
 - **A3 혼합 문자 정책 (`allowedText`)**:
-  - 그림 안에 **한글, 브랜드 로고, 워터마크, 가격표, 간판 글자, 정답 힌트는 절대 금지**.
+  - 그림 안에 **한글, 브랜드 로고, 워터마크, 가격표, 간판 글자, 수식·방정식, 정답 힌트는 절대 금지**.
   - 발문이 요구하는 최소한의 숫자·점(예: 카드에 적힌 숫자 `"1, 2, 3, 4, 5"`, 주사위 눈 `"die pips 1 to 6"`)만 `allowedText`에 정확히 적는다.
   - 그림 안에 글자나 숫자가 필요 없으면 `allowedText`는 반드시 빈 문자열 `""`.
 - **`scene` (영어 2~5문장)**:
-  - 물건의 종류·배치·**정확한 개수**(`"exactly 3 white balls and exactly 4 solid black balls, clearly separated and unobstructed"`)를 구체적으로 적는다.
-  - 학생·인물이 등장하면 1~2명의 한국 중·고등학생(단정한 무무늬 교복/체육복, 자연스러운 손과 자세, 4~5cm 폭으로 축소해도 선명한 단순 구도).
-  - 정답이나 풀이 중간 과정(수형도, 모든 경우 나열)은 절대 그리지 않는다.
+  - `mustShow`를 화면 주인공으로 배치하고 `mustHide`는 의도적으로 가린(불투명 용기, 시행 직전 동작 등) 구체적 영어 장면 묘사를 적는다.
+  - 발문에 **주어진 확정 개수**가 조건의 핵심일 때만 `"exactly 3 white balls and exactly 4 solid black balls, clearly separated and unobstructed"`처럼 정확히 명시한다(구해야 하는 미지수 개수는 절대 세어지게 쓰지 않는다).
+  - 학생·인물이 자연스럽게 어울리는 상황이면 1~2명의 한국 중·고등학생(단정한 무무늬 교복/체육복, 과제에 집중한 자연스러운 표정과 손동작, 무관한 배경 제거, 4~5cm 폭으로 축소해도 조건이 선명한 단순 구도).
 - **`required`**: 발문 글만으로 풀 수 있으면 반드시 `false`(기본). 그림을 보지 않으면 절대 풀 수 없는 경우에만 `true`.
-- **`alt`**: 학생 화면용 한국어 대체 텍스트(1~2문장, 300자 이내, 정답 비노출).
+- **`alt`**: 학생 화면용 한국어 대체 텍스트(1~2문장, 300자 이내, 정답·미지수 비노출).
 - `drawMode`가 `"figure"`로 강제되면 `illustrationPlan: null`. `drawMode`가 `"illustration"`로 강제되면 `figure: null`이고 `illustrationPlan.needed: true`로 작성한다.

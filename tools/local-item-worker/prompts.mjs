@@ -135,10 +135,13 @@ export const ILLUSTRATION_PLAN_SCHEMA = Object.freeze({
     {
       type: 'object',
       additionalProperties: false,
-      required: ['needed', 'required', 'scene', 'allowedText', 'alt'],
+      required: ['needed', 'required', 'comprehensionGoal', 'mustShow', 'mustHide', 'scene', 'allowedText', 'alt'],
       properties: {
         needed: bool,
         required: bool,
+        comprehensionGoal: str,
+        mustShow: strings,
+        mustHide: strings,
         scene: str,
         allowedText: str,
         alt: str,
@@ -280,20 +283,20 @@ function visualHintLine({ drawMode = 'auto', teacherRequest = '', text = '', has
     return 'visualMode: "figure" — 구조화 수학 도판(ati-figure/1)만 사용하고 illustrationPlan은 반드시 null로 둔다.';
   }
   if (drawMode === 'illustration') {
-    return 'visualMode: "illustration" — figure는 반드시 null로 두고, 수능 흑백 교과서 선화 삽화를 위한 illustrationPlan(needed: true)을 반드시 작성한다.';
+    return 'visualMode: "illustration" — figure는 반드시 null로 두고, 발문 맥락·조건 이해를 돕고 미지수·정답을 가린 수능 흑백 교과서 선화 삽화(illustrationPlan: needed=true, comprehensionGoal·mustShow·mustHide 포함)를 반드시 작성한다.';
   }
   const reqExplicit = EXPLICIT_ILLUSTRATION_REQUEST_RE.test(teacherRequest);
   const topicCue = ILLUSTRATION_TOPIC_CUES.some(re => re.test(text));
   if (reqExplicit) {
-    return 'visualMode: "auto" (교사가 삽화/일러스트를 요청함) — 평면도형·좌표그래프가 아니라면 figure=null, illustrationPlan.needed=true로 작성한다.';
+    return 'visualMode: "auto" (교사가 삽화/일러스트를 요청함) — 평면도형·좌표그래프가 아니라면 figure=null, 맥락 이해 중심의 illustrationPlan(needed: true, comprehensionGoal·mustShow·mustHide 포함)을 작성한다.';
   }
   if (!hasOriginalFigure && topicCue) {
-    return 'visualMode: "auto" (확률·생활·곡면입체 상황 감지) — ati-figure/1로 표현하기 어려운 생활·확률·원기둥/원뿔/구 장면이면 figure=null, illustrationPlan.needed=true(required: false, 흑백 소재, A3 문자 규칙 준수)를 적극 활용한다.';
+    return 'visualMode: "auto" (맥락 이해 보조가 유효한 실생활·이동·용기·공간제약·확률 상황 감지) — 그림이 발문의 물리적 구조·동작·제약 이해를 실제로 돕는다면 figure=null, illustrationPlan(needed: true, required: false, comprehensionGoal·mustShow·mustHide 포함, 단순 꾸밈·정답/미지수 스포일러 금지)을 작성한다. 단순 연산이면 null.';
   }
   if (hasOriginalFigure) {
     return 'visualMode: "auto" (원본에 ati-figure/1 도판 있음) — 도형·좌표그래프·평면입체 문항은 figure(ati-figure/1)로 정확히 작성하고 illustrationPlan은 null로 둔다.';
   }
-  return 'visualMode: "auto" — 도형·좌표그래프·평면입체는 figure(ati-figure/1), 생활·확률·곡면입체는 illustrationPlan(needed: true), 순수 계산은 둘 다 null.';
+  return 'visualMode: "auto" — 도형·좌표그래프·평면입체는 figure(ati-figure/1), 그림이 공간·동작·절차·제약 이해에 실질적으로 기여하는 상황(확률·이동·용기·울타리/그림자/겹침·규칙 등)은 illustrationPlan(needed: true), 단순 연산·단순 꾸밈은 둘 다 null.';
 }
 
 export function reconstructUser({ payload, imageFile = null, feedback = null, textOnly = false }) {
@@ -434,8 +437,8 @@ export function redrawFigureUser({ payload, imageFile = null, feedback = null })
     '',
     '할 일:',
     '- drawMode가 "figure"이거나 평면도형·좌표그래프·평면입체이면 mode="figure", figure에 정확한 ati-figure/1 JSON, illustrationPlan=null.',
-    '- drawMode가 "illustration"이거나 생활·확률·곡면입체·삽화 요청이면 mode="illustration", figure=null, illustrationPlan에 흑백 선화 삽화 명세(needed: true).',
-    '- 그릴 수 없거나 불필요하면 mode="none", figure=null, illustrationPlan=null, note에 이유를 적는다.',
+    '- drawMode가 "illustration"이거나 확률·상대이동·용기/물 채우기·벽면 울타리/그림자/겹침/접기·규칙 배치 등 그림이 문제 맥락·조건 이해를 돕는 상황(또는 삽화 요청)이면 mode="illustration", figure=null, illustrationPlan(needed: true, comprehensionGoal·mustShow·mustHide·scene·allowedText·alt)을 작성한다(단순 장식·미지수/정답 스포일러 금지).',
+    '- 그릴 수 없거나 단순 꾸밈뿐이라면 mode="none", figure=null, illustrationPlan=null, note에 이유를 적는다.',
   );
   return lines.join('\n');
 }
