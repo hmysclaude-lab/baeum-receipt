@@ -285,8 +285,10 @@ export async function handlePhotosRoute(
  * 1) Drains expired 7~30 day student work photos from Storage + marks deleted_at (validating every storage_path).
  * 2) Purges receipts expired for more than 7 days.
  */
-export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: number; receiptsDeleted: number }> {
-  if (!hasSupabaseConfig(env)) return { purged: 0, receiptsDeleted: 0 };
+export async function purgeExpiredPhotos(
+  env: WorkerEnv,
+): Promise<{ purged: number; receiptsDeleted: number; localJobsDeleted: number }> {
+  if (!hasSupabaseConfig(env)) return { purged: 0, receiptsDeleted: 0, localJobsDeleted: 0 };
 
   let purged = 0;
   // Cap rows per cron invocation so subrequest volume stays well inside CF Workers limits
@@ -431,5 +433,19 @@ export async function purgeExpiredPhotos(env: WorkerEnv): Promise<{ purged: numb
     console.error('cron_purge_receipts_failed', err);
   }
 
-  return { purged, receiptsDeleted };
+  let localJobsDeleted = 0;
+  try {
+    const ljRes = await sbAdminFetch(env, '/rest/v1/rpc/purge_old_baeum_local_jobs', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (ljRes.ok) {
+      const n = (await ljRes.json().catch(() => 0)) as number;
+      if (typeof n === 'number') localJobsDeleted = n;
+    }
+  } catch (err) {
+    console.error('cron_purge_local_jobs_failed', err);
+  }
+
+  return { purged, receiptsDeleted, localJobsDeleted };
 }

@@ -223,25 +223,26 @@ describe('the prompt: the teacher’s request as its own 「교사의 요청」 
 });
 
 describe('an illustration the figure format cannot draw', () => {
-  it('is drawn as mathematics when it can be, told in words otherwise, and never dropped silently', () => {
+  it('keeps math figures as ati-figure/1 and routes real-world/probability/round-solid scenes to illustrationPlan', () => {
     expect(ILLUSTRATION_RULE).toMatch(/일러스트|삽화/);
-    expect(ILLUSTRATION_RULE).toContain('평면도형·좌표 그래프·입체 겨냥도만 그린다');
+    expect(ILLUSTRATION_RULE).toContain('평면도형·좌표 그래프·입체 겨냥도/전개도는 반드시 figure(ati-figure/1)로만 그린다');
     expect(ILLUSTRATION_RULE).toContain('사람·사물·장면');
-    expect(ILLUSTRATION_RULE).toContain('figureText에 말로 적는다');
-    expect(ILLUSTRATION_RULE).toContain('문항에 필요한 그림은 그대로 그린다'); // a picture asked for never costs the item its figure
-    expect(ILLUSTRATION_RULE).toContain('조용히 넘기지 말고 keptCondition');
+    expect(ILLUSTRATION_RULE).toContain('illustrationPlan을 채운다');
+    expect(ILLUSTRATION_RULE).toContain('문항에 필요한 그림은 그대로 그린다');
+    expect(ILLUSTRATION_RULE).toContain('흑백 선화 기준');
     expect(buildReconstructPrompt({ ...RING_BASE, teacherRequest: '꽃밭과 사람 그림을 넣어 주세요' })).toContain(ILLUSTRATION_RULE);
   });
 
-  it('is said the same way in 「문항 수정하기」, and the redraw draws the situation only when a request asks for a picture', () => {
+  it('is said the same way in 「문항 수정하기」, and redraw allows illustrationPlan when drawMode is auto or illustration', () => {
     const item: ReviseItemSource = {
       title: 't', conceptTag: 'c', difficulty: 'numbers', responseKind: 'math-input', prompt: TRIANGLE, box: null, choices: [], answer: { canonical: '5' },
       hint: '', explanation: '', analysis: { strategy: '', commonMistake: '' }, solutionSteps: [], keptCondition: '', checkExpr: '', figureText: '', figure: null,
     };
     expect(buildReviseItemPrompt({ unitLabel: 'u', teacherRequest: '그림을 실생활 상황에 맞게 다시 그리기', item })).toContain(ILLUSTRATION_RULE);
     const asked = buildRedrawFigurePrompt({ unitLabel: 'u', difficulty: 'same', problem: TRIANGLE, errors: [], teacherRequest: '사람이 사다리를 기댄 그림' });
-    expect(asked).toContain('일러스트(삽화)는 그리지 못하니, 그런 요청이면 그 상황을 나타내는 도형·그래프를 그린다');
-    expect(buildRedrawFigurePrompt({ unitLabel: 'u', difficulty: 'same', problem: TRIANGLE, errors: [] })).not.toMatch(/일러스트|삽화/);
+    expect(asked).toContain('상황 삽화');
+    expect(asked).toContain('illustrationPlan');
+    expect(buildRedrawFigurePrompt({ unitLabel: 'u', difficulty: 'same', problem: TRIANGLE, errors: [], drawMode: 'figure' })).not.toMatch(/illustrationPlan/);
   });
 
   it('the revise dialog offers a figure request and a picture-of-the-situation request for an item with a figure', () => {
@@ -411,9 +412,8 @@ describe('the R screen: 「요청 사항」 in the generation settings', () => {
     const said = described.map((id) => new RegExp(`<p id="${id}"[^>]*>(.*?)</p>`, 's').exec(html)?.[1] ?? '').join(' ');
     expect(said).toContain('비워 두면 지금처럼 만들어요');
     expect(said).toContain('고른 재구성 난이도와 정답 검사가 요청보다 먼저이고, 따르지 못한 부분은 문항의 「난이도·조건 유지」에 적혀요');
-    expect(said).toContain('평면도형, 좌표평면의 그래프, 각기둥·각뿔 같은 입체의 겨냥도만 그릴 수 있어요');
-    expect(said).toContain('사람·사물·장면 같은 일러스트는 그리지 못해서');
-    expect(said).toContain('말로 적어 둬요');
+    expect(said).toContain('도형·좌표 그래프·다면체는 정확한 수학 도판으로');
+    expect(said).toContain('수능형 흑백 교과서 선화 일러스트로 자동 생성해요');
     expect(said).toContain('0/500');
     expect(html.indexOf('배점 넣기')).toBeLessThan(html.indexOf('요청 사항'));
     expect(html.indexOf('요청 사항')).toBeLessThan(html.indexOf('AI 동형문항 만들기'));

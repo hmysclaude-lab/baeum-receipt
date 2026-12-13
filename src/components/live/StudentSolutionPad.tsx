@@ -16,6 +16,7 @@ import { Badge } from '@astryxdesign/core/Badge';
 import { Button } from '@astryxdesign/core/Button';
 import type { ReconstructedChoice } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
+import type { PublicItemIllustration } from '../../lib/illustration/types.ts';
 import type { LiveItemKey } from '../../lib/live/protocol.ts';
 import type { LiveSolutionApi } from '../../lib/live/useLiveSolution.ts';
 import type { PadPaper } from '../../lib/sheet/usePadSheet.ts';
@@ -39,6 +40,8 @@ export interface StudentSolutionPadProps {
   problemHeading?: string;
   /** Optional figure displayed when the collapsible problem header is expanded. */
   problemFigure?: FigureSpec | null;
+  /** Optional monochrome textbook illustration displayed when there is no figure. */
+  problemIllustration?: PublicItemIllustration | null;
   /** Optional plain-text figure fallback displayed when expanded. */
   problemFigureText?: string;
   /** Label positions from the figure editor (FigureView `presentation`). */
@@ -150,6 +153,7 @@ export function StudentSolutionPad({
   problemText,
   problemHeading,
   problemFigure,
+  problemIllustration,
   problemFigureText,
   problemFigurePresentation,
   problemBox,
@@ -558,6 +562,7 @@ export function StudentSolutionPad({
                   box={problemBox}
                   figure={problemFigure}
                   figurePresentation={problemFigurePresentation}
+                  illustration={problemIllustration}
                   figureText={problemFigureText}
                   choices={choices}
                   label={`고친 ${problemHeading || liveItemLabel(item)}`}
@@ -674,6 +679,7 @@ export function StudentSolutionPad({
                 box={problemBox}
                 figure={problemFigure}
                 figurePresentation={problemFigurePresentation}
+                illustration={problemIllustration}
                 figureText={problemFigureText}
                 choiceMode="none"
                 label={problemHeading || liveItemLabel(item)}

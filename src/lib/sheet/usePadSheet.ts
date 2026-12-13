@@ -12,8 +12,17 @@ import type { LiveItemKey, LiveRoomState } from '../live/protocol.ts';
 import type { LiveSolutionApi } from '../live/useLiveSolution.ts';
 import { sheetItemHash } from './item.ts';
 import { measureSheet } from './measure.ts';
-import { SHEET_MAX_H, SHEET_VERSION, SHEET_VERSIONS, type SheetItem, type SheetLayout, type SheetNote, type SheetRefusal } from './types.ts';
-import { SHEET_V1, sanitizeSheetNote, sheetStartPages } from './v1.ts';
+import {
+  SHEET_MAX_H,
+  SHEET_VERSIONS,
+  sheetVersionForItem,
+  type SheetItem,
+  type SheetLayout,
+  type SheetNote,
+  type SheetRefusal,
+} from './types.ts';
+import { SHEET_V1 } from './v1.ts';
+import { sanitizeSheetNoteAny, sheetStartPagesForVersion } from './v2.ts';
 
 export type PadPaperMode = 'loading' | 'preparing' | 'sheet' | 'blank' | 'reload';
 
@@ -45,7 +54,7 @@ const notes = new WeakMap<object, SheetNote | null>();
 function readNote(raw: unknown): SheetNote | null {
   if (!raw || typeof raw !== 'object') return null;
   if (notes.has(raw)) return notes.get(raw) ?? null;
-  const note = sanitizeSheetNote(raw);
+  const note = sanitizeSheetNoteAny(raw);
   notes.set(raw, note);
   // A note read once reads as itself (a frozen draft comes back as `attempt.sheet`): the pad keeps its sheet.
   if (note) notes.set(note, note);
@@ -57,7 +66,7 @@ const drawable = (note: SheetNote) => SHEET_VERSIONS.includes(note.v);
 /** The note a measured layout makes, or null when the item cannot have a sheet (too tall, or over a limit). */
 function draftNote(item: SheetItem, hash: string, layout: SheetLayout): SheetNote | null {
   if (!(layout.h <= SHEET_MAX_H)) return null;
-  const note = sanitizeSheetNote({ v: SHEET_VERSION, hash, item, layout });
+  const note = sanitizeSheetNoteAny({ v: sheetVersionForItem(item), hash, item, layout });
   if (note) notes.set(note, note);
   return note;
 }
@@ -257,7 +266,7 @@ export function resolvePracticePaper(input: PracticeInput): PracticePaper {
   const stored = storedPages(pages);
   if (frozen) {
     if (!drawable(frozen)) return { ...RELOAD, pages: undefined, commit: keepStrokes, addPage: nothing, reset: newPaper };
-    const start = sheetStartPages(frozen.layout.h);
+    const start = sheetStartPagesForVersion(frozen.layout, frozen.v);
     const count = Math.min(SHEET_V1.maxPages, Math.max(stored ?? start, start));
     return {
       mode: 'sheet',
@@ -276,7 +285,7 @@ export function resolvePracticePaper(input: PracticeInput): PracticePaper {
   if (draft === undefined) {
     return { mode: 'preparing', sheet: null, canWrite: false, changed: false, pages: stored, commit: keepStrokes, addPage: nothing, reset: newPaper };
   }
-  const start = sheetStartPages(draft.layout.h);
+  const start = sheetStartPagesForVersion(draft.layout, draft.v);
   const count = Math.min(SHEET_V1.maxPages, Math.max(stored ?? start, start));
   return {
     mode: 'sheet',

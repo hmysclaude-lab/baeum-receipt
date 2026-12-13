@@ -63,6 +63,12 @@ function boxText(raw: unknown): string {
   return atiText([...(statements ? ['<보기>'] : []), ...items.map((t, i) => `${marks[i]} ${t}`)].join('\n'), ATI_LIMITS.text);
 }
 
+/** Extracts student-safe alt text from an illustration object when present. */
+function illustrationAlt(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+  return clip((raw as { alt?: unknown }).alt, 300);
+}
+
 function problemSlide(noteKey: string, snapshot: Record<string, unknown>): AtiSlide | null {
   const text = clip(snapshot.problemText, ATI_LIMITS.text);
   if (!text) return null;
@@ -70,8 +76,10 @@ function problemSlide(noteKey: string, snapshot: Record<string, unknown>): AtiSl
   const figure = figureBlock(snapshot.problemFigure, '문제 그림');
   if (figure) blocks.push(figure);
   else {
+    const alt = illustrationAlt(snapshot.problemIllustration);
     const words = clip(snapshot.problemFigureText, 1_000);
-    if (words) blocks.push({ kind: 'text', content: words });
+    if (alt) blocks.push({ kind: 'text', content: atiText(`[그림: ${alt}]`, ATI_LIMITS.text) });
+    else if (words) blocks.push({ kind: 'text', content: words });
   }
   blocks.push({ kind: 'answer', format: 'text', prompt: '답' });
   return { noteKey, title: '핵심 문제', blocks };
@@ -90,8 +98,10 @@ function reconstructedSlide(noteKey: string, snapshot: Record<string, unknown>, 
   if (figure) {
     blocks.push(figure);
   } else {
+    const alt = illustrationAlt(item.illustration);
     const figureText = clip(item.figureText, 1_000);
-    if (figureText) blocks.push({ kind: 'text', content: figureText });
+    if (alt) blocks.push({ kind: 'text', content: atiText(`[그림: ${alt}]`, ATI_LIMITS.text) });
+    else if (figureText) blocks.push({ kind: 'text', content: figureText });
   }
   blocks.push(...responseBlocks(item, key));
   const hint = clip(item.hint, ATI_LIMITS.hint);

@@ -575,7 +575,7 @@ describe('ExamSheet draws a note from its stored lines (contract 3.3-7, 5.9, 6.2
   });
 
   it('draws nothing for a note of a version this build does not know', () => {
-    expect(sheetMarkup({ ...noteOf(PLAIN), v: 2 })).toBe('');
+    expect(sheetMarkup({ ...noteOf(PLAIN), v: 3 })).toBe('');
   });
 
   it('asks the browser for the faces of every printed word and of the marks it prints itself', () => {
@@ -753,7 +753,7 @@ describe('usePracticeSheet (contract 4.5)', () => {
   });
 
   it('asks for a refresh on a record of a version this build cannot draw', () => {
-    const paper = practice({ frozen: { ...draft, v: 2 }, hasInk: true });
+    const paper = practice({ frozen: { ...draft, v: 3 }, hasInk: true });
     expect(paper).toMatchObject({ mode: 'reload', sheet: null, canWrite: false, pages: undefined });
   });
 
@@ -809,7 +809,7 @@ describe('useLivePadSheet (contract 4.2–4.4, 6.2)', () => {
 
   it('asks for a refresh for a sheet of another version, or one that did not arrive readable', () => {
     const reload = { mode: 'reload', sheet: null, canWrite: false, changed: false };
-    expect(live({ roomSheet: { ...note, v: 2 }, sheetState: 'sheet' })).toEqual(reload);
+    expect(live({ roomSheet: { ...note, v: 3 }, sheetState: 'sheet' })).toEqual(reload);
     expect(live({ unreadable: true, sheetState: 'sheet' })).toEqual(reload);
     expect(live({ sheetState: 'sheet' })).toEqual(reload);
   });

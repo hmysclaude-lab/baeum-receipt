@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  배움잇다(baeum-receipt) 맥미니 풀-파이프라인 문항 작업기 launchd 틀(TEMPLATE).
+  tools/local-item-worker/install.sh 가 __NODE__·__APP__·__RUNTIME__·__PATH__·__HOME__ 을 실제 경로로 치환해
+  ~/Library/LaunchAgents/app.baeum.local-item-worker.plist (또는 외장 SSD 소유권 무시 시 /Users/<user>/Library/LaunchAgents) 에 설치한다.
+  비밀값은 이 파일에 절대 넣지 않는다: 작업기는 __RUNTIME__/config.json 과 worker-secret(0600)만 읽는다.
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>app.baeum.local-item-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__APP__/worker.mjs</string>
+    <string>--runtime</string>
+    <string>__RUNTIME__</string>
+  </array>
+  <key>WorkingDirectory</key><string>__RUNTIME__</string>
+  <key>Umask</key><integer>63</integer>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>20</integer>
+  <key>ExitTimeOut</key><integer>20</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>__RUNTIME__/worker.log</string>
+  <key>StandardErrorPath</key><string>__RUNTIME__/worker.log</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>__PATH__</string>
+    <key>HOME</key><string>__HOME__</string>
+    <key>LANG</key><string>en_US.UTF-8</string>
+    <key>NODE_NO_WARNINGS</key><string>1</string>
+  </dict>
+</dict>
+</plist>

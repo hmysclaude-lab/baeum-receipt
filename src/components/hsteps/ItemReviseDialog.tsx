@@ -59,8 +59,12 @@ export function cleanReviseRequest(text: string | null | undefined): string {
 }
 
 /** The one-press requests that make sense for this item: the figure ones when it has (or should have) a figure, the choices one for ①~⑤. */
-export function reviseSuggestions(item: Pick<ReconstructedItem, 'responseKind' | 'figure' | 'figureRepair' | 'figureText'>): string[] {
-  const hasFigure = Boolean(item.figure || item.figureRepair || (item.figureText || '').trim());
+export function reviseSuggestions(
+  item: Pick<ReconstructedItem, 'responseKind' | 'figure' | 'figureRepair' | 'figureText'> & {
+    illustration?: ReconstructedItem['illustration'];
+  },
+): string[] {
+  const hasFigure = Boolean(item.figure || item.illustration || item.figureRepair || (item.figureText || '').trim());
   return REVISE_SUGGESTIONS.filter((s) => {
     if (s === '그림을 발문에 맞게 고치기' || s === '그림을 실생활 상황에 맞게 다시 그리기') return hasFigure;
     if (s === '선택지를 더 헷갈리게') return item.responseKind === 'multiple-choice';
@@ -104,7 +108,11 @@ export function revisionChanges(before: ReconstructedItem, after: ReconstructedI
   if (before.responseKind !== after.responseKind) changed.push('문항 형식');
   if (words(before.prompt) !== words(after.prompt)) changed.push('발문');
   if (json(box(before)) !== json(box(after))) changed.push('조건·보기 상자');
-  if (json(before.figure) !== json(after.figure) || (!after.figure && words(before.figureText) !== words(after.figureText))) changed.push('그림');
+  if (
+    json(before.figure) !== json(after.figure) ||
+    json(before.illustration ?? null) !== json(after.illustration ?? null) ||
+    (!after.figure && !after.illustration && words(before.figureText) !== words(after.figureText))
+  ) changed.push('그림');
   if (json(choiceTexts(before)) !== json(choiceTexts(after))) changed.push('선택지');
   if (json(answerOf(before)) !== json(answerOf(after))) changed.push('정답');
   if (words(before.explanation) !== words(after.explanation) || json(before.solutionSteps.map(words)) !== json(after.solutionSteps.map(words))) changed.push('해설');
@@ -154,6 +162,7 @@ function ItemSide({
         box={item.box}
         figure={item.figure}
         figurePresentation={item.figurePresentation}
+        illustration={item.illustration}
         figureText={item.figureText}
         choices={item.responseKind === 'multiple-choice' ? item.choices : undefined}
         choiceMode="print"

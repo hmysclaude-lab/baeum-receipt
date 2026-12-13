@@ -1,5 +1,7 @@
 import type { FigureSpec } from '../lib/figure/spec.ts';
+import type { ItemIllustration, PublicItemIllustration } from '../lib/illustration/types.ts';
 import type { SheetNote } from '../lib/sheet/types.ts';
+export type { ItemIllustration, PublicItemIllustration };
 
 export type SchoolLevel = 'elementary' | 'middle' | 'high';
 export type HStepsStage = 'scan' | 'express' | 'feedback' | 'reflect';
@@ -358,6 +360,8 @@ export interface ReconstructedItem {
   checkWarning?: string;
   figureText?: string;
   figure?: FigureSpec | null;
+  /** Generated CSAT-style monochrome textbook illustration (when the situation cannot be drawn as ati-figure/1). */
+  illustration?: ItemIllustration | null;
   figureGuardWarning?: string | null;
   needsRecheck?: boolean;
   attempt?: VariantAttemptState;
@@ -470,6 +474,7 @@ export interface ReceiptSnapshot {
   problemFigure?: FigureSpec | null;
   problemFigurePresentation?: unknown;
   problemFigureText?: string;
+  problemIllustration?: PublicItemIllustration | null;
   prereqs?: Array<{ grade: string; concept: string; detail: string }>;
   resultBadge?: { label: string; color: string; bg: string };
   lookHere?: { heading: string; text: string; color: string; bg: string };
@@ -487,6 +492,7 @@ export interface ReceiptSnapshot {
     figure?: FigureSpec | null;
     figurePresentation?: unknown;
     figureText?: string;
+    illustration?: PublicItemIllustration | null;
     box?: ExamBox;
     points?: ExamPoints;
   };

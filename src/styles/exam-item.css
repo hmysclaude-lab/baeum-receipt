@@ -121,6 +121,46 @@
   font-size: 0.95em;
 }
 
+/* CSAT-style monochrome textbook illustration: centered, pure white, print proportions, zero border/frame. */
+.exam-illustration {
+  display: flex;
+  justify-content: center;
+  background: var(--exam-paper);
+}
+.exam-illustration .exam-illustration-figure {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  background: #fff;
+  width: 100%;
+  max-width: min(100%, 360px);
+}
+.exam-item.is-compact .exam-illustration .exam-illustration-figure {
+  max-width: min(100%, 280px);
+}
+.exam-illustration .exam-illustration-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+  background: #fff;
+}
+.exam-illustration-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  background: #f8f9fb;
+  color: #5b6474;
+  font-family: var(--font-sans, sans-serif);
+  font-size: 0.85rem;
+  border-radius: 6px;
+}
+
 /* ①~⑤ */
 .exam-choices {
   list-style: none;

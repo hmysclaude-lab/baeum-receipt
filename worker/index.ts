@@ -9,6 +9,8 @@ import { handleAccessRoute, handleAdminMembersRoute } from './routes/members.ts'
 import { handlePublicReceiptRoute, handleTeacherReceiptsRoute, normalizeReceiptToken } from './routes/receipts.ts';
 import { handlePublicLiveRoute, handleTeacherLiveSocket, purgeStaleLiveSolutions } from './routes/live.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
+import { handleIllustrationsRoute } from './routes/illustrations.ts';
+import { handleLocalWorkerRoute } from './routes/localWorker.ts';
 import { handleVoiceLiveSocket, handleVoiceRoute } from './routes/voice.ts';
 import { handleAtiIntegrationRoute, handlePublicAtiOpen, sweepAtiLinks } from './routes/ati.ts';
 
@@ -161,6 +163,16 @@ export default {
         const photosSub = matchPrefix(pathname, '/api/photos');
         if (photosSub !== null) {
           return await handlePhotosRoute(request, env, photosSub);
+        }
+
+        const illustrationsSub = matchPrefix(pathname, '/api/illustrations');
+        if (illustrationsSub !== null) {
+          return await handleIllustrationsRoute(request, env, illustrationsSub);
+        }
+
+        const localWorkerSub = matchPrefix(pathname, '/api/local-worker');
+        if (localWorkerSub !== null) {
+          return await handleLocalWorkerRoute(request, env, localWorkerSub);
         }
 
         return jsonResponse({ error: 'API 경로를 찾을 수 없습니다.' }, 404);

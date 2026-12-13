@@ -110,7 +110,7 @@ export function applyRecoveredAiJob(c: StudentCase, job: AiJobSummary, output: u
         selectedItemId: job.kind === 'batch' && c.reflect.selectedItemId ? c.reflect.selectedItemId : fresh[0].id } };
     }
     case 'redraw-figure': {
-      const { figure, note, errors, failed } = output as AiJobResults['redraw-figure'];
+      const { figure, illustration, note, errors, failed } = output as AiJobResults['redraw-figure'];
       if (job.targetId === 'original') {
         if (!figure) return c;
         const core = resolveCoreProblem(c, 'reflect');
@@ -118,9 +118,12 @@ export function applyRecoveredAiJob(c: StudentCase, job: AiJobSummary, output: u
           originalFigure: figure, originalFigurePresentation: undefined, originalFigureText: c.reflect.originalFigureText || core.figureText } };
       }
       const item = c.reflect.items.find((it) => it.id === job.targetId);
-      if (!item || (!figure && item.figure)) return c;
-      const patch = figure ? { figure, figurePresentation: undefined, figureRepair: null, figureGuardWarning: null }
-        : { figureRepair: { errors: [note, ...(errors || [])].filter(Boolean), ...(failed ? { failed } : {}) } };
+      if (!item || (!figure && !illustration && (item.figure || item.illustration))) return c;
+      const patch = figure
+        ? { figure, illustration: null, figurePresentation: undefined, figureRepair: null, figureGuardWarning: null }
+        : illustration
+          ? { figure: null, illustration, figurePresentation: undefined, figureRepair: null, figureGuardWarning: null }
+          : { figureRepair: { errors: [note, ...(errors || [])].filter(Boolean), ...(failed ? { failed } : {}) } };
       return { ...c, reflect: { ...c.reflect, items: c.reflect.items.map((it) => it.id === item.id ? { ...it, ...patch } : it) } };
     }
     case 'revise-item': return c; // This result is a draft. The comparison dialog owns explicit replacement.

@@ -6,6 +6,7 @@ import {
 import {
   buildExpressPrompt,
   buildFeedbackPrompt,
+  buildIllustrationPlanPrompt,
   buildReconstructPrompt,
   buildRedrawFigurePrompt,
   buildReviseItemPrompt,
@@ -17,11 +18,14 @@ import {
 import {
   AiUpstreamUnavailableError,
   getAiProviderStatus,
+  loadTeacherIllustrationAuth,
   PersonalKeyFailedError,
   PersonalKeyRequiredError,
   runWaterfallJson,
   ServiceDependencyError,
 } from '../ai/waterfall.ts';
+import { produceCloudIllustration } from '../ai/illustration.ts';
+import { isLocalWorkerSecretConfigured, tryLocalWorkerPipeline } from '../ai/localQueue.ts';
 import type { WorkerEnv } from '../env.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import {
@@ -30,12 +34,19 @@ import {
   clientIpFromRequest,
   verifyTeacherAuth,
 } from '../auth.ts';
-import type { ExamPoints, VariantDifficulty, VariantResponseKind } from '../../src/types/domain.ts';
+import type { AiResponseMeta, ExamPoints, VariantDifficulty, VariantResponseKind } from '../../src/types/domain.ts';
 import type { FigureSpec } from '../../src/lib/figure/spec.ts';
 import { gateAiFigure } from '../../src/lib/figure/normalize.ts';
 import { needsFigure } from '../../src/lib/figure/needsFigure.ts';
 import { figureRevealsAnswer, numberTokens } from '../../src/lib/figure/variantFigureGuard.ts';
 import { verifyCalculationExpr } from '../../src/lib/rationalVerify.ts';
+import {
+  ILLUSTRATION_UUID_RE,
+  sanitizeIllustration,
+  sanitizeIllustrationPlan,
+  type VisualDrawMode,
+} from '../../src/lib/illustration/types.ts';
+import { detachFigureReference, EXPLICIT_ILLUSTRATION_REQUEST_RE } from '../../src/lib/illustration/style.ts';
 
 const MAX_AI_BODY_BYTES = 7_000_000;
 const MAX_AI_IMAGE_B64 = 5_600_000; // ~4.2 MB decoded
@@ -235,10 +246,26 @@ function checkExamItem(raw: Record<string, unknown>, check: ExamItemCheck): Reco
   if (points) item.points = points;
   else delete item.points;
 
+  // Preserve sanitized illustration / illustrationPlan unless the teacher explicitly dropped visuals.
+  const illustration = !check.figureUnwanted ? sanitizeIllustration(item.illustration) : null;
+  if (illustration) item.illustration = illustration;
+  else delete item.illustration;
+
+  const illustrationPlan =
+    !check.figureUnwanted && !illustration ? sanitizeIllustrationPlan(item.illustrationPlan) : null;
+  if (illustrationPlan) item.illustrationPlan = illustrationPlan;
+  else delete item.illustrationPlan;
+
+  const hasIllustrationOrPlan = Boolean(illustration || illustrationPlan);
+
   // Expected: the problem had a figure, or its words name something drawn that the pipeline can draw (a figure
-  // described only in figureText counts too). The client asks again, at most twice, with the reasons.
+  // described only in figureText counts too). Do NOT trigger figureRepair when the item has a valid illustration
+  // or illustrationPlan and figure is null.
   const figureText = typeof item.figureText === 'string' ? item.figureText : '';
-  const wantsFigure = !check.figureUnwanted && needsFigure({ stem: promptStr, box, figureText, hasOriginalFigure: check.figureExpected });
+  const wantsFigure =
+    !check.figureUnwanted &&
+    !hasIllustrationOrPlan &&
+    needsFigure({ stem: promptStr, box, figureText, hasOriginalFigure: check.figureExpected });
   const rawFigure = !check.figureUnwanted && wroteFigure(item.figure) ? item.figure : null;
   const repairWith = (errors: string[]) => {
     item.figure = null;
@@ -269,7 +296,120 @@ function checkExamItem(raw: Record<string, unknown>, check: ExamItemCheck): Reco
     return item;
   }
   item.figure = gated.spec;
+  // A valid ati-figure/1 math figure always supersedes any simultaneous illustrationPlan.
+  delete item.illustrationPlan;
   return item;
+}
+
+/**
+ * Turns a planned illustration (`illustrationPlan`) into a stored `ItemIllustration` via cloud Gemini Image,
+ * preserves already-uploaded illustrations (e.g. from local Mac mini worker), and applies clean text-complete
+ * fallback (`detachFigureReference`) if generation/review fails on a non-required illustration.
+ */
+async function materializeItemIllustration(
+  env: WorkerEnv,
+  params: {
+    teacherId: string;
+    userRole: 'master' | 'teacher';
+    caseId?: string | null;
+    item: Record<string, unknown>;
+    teacherRequest?: string;
+    waitUntil?: (p: Promise<unknown>) => void;
+  },
+): Promise<Record<string, unknown>> {
+  const item: Record<string, unknown> = { ...params.item };
+  const existing = sanitizeIllustration(item.illustration);
+  if (existing) {
+    item.illustration = existing;
+    delete item.illustrationPlan;
+    delete item.illustrationNeedsCloud;
+    return item;
+  }
+  if (item.figure) {
+    delete item.illustrationPlan;
+    delete item.illustrationNeedsCloud;
+    return item;
+  }
+  const plan = sanitizeIllustrationPlan(item.illustrationPlan);
+  delete item.illustrationPlan;
+  delete item.illustrationNeedsCloud;
+  if (!plan) {
+    return item;
+  }
+
+  const stem = String(item.prompt || '');
+  const ansObj = item.answer && typeof item.answer === 'object' ? (item.answer as Record<string, unknown>) : {};
+  const answerCanonical = typeof ansObj.canonical === 'string' ? ansObj.canonical : '';
+  const generated = await produceCloudIllustration(env, {
+    teacherId: params.teacherId,
+    userRole: params.userRole,
+    caseId: params.caseId,
+    stem,
+    plan,
+    answerCanonical,
+    teacherRequest: params.teacherRequest,
+    waitUntil: params.waitUntil,
+  });
+
+  if (generated.ok) {
+    item.illustration = generated.illustration;
+    delete item.figureRepair;
+    delete item.figureGuardWarning;
+    return item;
+  }
+
+  if (!plan.required) {
+    const detached = detachFigureReference(stem);
+    if (detached) item.prompt = detached;
+  }
+  item.illustrationNote =
+    '삽화를 자동으로 만들지 못해 텍스트 문항으로 정리했어요. 필요하면 「일러스트 만들기」로 다시 시도해 주세요.';
+  return item;
+}
+
+/** Materializes illustrations across a batch of items with bounded concurrency (default 2). */
+async function materializeIllustrationsBatch(
+  env: WorkerEnv,
+  items: Array<Record<string, unknown>>,
+  ctx: {
+    teacherId: string;
+    userRole: 'master' | 'teacher';
+    caseId?: string | null;
+    teacherRequest?: string;
+    waitUntil?: (p: Promise<unknown>) => void;
+  },
+  maxConcurrency = 2,
+): Promise<Array<Record<string, unknown>>> {
+  const out = [...items];
+  let next = 0;
+  const worker = async () => {
+    while (next < out.length) {
+      const idx = next++;
+      out[idx] = await materializeItemIllustration(env, { ...ctx, item: out[idx] });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(maxConcurrency, out.length) }, () => worker()));
+  return out;
+}
+
+function buildLocalWorkerMeta(workerId?: string, rawModel?: unknown): AiResponseMeta {
+  const base =
+    typeof rawModel === 'string' && rawModel.trim()
+      ? rawModel.trim().slice(0, 80)
+      : workerId
+        ? `local:${workerId}`
+        : 'local:mac-mini';
+  return {
+    tier: 1,
+    provider: 'anthropic',
+    model: base.startsWith('local:') ? base : `local:${base}`,
+  };
+}
+
+function parseOptionalCaseId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return ILLUSTRATION_UUID_RE.test(trimmed) ? trimmed : null;
 }
 
 /** The item 「문항 수정하기」 sends, cleaned for the prompt and as the fallback for what the answer leaves out. Null without a stem. */
@@ -308,6 +448,7 @@ function cleanReviseSource(raw: unknown): ReviseItemSource | null {
     checkExpr: text(r.checkExpr, 300),
     figureText: text(r.figureText, 1_000),
     figure: gateOrReasons(r.figure).figure,
+    illustration: sanitizeIllustration(r.illustration),
     ...(points ? { points } : {}),
   };
 }
@@ -317,10 +458,10 @@ const REVISE_COPIED_KEYS = ['title', 'conceptTag', 'responseKind', 'prompt', 'bo
 /** The model's way of saying "the figure stays as it is" (the prompt asks for "keep"). */
 const KEEP_FIGURE = /^\s*["']?\s*(?:keep|same|unchanged|유지|그대로)\s*["']?\s*$/i;
 /**
- * The teacher asked for the figure to go ("그림은 빼고", "그림 없이 식으로만", "그림 삭제"): then no figure is kept or
- * asked for. Not "그림은 빼지 말고", "그림 없이도 풀 수 있게" (a hint about the figure).
+ * The teacher asked for the figure/illustration to go ("그림은 빼고", "일러스트 없이", "삽화 삭제"): then no figure
+ * or illustration is kept or asked for. Not "그림은 빼지 말고", "그림 없이도 풀 수 있게" (a hint about the figure).
  */
-const FIGURE_REMOVAL = /그림\s*(?:을|은|는|도)?\s*(?:빼|없애|지우|지워|삭제)(?![가-힣]*\s*(?:말|마|않))|그림\s*없이(?!도)|그림이?\s*필요\s*없/;
+const FIGURE_REMOVAL = /(?:그림|일러스트|삽화)\s*(?:을|은|는|도|를)?\s*(?:빼|없애|지우|지워|삭제)(?![가-힣]*\s*(?:말|마|않))|(?:그림|일러스트|삽화)\s*없이(?!도)|(?:그림|일러스트|삽화)(?:이|가)?\s*필요\s*없/;
 
 function parseImagePayload(raw: unknown): AiImageInput | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -513,6 +654,7 @@ export async function processAiOperation(
     }
 
     if (subpath === '/reconstruct') {
+      const caseId = parseOptionalCaseId(body.caseId);
       const rawDiff = clip(body.difficulty || 'same', 20);
       const difficulty: VariantDifficulty =
         rawDiff === 'numbers' || rawDiff === 'similar' || rawDiff === 'harder' ? rawDiff : 'same';
@@ -532,6 +674,76 @@ export async function processAiOperation(
       const includePoints = body.includePoints === true;
       // 「요청 사항」: cleaned like every request of the teacher's (cleanTeacherRequest), 500 like 「문항 수정하기」.
       const teacherRequest = cleanTeacherRequest(body.teacherRequest, 500);
+      // The photo is sent only when the words are missing or the figure could only be kept as words
+      // (src/lib/coreProblem.ts photoForProblem); it is the original problem, never the variants.
+      const image = parseImagePayload(body.image);
+
+      const finishReconstruct = async (
+        baseData: Record<string, unknown>,
+        rawItems: unknown,
+        meta: AiResponseMeta,
+        allowPrebuiltIllustration: boolean,
+      ): Promise<Response> => {
+        const sanitizedItems = Array.isArray(rawItems)
+          ? rawItems
+              .filter((raw): raw is Record<string, unknown> => Boolean(raw && typeof raw === 'object' && !Array.isArray(raw)))
+              .map((raw) => {
+                const prepared = allowPrebuiltIllustration ? raw : { ...raw, illustration: null };
+                return checkExamItem(prepared, {
+                  figureExpected: Boolean(originalFigure),
+                  // 배점 only when the teacher asked for it; otherwise none, whatever the model wrote.
+                  points: (written, stemMark) =>
+                    includePoints ? (readExamPoints(written) ?? stemMark ?? (difficulty === 'harder' ? 4 : 3)) : undefined,
+                });
+              })
+          : [];
+        const materializedItems = await materializeIllustrationsBatch(
+          env,
+          sanitizedItems,
+          { teacherId, userRole: role, caseId, teacherRequest, waitUntil },
+          2,
+        );
+        return jsonResponse({ result: { ...baseData, items: materializedItems }, meta });
+      };
+
+      // Hybrid local-first pipeline (Mac mini worker with GPT Image 2 + g3A_11i style ref + blind verify)
+      if (isLocalWorkerSecretConfigured(env)) {
+        const auth = await loadTeacherIllustrationAuth(env, teacherId);
+        const localRes = await tryLocalWorkerPipeline<{
+          original?: string;
+          items?: Array<Record<string, unknown>>;
+          model?: unknown;
+        }>(env, {
+          teacherId,
+          kind: 'reconstruct',
+          personalKeyFirst: auth.personalKeyFirst,
+          payload: {
+            ...(caseId ? { caseId } : {}),
+            unitLabel: clip(body.unitLabel, 160),
+            originalProblem,
+            ...(body.diagnosis ? { diagnosis: clip(body.diagnosis, 2_000) } : {}),
+            ...(body.correctAnswer ? { correctAnswer: clip(body.correctAnswer, 1_000) } : {}),
+            difficulty,
+            responseKind,
+            count,
+            existingSummaries,
+            originalFigure,
+            originalFigureText,
+            includePoints,
+            ...(teacherRequest ? { teacherRequest } : {}),
+            ...(image ? { image } : {}),
+          },
+        });
+        if (localRes.usedLocal && Array.isArray(localRes.result?.items) && localRes.result.items.length > 0) {
+          return finishReconstruct(
+            localRes.result as Record<string, unknown>,
+            localRes.result.items,
+            buildLocalWorkerMeta(localRes.workerId, localRes.result.model),
+            true,
+          );
+        }
+      }
+
       const prompt = buildReconstructPrompt({
         unitLabel: clip(body.unitLabel, 160),
         originalProblem,
@@ -546,9 +758,6 @@ export async function processAiOperation(
         includePoints,
         ...(teacherRequest ? { teacherRequest } : {}),
       });
-      // The photo is sent only when the words are missing or the figure could only be kept as words
-      // (src/lib/coreProblem.ts photoForProblem); it is the original problem, never the variants.
-      const image = parseImagePayload(body.image);
       const { data, meta } = await runWaterfallJson<{ original?: string; items?: Array<Record<string, unknown>> }>({
         env,
         teacherId,
@@ -561,31 +770,20 @@ export async function processAiOperation(
         waitUntil,
       });
 
-      // Server-side deterministic verification of every item (checkExamItem): the repairing gate, the answer guard
-      // with the box, BigInt verifyCalculationExpr, and figureRepair where a figure was expected and none passed.
-      const sanitizedItems = Array.isArray(data?.items)
-        ? data.items
-            .filter((raw): raw is Record<string, unknown> => Boolean(raw && typeof raw === 'object' && !Array.isArray(raw)))
-            .map((raw) =>
-              checkExamItem(raw, {
-                figureExpected: Boolean(originalFigure),
-                // 배점 only when the teacher asked for it; otherwise none, whatever the model wrote.
-                points: (written, stemMark) => (includePoints ? (readExamPoints(written) ?? stemMark ?? (difficulty === 'harder' ? 4 : 3)) : undefined),
-              }),
-            )
-        : [];
-
-      return jsonResponse({ result: { ...data, items: sanitizedItems }, meta });
+      // Server-side deterministic verification of every item (checkExamItem) + cloud illustration materialization
+      return finishReconstruct((data && typeof data === 'object' ? data : {}) as Record<string, unknown>, data?.items, meta, false);
     }
 
-    // 「그림 다시 그리기」 / 「그림 만들기」 (and the client's automatic retries, at most two): one problem's figure,
-    // checked like the others, with the teacher's request if they wrote one. A figure the model wrote that did not
-    // pass comes back as `failed` with the reasons, for the next try. Metered as `reconstruct` (the same AI budget;
-    // the ledger's feature column has a database check, so a new name would need a migration).
+    // 「그림 다시 그리기」 / 「그림 만들기」 / 「일러스트 만들기」 (and the client's automatic retries, at most two):
+    // draws either an ati-figure/1 math figure or a CSAT monochrome textbook illustration depending on drawMode & request.
     if (subpath === '/redraw-figure') {
+      const caseId = parseOptionalCaseId(body.caseId);
       const rawDiff = clip(body.difficulty || 'same', 20);
       const difficulty: VariantDifficulty =
         rawDiff === 'numbers' || rawDiff === 'similar' || rawDiff === 'harder' ? rawDiff : 'same';
+      const rawMode = clip(body.drawMode || 'auto', 20);
+      const drawMode: VisualDrawMode =
+        rawMode === 'figure' || rawMode === 'illustration' ? rawMode : 'auto';
       const promptText = clip(body.prompt, 3_000);
       if (!promptText.trim()) return jsonResponse({ error: '그림을 그릴 문항이 없습니다.' }, 400);
       const box = cleanExamBox(body.box);
@@ -603,17 +801,179 @@ export async function processAiOperation(
       };
       const errors = Array.isArray(body.errors) ? body.errors.slice(0, 8).map((e) => clip(e, 300)) : [];
       const teacherRequest = cleanTeacherRequest(body.teacherRequest, 200);
+      const originalFigure = gateOrReasons(body.originalFigure).figure;
+      const currentFigure = teacherRequest ? gateOrReasons(body.currentFigure).figure : null;
+      const currentIllustration = sanitizeIllustration(body.currentIllustration);
+      const figureText = body.figureText ? clip(body.figureText, 600) : '';
+      const unitLabel = clip(body.unitLabel, 160);
+      const problemText = variantProblemText(promptText, box, choices);
+
+      // Hybrid local-first pipeline for redraw-figure / illustration
+      if (isLocalWorkerSecretConfigured(env)) {
+        const auth = await loadTeacherIllustrationAuth(env, teacherId);
+        const localRes = await tryLocalWorkerPipeline<{
+          figure?: unknown;
+          illustration?: unknown;
+          illustrationPlan?: unknown;
+          note?: unknown;
+          model?: unknown;
+        }>(env, {
+          teacherId,
+          kind: 'redraw-figure',
+          personalKeyFirst: auth.personalKeyFirst,
+          payload: {
+            ...(caseId ? { caseId } : {}),
+            unitLabel,
+            difficulty,
+            drawMode,
+            prompt: promptText,
+            box,
+            choices,
+            answer,
+            figureText,
+            originalFigure,
+            ...(currentFigure ? { currentFigure } : {}),
+            ...(currentIllustration ? { currentIllustration } : {}),
+            failed: body.failed && typeof body.failed === 'object' ? body.failed : null,
+            errors,
+            ...(teacherRequest ? { teacherRequest } : {}),
+          },
+        });
+        if (localRes.usedLocal && localRes.result && typeof localRes.result === 'object') {
+          const localMeta = buildLocalWorkerMeta(localRes.workerId, localRes.result.model);
+          const localNote = typeof localRes.result.note === 'string' ? clip(localRes.result.note, 300) : '';
+          const localIll = sanitizeIllustration(localRes.result.illustration);
+          if (localIll && drawMode !== 'figure') {
+            return jsonResponse({ result: { figure: null, illustration: localIll, note: localNote }, meta: localMeta });
+          }
+          const localPlan = drawMode !== 'figure' ? sanitizeIllustrationPlan(localRes.result.illustrationPlan) : null;
+          if (localPlan) {
+            const gen = await produceCloudIllustration(env, {
+              teacherId,
+              userRole: role,
+              caseId,
+              stem: promptText,
+              plan: localPlan,
+              answerCanonical: answer.canonical,
+              teacherRequest,
+              waitUntil,
+            });
+            if (gen.ok) {
+              return jsonResponse({ result: { figure: null, illustration: gen.illustration, note: localNote }, meta: localMeta });
+            }
+            return jsonResponse({
+              result: { figure: null, illustration: null, note: gen.error || '일러스트를 생성하지 못했어요.' },
+              meta: localMeta,
+            });
+          }
+          const drawn = gateOrReasons(localRes.result.figure);
+          if (drawn.figure) {
+            const leak = figureRevealsAnswer(drawn.figure, { prompt: promptText, box, choices, answer });
+            if (leak) {
+              return jsonResponse({
+                result: {
+                  figure: null,
+                  note: `그림에 정답이 드러나 쓰지 않았어요: ${leak}`,
+                  ...failedFigure(localRes.result.figure),
+                  errors: [`그림에 정답이 드러났어요: ${leak}`.slice(0, 300)],
+                },
+                meta: localMeta,
+              });
+            }
+            return jsonResponse({ result: { figure: drawn.figure, note: '' }, meta: localMeta });
+          }
+          if (drawn.errors.length) {
+            return jsonResponse({
+              result: {
+                figure: null,
+                note: `다시 그린 그림도 검사를 통과하지 못했어요: ${drawn.errors[0]}`,
+                ...failedFigure(localRes.result.figure),
+                errors: drawn.errors,
+              },
+              meta: localMeta,
+            });
+          }
+          if (localNote) {
+            return jsonResponse({ result: { figure: null, note: localNote }, meta: localMeta });
+          }
+        }
+      }
+
+      const wantsIllustrationMode =
+        drawMode === 'illustration' ||
+        (drawMode === 'auto' &&
+          (EXPLICIT_ILLUSTRATION_REQUEST_RE.test(teacherRequest) ||
+            (Boolean(currentIllustration) && !/도형|그래프|좌표/.test(teacherRequest))));
+
+      if (wantsIllustrationMode) {
+        const planPrompt = buildIllustrationPlanPrompt({
+          unitLabel,
+          difficulty,
+          problem: problemText,
+          answerCanonical: answer.canonical,
+          figureText,
+          ...(teacherRequest ? { teacherRequest } : {}),
+          ...(currentIllustration ? { currentIllustration } : {}),
+        });
+        const { data, meta } = await runWaterfallJson<{ illustrationPlan?: unknown; note?: unknown }>({
+          env,
+          teacherId,
+          userRole: role,
+          feature: 'reconstruct',
+          system: SHARED_SYSTEM_PROMPT,
+          userPrompt: planPrompt,
+          image: null,
+          maxTokens: 4096,
+          waitUntil,
+        });
+        const plan = sanitizeIllustrationPlan(data?.illustrationPlan);
+        const note = typeof data?.note === 'string' && data.note.trim() ? clip(data.note, 300) : '';
+        if (!plan) {
+          return jsonResponse({
+            result: {
+              figure: null,
+              illustration: null,
+              note: note || '일러스트 장면을 구성하지 못했어요. 요청을 조금 더 구체적으로 적어 주세요.',
+            },
+            meta,
+          });
+        }
+        const gen = await produceCloudIllustration(env, {
+          teacherId,
+          userRole: role,
+          caseId,
+          stem: promptText,
+          plan,
+          answerCanonical: answer.canonical,
+          teacherRequest,
+          waitUntil,
+        });
+        if (gen.ok) {
+          return jsonResponse({ result: { figure: null, illustration: gen.illustration, note }, meta });
+        }
+        return jsonResponse({
+          result: {
+            figure: null,
+            illustration: null,
+            note: gen.error || '일러스트를 생성하지 못했어요. 잠시 후 다시 시도해 주세요.',
+          },
+          meta,
+        });
+      }
+
       const prompt = buildRedrawFigurePrompt({
-        unitLabel: clip(body.unitLabel, 160),
+        unitLabel,
         difficulty,
-        problem: variantProblemText(promptText, box, choices),
-        figureText: body.figureText ? clip(body.figureText, 600) : '',
-        originalFigure: gateOrReasons(body.originalFigure).figure,
+        problem: problemText,
+        figureText,
+        originalFigure,
         failed: body.failed && typeof body.failed === 'object' ? body.failed : null,
         errors,
-        ...(teacherRequest ? { teacherRequest, currentFigure: gateOrReasons(body.currentFigure).figure } : {}),
+        drawMode,
+        ...(currentIllustration ? { currentIllustration } : {}),
+        ...(teacherRequest ? { teacherRequest, currentFigure } : {}),
       });
-      const { data, meta } = await runWaterfallJson<{ figure?: unknown; note?: unknown }>({
+      const { data, meta } = await runWaterfallJson<{ figure?: unknown; illustrationPlan?: unknown; note?: unknown }>({
         env,
         teacherId,
         userRole: role,
@@ -635,6 +995,29 @@ export async function processAiOperation(
         }
         return jsonResponse({ result: { figure: drawn.figure, note: '' }, meta });
       }
+      if (drawMode !== 'figure') {
+        const plan = sanitizeIllustrationPlan(data?.illustrationPlan);
+        if (plan) {
+          const gen = await produceCloudIllustration(env, {
+            teacherId,
+            userRole: role,
+            caseId,
+            stem: promptText,
+            plan,
+            answerCanonical: answer.canonical,
+            teacherRequest,
+            waitUntil,
+          });
+          if (gen.ok) {
+            const note = typeof data?.note === 'string' && data.note.trim() ? clip(data.note, 300) : '';
+            return jsonResponse({ result: { figure: null, illustration: gen.illustration, note }, meta });
+          }
+          return jsonResponse({
+            result: { figure: null, illustration: null, note: gen.error || '일러스트를 생성하지 못했어요.' },
+            meta,
+          });
+        }
+      }
       if (drawn.errors.length) {
         return jsonResponse({
           result: { figure: null, note: `다시 그린 그림도 검사를 통과하지 못했어요: ${drawn.errors[0]}`, ...failedFigure(data?.figure), errors: drawn.errors },
@@ -649,17 +1032,95 @@ export async function processAiOperation(
     // (checkExamItem), with its kind (difficulty) and 배점 kept. Same sign-in, limits, personal-key rules and metering
     // (`reconstruct`) as 「AI 동형문항 만들기」: everything above this point and runWaterfallJson are shared.
     if (subpath === '/revise-item') {
+      const caseId = parseOptionalCaseId(body.caseId);
       const teacherRequest = cleanTeacherRequest(body.teacherRequest, 500);
       if (!teacherRequest) return jsonResponse({ error: '어떻게 고칠지 적어 주세요.' }, 400);
       const current = cleanReviseSource(body.item);
       if (!current) return jsonResponse({ error: '고칠 문항이 없습니다.' }, 400);
+      const unitLabel = clip(body.unitLabel, 160);
+      const originalProblem = clip(body.originalProblem, 6_000);
+      const originalFigure = gateOrReasons(body.originalFigure).figure;
+      const originalFigureText = body.originalFigureText ? clip(body.originalFigureText, 1_000) : '';
+
+      const finalizeRevision = async (
+        answered: Record<string, unknown>,
+        meta: AiResponseMeta,
+        allowPrebuiltIllustration: boolean,
+      ): Promise<Response> => {
+        const raw: Record<string, unknown> = allowPrebuiltIllustration
+          ? { ...answered }
+          : { ...answered, illustration: null };
+        for (const key of REVISE_COPIED_KEYS) if (raw[key] === undefined) raw[key] = current[key];
+        if (typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
+          return jsonResponse({ error: 'AI가 수정안을 내지 못했어요. 요청을 조금 바꿔 다시 시도해 주세요.' }, 502);
+        }
+        // The figure & illustration: keep existing unless dropped or replaced.
+        const dropFigure = FIGURE_REMOVAL.test(teacherRequest);
+        const hasReplacementIll = Boolean(
+          sanitizeIllustration(raw.illustration) || sanitizeIllustrationPlan(raw.illustrationPlan),
+        );
+        if (raw.figure === undefined || raw.figure === null || (typeof raw.figure === 'string' && KEEP_FIGURE.test(raw.figure))) {
+          raw.figure = dropFigure || hasReplacementIll ? null : current.figure;
+        }
+        if (!dropFigure && !wroteFigure(raw.figure) && !hasReplacementIll && current.illustration) {
+          raw.illustration = current.illustration;
+        }
+        raw.difficulty = current.difficulty;
+        if (!isResponseKind(raw.responseKind)) raw.responseKind = current.responseKind;
+        const checked = checkExamItem(raw, {
+          figureExpected: Boolean(current.figure) && !dropFigure && !hasReplacementIll,
+          figureUnwanted: dropFigure,
+          points: () => current.points,
+          before: { numbers: statedNumbers(splitPointsMark(current.prompt).stem, current.box), figure: current.figure },
+        });
+        const item = await materializeItemIllustration(env, {
+          teacherId,
+          userRole: role,
+          caseId,
+          item: checked,
+          teacherRequest,
+          waitUntil,
+        });
+        return jsonResponse({ result: { item }, meta });
+      };
+
+      // Hybrid local-first pipeline for revise-item
+      if (isLocalWorkerSecretConfigured(env)) {
+        const auth = await loadTeacherIllustrationAuth(env, teacherId);
+        const localRes = await tryLocalWorkerPipeline<{ item?: unknown; items?: unknown; model?: unknown }>(env, {
+          teacherId,
+          kind: 'revise-item',
+          personalKeyFirst: auth.personalKeyFirst,
+          payload: {
+            ...(caseId ? { caseId } : {}),
+            unitLabel,
+            teacherRequest,
+            item: current,
+            originalProblem,
+            originalFigure,
+            originalFigureText,
+          },
+        });
+        if (localRes.usedLocal && localRes.result && typeof localRes.result === 'object') {
+          const answered =
+            localRes.result.item ?? (Array.isArray(localRes.result.items) ? localRes.result.items[0] : null);
+          if (answered && typeof answered === 'object' && !Array.isArray(answered)) {
+            return finalizeRevision(
+              answered as Record<string, unknown>,
+              buildLocalWorkerMeta(localRes.workerId, localRes.result.model),
+              true,
+            );
+          }
+        }
+      }
+
       const prompt = buildReviseItemPrompt({
-        unitLabel: clip(body.unitLabel, 160),
+        unitLabel,
         teacherRequest,
         item: current,
-        originalProblem: clip(body.originalProblem, 6_000),
-        originalFigure: gateOrReasons(body.originalFigure).figure,
-        originalFigureText: body.originalFigureText ? clip(body.originalFigureText, 1_000) : '',
+        originalProblem,
+        originalFigure,
+        originalFigureText,
       });
       const { data, meta } = await runWaterfallJson<{ item?: unknown; items?: unknown }>({
         env,
@@ -676,26 +1137,7 @@ export async function processAiOperation(
       if (!answered || typeof answered !== 'object' || Array.isArray(answered)) {
         return jsonResponse({ error: 'AI가 수정안을 내지 못했어요. 요청을 조금 바꿔 다시 시도해 주세요.' }, 502);
       }
-      const raw: Record<string, unknown> = { ...(answered as Record<string, unknown>) };
-      for (const key of REVISE_COPIED_KEYS) if (raw[key] === undefined) raw[key] = current[key];
-      if (typeof raw.prompt !== 'string' || !raw.prompt.trim()) {
-        return jsonResponse({ error: 'AI가 수정안을 내지 못했어요. 요청을 조금 바꿔 다시 시도해 주세요.' }, 502);
-      }
-      // The figure: "keep" (or nothing written) leaves the item's own, unless the teacher asked for it to go. The
-      // stale-number check in checkExamItem refuses it when a stated number changed.
-      const dropFigure = FIGURE_REMOVAL.test(teacherRequest);
-      if (raw.figure === undefined || raw.figure === null || (typeof raw.figure === 'string' && KEEP_FIGURE.test(raw.figure))) {
-        raw.figure = dropFigure ? null : current.figure;
-      }
-      raw.difficulty = current.difficulty;
-      if (!isResponseKind(raw.responseKind)) raw.responseKind = current.responseKind;
-      const item = checkExamItem(raw, {
-        figureExpected: Boolean(current.figure) && !dropFigure,
-        figureUnwanted: dropFigure,
-        points: () => current.points,
-        before: { numbers: statedNumbers(splitPointsMark(current.prompt).stem, current.box), figure: current.figure },
-      });
-      return jsonResponse({ result: { item }, meta });
+      return finalizeRevision(answered as Record<string, unknown>, meta, false);
     }
 
     return jsonResponse({ error: '알 수 없는 AI 경로입니다.' }, 404);

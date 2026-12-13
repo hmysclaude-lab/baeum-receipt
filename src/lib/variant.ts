@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from 'react';
 import { parseExamPoints } from './examPoints.ts';
 export { defaultPoints, parseExamPoints, pointsForNewItem } from './examPoints.ts';
+import { sanitizePublicIllustration } from './illustration/types.ts';
 import type {
   ReceiptSnapshot,
   ReconstructedItem,
@@ -82,6 +83,7 @@ export function pointsOptionValue(points: unknown): '' | '2' | '3' | '4' {
  */
 export function receiptItemFromVariant(item: ReconstructedItem): NonNullable<ReceiptSnapshot['reconstructedItem']> {
   const points = parseExamPoints(item.points);
+  const illustration = !item.figure ? sanitizePublicIllustration(item.illustration) : null;
   return {
     title: item.title,
     difficultyLabel: DIFF_META[item.difficulty]?.receiptLabel || '동형 문제',
@@ -94,6 +96,7 @@ export function receiptItemFromVariant(item: ReconstructedItem): NonNullable<Rec
     hint: item.hint,
     figure: item.figure,
     ...(item.figure && item.figurePresentation !== undefined ? { figurePresentation: item.figurePresentation } : {}),
+    ...(illustration ? { illustration } : {}),
     figureText: item.figureText,
     ...(item.box && item.box.items.length ? { box: item.box } : {}),
     ...(points ? { points } : {}),

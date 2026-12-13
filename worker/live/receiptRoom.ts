@@ -19,8 +19,13 @@ import {
 } from '../../src/lib/live/protocol.ts';
 import { applyLiveOp, gradeStudentAnswer, itemViewForRole } from '../../src/lib/live/reducer.ts';
 import { sanitizeAnswer, sheetProposalWellFormed } from '../../src/lib/live/protocol.ts';
-import { SHEET_MAX_H, SHEET_VERSIONS, type SheetItem, type SheetNote, type SheetRefusal } from '../../src/lib/sheet/types.ts';
-import { layoutFitsItem, sanitizeSheetNote, sheetHeight, sheetStartPages } from '../../src/lib/sheet/v1.ts';
+import { SHEET_MAX_H, SHEET_VERSIONS, sheetVersionForItem, type SheetItem, type SheetNote, type SheetRefusal } from '../../src/lib/sheet/types.ts';
+import {
+  layoutFitsItemForVersion,
+  sanitizeSheetNoteAny,
+  sheetHeightForVersion,
+  sheetStartPagesForVersion,
+} from '../../src/lib/sheet/v2.ts';
 import { sheetItemHash } from '../../src/lib/sheet/item.ts';
 import type { VariantStroke } from '../../src/types/domain.ts';
 import { exchangeable, parseExStrokes, planInkMerge, toExStroke } from '../ati/inkMerge.ts';
@@ -483,7 +488,7 @@ export class ReceiptRoom {
     // Decided: from here no await comes before the record is in memory, so nothing can slip in between.
     this.sheets[note] = sheet;
     const cur = this.notes[note] ?? emptyItemState();
-    const next: LiveItemState = { ...cur, pages: Math.max(cur.pages, sheetStartPages(sheet.layout.h)) };
+    const next: LiveItemState = { ...cur, pages: Math.max(cur.pages, sheetStartPagesForVersion(sheet.layout, sheet.v)) };
     this.notes[note] = next;
     const { strokes: _s, ...fields } = next;
     try {
@@ -516,11 +521,12 @@ export class ReceiptRoom {
    * record every viewer reads back unchanged (`sanitizeSheetNote`).
    */
   private acceptedSheet(item: SheetItem, msg: Extract<ClientMsg, { t: 'sheet' }>): SheetNote | null {
+    if (msg.v !== sheetVersionForItem(item)) return null;
     const hash = sheetItemHash(item);
     if (hash !== msg.hash) return null;
-    if (!layoutFitsItem(item, msg.layout)) return null;
-    if (msg.layout.h > SHEET_MAX_H || sheetHeight(item, msg.layout) !== msg.layout.h) return null;
-    return sanitizeSheetNote({ v: msg.v, hash, item, layout: msg.layout });
+    if (!layoutFitsItemForVersion(item, msg.layout, msg.v)) return null;
+    if (msg.layout.h > SHEET_MAX_H || sheetHeightForVersion(item, msg.layout, msg.v) !== msg.layout.h) return null;
+    return sanitizeSheetNoteAny({ v: msg.v, hash, item, layout: msg.layout });
   }
 
   /* ------------------------------------------------------------ ATIMATH exchange (from the Worker only) */

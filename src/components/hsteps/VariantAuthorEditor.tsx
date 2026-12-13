@@ -14,6 +14,7 @@ import { verifyCalculationDetailed, verifyCalculationExpr } from '../../lib/math
 import { DIFF_OPTIONS, parseExamPoints, POINTS_OPTIONS, pointsOptionValue, RESPONSE_KIND_OPTIONS } from '../../lib/variant.ts';
 import { figureRevealsAnswer } from '../../lib/figure/variantFigureGuard.ts';
 import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
+import { IllustrationImage } from '../figure/IllustrationImage.tsx';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
 import type { ExamBox, StudentCase } from '../../types/domain.ts';
 import { VariantFigureTools } from './VariantFigureTools.tsx';
@@ -395,8 +396,16 @@ export function VariantAuthorEditor({
           onChange={onChange}
           onToast={onToast ?? (() => undefined)}
         />
-        {!item.figure && !item.figureRepair && !originalFigure && <p className="hint">이 문항에는 그림이 없습니다.</p>}
+        {!item.figure && !item.illustration && !item.figureRepair && !originalFigure && <p className="hint">이 문항에는 그림이 없습니다.</p>}
       </section>
+
+      {!item.figure && item.illustration && (
+        <section className="variant-author-section">
+          <div className="exam-illustration">
+            <IllustrationImage illustration={item.illustration} />
+          </div>
+        </section>
+      )}
 
       {/* 2-b. 도형 정답 노출 자동 가드 */}
       {item.figure && (

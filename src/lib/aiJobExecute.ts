@@ -5,6 +5,7 @@ import type {
 import { gateAiFigure } from './figure/normalize.ts';
 import type { FigureSpec } from './figure/spec.ts';
 import { figureRevealsAnswer, numberTokens } from './figure/variantFigureGuard.ts';
+import { sanitizeIllustration, type ItemIllustration, type VisualDrawMode } from './illustration/types.ts';
 import { verifyCalculationExpr } from './rationalVerify.ts';
 import { parseExamPoints, pointsForNewItem } from './examPoints.ts';
 import { clientAiTimeoutMs } from './aiFeatureProfiles.ts';
@@ -115,9 +116,13 @@ export function parseExamBox(raw: unknown): ExamBox | null {
   return kind && items.length ? { kind, items } : null;
 }
 
-/** The server's note that a figure was expected but did not pass the check. Gone once a figure is kept. */
-function parseFigureRepair(raw: unknown, figure: FigureSpec | null): ReconstructedItem['figureRepair'] {
-  if (figure || !raw || typeof raw !== 'object') return null;
+/** The server's note that a figure was expected but did not pass the check. Gone once a figure or illustration is kept. */
+function parseFigureRepair(
+  raw: unknown,
+  figure: FigureSpec | null,
+  illustration: ItemIllustration | null = null,
+): ReconstructedItem['figureRepair'] {
+  if (figure || illustration || !raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
   const errors = Array.isArray(r.errors) ? r.errors.map((e) => String(e).slice(0, 300)).filter(Boolean).slice(0, 8) : [];
   return { errors, ...(r.failed && typeof r.failed === 'object' ? { failed: r.failed } : {}) };
@@ -378,6 +383,8 @@ function itemFromServer(raw: Record<string, unknown>, frame: ItemFrame): Reconst
     }
   }
 
+  const checkedIllustration = checkedFigure ? null : sanitizeIllustration(raw.illustration);
+
   const analysisObj = (raw.analysis || {}) as Record<string, unknown>;
   return {
     id: frame.id,
@@ -404,10 +411,11 @@ function itemFromServer(raw: Record<string, unknown>, frame: ItemFrame): Reconst
     checkWarning,
     figureText: raw.figureText ? String(raw.figureText) : '',
     figure: checkedFigure,
+    ...(checkedIllustration ? { illustration: checkedIllustration } : {}),
     figureGuardWarning,
     box,
     ...(frame.points ? { points: frame.points } : {}),
-    figureRepair: parseFigureRepair(raw.figureRepair, checkedFigure),
+    figureRepair: parseFigureRepair(raw.figureRepair, checkedFigure, checkedIllustration),
     providerTier: frame.meta.tier,
     modelUsed: frame.meta.model,
     createdAt: frame.createdAt,
@@ -448,6 +456,7 @@ async function callReconstructAi(transport: AiTransport, payload: {
     {
       method: 'POST',
       body: JSON.stringify({
+        ...(payload.caseId ? { caseId: payload.caseId } : {}),
         unitLabel: payload.unitLabel,
         originalProblem: payload.originalProblem,
         diagnosis: payload.diagnosis,
@@ -506,15 +515,13 @@ type RedrawSource = Pick<ReconstructedItem, 'prompt' | 'box' | 'choices' | 'answ
   figureRepair?: ReconstructedItem['figureRepair'];
   /** The item's figure, if it has one: with a teacher's request it goes along as `currentFigure`, the figure to change. */
   figure?: ReconstructedItem['figure'];
+  /** The item's current illustration, if it has one. */
+  illustration?: ReconstructedItem['illustration'];
 };
 
 /**
- * Asks AI to draw an item's figure (「그림 다시 그리기」, 「그림 만들기」, and the automatic retries): with the original
- * figure to follow, the figure that failed and the checker's reasons (`failed`/`errors`; by default the item's own
- * `figureRepair`), and the teacher's request in their words if any (cut to 200 characters; empty means none) —
- * with the item's own figure as `currentFigure` when it has one, so 「반지름 표시를 왼쪽으로」 changes that figure.
- * The figure passed the gate and the answer-leak guard on the server, and the guard once more here. When it did
- * not, `failed` (the figure the model wrote, if small enough) and `errors` (the reasons) are for the next try.
+ * Asks AI to draw an item's figure or monochrome illustration (「그림 다시 그리기」, 「그림 만들기」,
+ * 「일러스트 만들기/다시 그리기」, and the automatic retries).
  */
 async function callRedrawFigureAi(transport: AiTransport, params: {
   caseId?: string | null;
@@ -522,20 +529,33 @@ async function callRedrawFigureAi(transport: AiTransport, params: {
   item: RedrawSource;
   originalFigure?: FigureSpec | null;
   teacherRequest?: string;
+  drawMode?: VisualDrawMode;
   failed?: unknown;
   errors?: string[];
-}): Promise<{ figure: FigureSpec | null; note: string; meta?: AiResponseMeta; failed?: unknown; errors?: string[] }> {
+}): Promise<{
+  figure: FigureSpec | null;
+  illustration?: ItemIllustration | null;
+  note: string;
+  meta?: AiResponseMeta;
+  failed?: unknown;
+  errors?: string[];
+}> {
   const { item } = params;
   const teacherRequest = teacherWords(params.teacherRequest, REDRAW_REQUEST_MAX);
   const failedBefore = params.failed !== undefined ? params.failed : item.figureRepair?.failed;
   const errorsBefore = params.errors ?? item.figureRepair?.errors ?? [];
   const choices = item.responseKind === 'multiple-choice' ? (item.choices ?? []) : [];
   const currentFigure = teacherRequest ? gatedFigureOrNull(item.figure) : null;
-  const res = await transport<{ result: { figure?: unknown; note?: unknown; failed?: unknown; errors?: unknown }; meta: AiResponseMeta }>(
+  const currentIllustration = sanitizeIllustration(item.illustration);
+  const res = await transport<{
+    result: { figure?: unknown; illustration?: unknown; note?: unknown; failed?: unknown; errors?: unknown };
+    meta: AiResponseMeta;
+  }>(
     '/api/ai/redraw-figure',
     {
       method: 'POST',
       body: JSON.stringify({
+        ...(params.caseId ? { caseId: params.caseId } : {}),
         unitLabel: params.unitLabel,
         difficulty: item.difficulty,
         prompt: item.prompt,
@@ -546,8 +566,10 @@ async function callRedrawFigureAi(transport: AiTransport, params: {
         originalFigure: gatedFigureOrNull(params.originalFigure),
         failed: failedBefore && typeof failedBefore === 'object' ? failedBefore : null,
         errors: errorsBefore.map((e) => String(e).slice(0, 300)).slice(0, 8),
+        ...(params.drawMode ? { drawMode: params.drawMode } : {}),
         ...(teacherRequest ? { teacherRequest } : {}),
         ...(currentFigure ? { currentFigure } : {}),
+        ...(currentIllustration ? { currentIllustration } : {}),
       }),
     },
     { timeoutMs: clientAiTimeoutMs('reconstruct') },
@@ -566,10 +588,17 @@ async function callRedrawFigureAi(transport: AiTransport, params: {
       figure = null;
     }
   }
-  if (figure) return { figure, note: '', meta: res.meta };
+  if (figure) return { figure, illustration: null, note: '', meta: res.meta };
+  const illustration = sanitizeIllustration(result.illustration);
+  if (illustration) return { figure: null, illustration, note: '', meta: res.meta };
   return {
     figure: null,
-    note: note || '그림을 그리지 못했어요. 그림 편집으로 직접 고쳐 주세요.',
+    illustration: null,
+    note:
+      note ||
+      (params.drawMode === 'illustration'
+        ? '일러스트를 만들지 못했어요. 요청을 바꿔 다시 시도해 주세요.'
+        : '그림을 그리지 못했어요. 그림 편집으로 직접 고쳐 주세요.'),
     meta: res.meta,
     ...(failed !== undefined ? { failed } : {}),
     ...(errors.length ? { errors } : {}),
@@ -595,7 +624,7 @@ async function redrawMissingFigures(
   },
 ): Promise<ReconstructedItem[]> {
   const out = [...items];
-  const todo = out.map((it, i) => (it.figureRepair && !it.figure ? i : -1)).filter((i) => i >= 0);
+  const todo = out.map((it, i) => (it.figureRepair && !it.figure && !it.illustration ? i : -1)).filter((i) => i >= 0);
   const redrawOne = async (i: number) => {
     let failed = out[i].figureRepair?.failed;
     let errors = out[i].figureRepair?.errors ?? [];
@@ -609,7 +638,11 @@ async function redrawMissingFigures(
       }
       const refused = tried.figure ? (ctx.refuse?.(out[i], tried.figure) ?? null) : null;
       if (tried.figure && !refused) {
-        out[i] = { ...out[i], figure: tried.figure, figureRepair: null, figureGuardWarning: null };
+        out[i] = { ...out[i], figure: tried.figure, illustration: null, figureRepair: null, figureGuardWarning: null };
+        return;
+      }
+      if (tried.illustration) {
+        out[i] = { ...out[i], figure: null, illustration: tried.illustration, figureRepair: null, figureGuardWarning: null };
         return;
       }
       if (tried.figure && refused) tried = { ...tried, figure: null, note: refused, failed: tried.figure, errors: [refused] };
@@ -658,7 +691,8 @@ async function callReviseItemAi(transport: AiTransport, payload: {
   if (!teacherRequest) throw new ApiHttpError('어떻게 고칠지 적어 주세요.', 400);
   const points = parseExamPoints(current.points);
   const currentFigure = gatedFigureOrNull(current.figure);
-  const res = await transport<{ result: { item?: unknown }; meta: AiResponseMeta }>(
+  const currentIllustration = !currentFigure ? sanitizeIllustration(current.illustration) : null;
+  const res = await transport<{ result: { item?: unknown; illustrationNote?: unknown }; meta: AiResponseMeta }>(
     '/api/ai/revise-item',
     {
       method: 'POST',
@@ -683,6 +717,7 @@ async function callReviseItemAi(transport: AiTransport, payload: {
           checkExpr: current.checkExpr ?? '',
           figureText: current.figureText ?? '',
           figure: currentFigure,
+          ...(currentIllustration ? { illustration: currentIllustration } : {}),
           ...(points ? { points } : {}),
         },
         originalProblem: payload.originalProblem || undefined,
@@ -719,8 +754,15 @@ async function callReviseItemAi(transport: AiTransport, payload: {
     teacherRequest: requestForRedraw(teacherRequest),
     refuse: (revisedItem, figure) => staleFigureReason(figure, before, statedNumbers(revisedItem.prompt, revisedItem.box)),
   });
-  let figureNote: string | undefined;
-  if (!item.figure && item.figureRepair) {
+  const rawRecord = raw as Record<string, unknown>;
+  const serverIllustrationNote =
+    typeof rawRecord.illustrationNote === 'string' && rawRecord.illustrationNote.trim()
+      ? rawRecord.illustrationNote.trim().slice(0, 300)
+      : typeof res.result?.illustrationNote === 'string' && res.result.illustrationNote.trim()
+        ? res.result.illustrationNote.trim().slice(0, 300)
+        : undefined;
+  let figureNote: string | undefined = serverIllustrationNote;
+  if (!item.figure && !item.illustration && item.figureRepair) {
     const reason = item.figureRepair.errors[0] || '그림이 검사를 통과하지 못했어요.';
     const sameNumbers = before.numbers.join(',') === statedNumbers(item.prompt, item.box).join(',');
     const ownStillFits =

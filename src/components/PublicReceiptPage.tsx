@@ -11,6 +11,7 @@ import type { PublicAtiInfo } from '../lib/atiApi.ts';
 import { sheetItemFromSnapshot } from '../lib/sheet/item.ts';
 import type { SheetItem } from '../lib/sheet/types.ts';
 import { useLivePadSheet, type PadPaper } from '../lib/sheet/usePadSheet.ts';
+import { ReceiptTokenProvider } from '../lib/illustration/ReceiptTokenContext.tsx';
 import {
   fetchPublicReceipt,
   updatePublicReceiptChecks,
@@ -406,12 +407,13 @@ export function PublicReceiptPage({ token }: { token: string }) {
   } as CSSProperties;
 
   return (
-    <main
-      className={`public-receipt-page${hasLivePad ? ' has-live-pad' : ''}${hasStageTabs ? ' has-stage-tabs' : ''}${
-        hasSheetPad ? ' has-sheet-pad' : ''
-      }`}
-      style={pageStyle}
-    >
+    <ReceiptTokenProvider token={token}>
+      <main
+        className={`public-receipt-page${hasLivePad ? ' has-live-pad' : ''}${hasStageTabs ? ' has-stage-tabs' : ''}${
+          hasSheetPad ? ' has-sheet-pad' : ''
+        }`}
+        style={pageStyle}
+      >
       {hasStageTabs && (
         <div ref={stageTabsShellRef} className="sr-stage-tabs-shell">
           <nav
@@ -533,6 +535,7 @@ export function PublicReceiptPage({ token }: { token: string }) {
                           : '재구성 문항'
                     }
                     problemFigure={item === 'reconstructed' ? snapshot.reconstructedItem?.figure : snapshot.problemFigure}
+                    problemIllustration={item === 'reconstructed' ? snapshot.reconstructedItem?.illustration : snapshot.problemIllustration}
                     problemFigureText={item === 'reconstructed' ? snapshot.reconstructedItem?.figureText : snapshot.problemFigureText}
                     problemFigurePresentation={
                       item === 'reconstructed' ? snapshot.reconstructedItem?.figurePresentation : snapshot.problemFigurePresentation
@@ -563,6 +566,7 @@ export function PublicReceiptPage({ token }: { token: string }) {
             : '질문 왼쪽 네모 칸을 눌러 완료 표시를 남길 수 있습니다.'}
         {expiresAt && ` (열람 만료: ${new Date(expiresAt).toLocaleDateString('ko-KR')})`}
       </p>
-    </main>
+      </main>
+    </ReceiptTokenProvider>
   );
 }

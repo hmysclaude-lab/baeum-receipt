@@ -1,5 +1,5 @@
 import { SHEET_VERSIONS, type SheetNote, type SheetProposal, type SheetRefusal } from '../sheet/types.ts';
-import { sanitizeSheetNote } from '../sheet/v1.ts';
+import { sanitizeSheetNoteAny } from '../sheet/v2.ts';
 import { isLiveItemKey, type LiveItemKey, type LiveRoomState } from './protocol.ts';
 
 /**
@@ -32,7 +32,7 @@ function sameNote(a: SheetNote, b: SheetNote): boolean {
  * so a screen that draws it does not redraw on every `hello` (the HTTP fallback sends one every 3 s).
  */
 export function readRoomSheet(raw: unknown, prev?: SheetNote | null): SheetNote {
-  const note = sanitizeSheetNote(raw) ?? unreadable(raw);
+  const note = sanitizeSheetNoteAny(raw) ?? unreadable(raw);
   return prev && sameNote(prev, note) ? prev : note;
 }
 

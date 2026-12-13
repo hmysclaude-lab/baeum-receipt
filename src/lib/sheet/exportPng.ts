@@ -17,8 +17,35 @@ import { SHEET_V1 } from './v1.ts';
 const MARGIN_BELOW = 60;
 /** At most this long for the copy's fonts before it is drawn with what it has. */
 const FONT_WAIT_MS = 3000;
+/** At most this long for cloned illustrations/images to finish decoding before snapshotting. */
+const IMAGE_WAIT_MS = 3000;
 /** Largest picture in device px a phone's canvas still takes. */
 const MAX_PIXELS = 14_000_000;
+
+async function waitForImages(root: ParentNode, maxMs = IMAGE_WAIT_MS): Promise<void> {
+  const imgs = Array.from(root.querySelectorAll('img'));
+  if (imgs.length === 0) return;
+  const waitOne = (img: HTMLImageElement) =>
+    new Promise<void>((resolve) => {
+      const finish = () => {
+        if (typeof img.decode === 'function') {
+          img.decode().then(() => resolve(), () => resolve());
+        } else {
+          resolve();
+        }
+      };
+      if (img.complete) {
+        finish();
+        return;
+      }
+      img.addEventListener('load', finish, { once: true });
+      img.addEventListener('error', () => resolve(), { once: true });
+    });
+  await Promise.race([
+    Promise.all(imgs.map(waitOne)),
+    new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, maxMs))),
+  ]);
+}
 
 /** The lowest point any stroke reaches, in units (half its width under its lowest point). */
 export function lowestInk(strokes: readonly VariantStroke[]): number {
@@ -96,6 +123,7 @@ export async function exportSheetPng(opts: {
   host.appendChild(clone);
   document.body.appendChild(host);
   try {
+    await waitForImages(clone, IMAGE_WAIT_MS);
     const { default: html2canvas } = await import('html2canvas');
     // Words on their own baseline: html2canvas's baseline probe is inline while it draws (html2canvasBaseline.ts).
     const shot = await withHtml2canvasBaseline(() => html2canvas(clone, {
@@ -112,17 +140,22 @@ export async function exportSheetPng(opts: {
         if (box) box.style.visibility = 'visible';
         doc.querySelectorAll<HTMLElement>('[data-sheet-export] .xs1').forEach((root) => root.setAttribute('data-sheet-fonts', 'ok'));
         const fonts = doc.fonts;
-        if (!fonts) return;
         void doc.body?.offsetHeight;
-        const settle = (async () => {
-          try {
-            await fonts.load(SHEET_FONT, sheetPrintedText(sheet.item));
-          } catch {
-            /* drawn with what the frame has */
-          }
-          await fonts.ready;
-        })();
-        await Promise.race([settle, new Promise((resolve) => setTimeout(resolve, FONT_WAIT_MS))]);
+        const settleFonts = fonts
+          ? (async () => {
+              try {
+                await fonts.load(SHEET_FONT, sheetPrintedText(sheet.item));
+              } catch {
+                /* drawn with what the frame has */
+              }
+              await fonts.ready;
+            })()
+          : Promise.resolve();
+        const settleImgs = box ? waitForImages(box, IMAGE_WAIT_MS) : Promise.resolve();
+        await Promise.race([
+          Promise.all([settleFonts, settleImgs]),
+          new Promise((resolve) => setTimeout(resolve, FONT_WAIT_MS)),
+        ]);
       },
     }));
 

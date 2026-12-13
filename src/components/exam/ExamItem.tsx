@@ -1,7 +1,9 @@
 import { useId, type ReactNode } from 'react';
 import type { ExamBox, ExamPoints } from '../../types/domain.ts';
 import type { FigureSpec } from '../../lib/figure/spec.ts';
+import type { ItemIllustration, PublicItemIllustration } from '../../lib/illustration/types.ts';
 import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
+import { IllustrationImage } from '../figure/IllustrationImage.tsx';
 import { MathText } from '../MathText.tsx';
 
 /**
@@ -15,7 +17,9 @@ export interface ExamItemContent {
   box?: ExamBox | null;
   figure?: FigureSpec | null;
   figurePresentation?: unknown;
-  /** Words for a figure that cannot be drawn. Shown only when there is no figure. */
+  /** CSAT-style monochrome textbook illustration. Shown only when there is no figure. */
+  illustration?: ItemIllustration | PublicItemIllustration | null;
+  /** Words for a figure that cannot be drawn. Shown only when there is no figure or illustration. */
   figureText?: string;
   choices?: ReadonlyArray<{ id: string; text: string }>;
 }
@@ -217,6 +221,7 @@ export function ExamItem({
   box,
   figure,
   figurePresentation,
+  illustration,
   figureText,
   choices,
   number,
@@ -246,6 +251,10 @@ export function ExamItem({
       {figure ? (
         <div className="exam-figure">
           <BaeumFigureView figure={figure} presentation={figurePresentation} fallbackUrl="" caption="" alt={label ? `${label} 그림` : '문제 그림'} />
+        </div>
+      ) : illustration ? (
+        <div className="exam-illustration">
+          <IllustrationImage illustration={illustration} />
         </div>
       ) : words ? (
         <pre className="exam-figure-text">{words}</pre>

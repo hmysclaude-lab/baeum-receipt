@@ -382,6 +382,48 @@ async function loadTeacherProfileConfig(
   }
 }
 
+export interface TeacherIllustrationAuth {
+  personalKeyFirst: boolean;
+  allowFallback: boolean;
+  preferredProvider: PreferredAiProvider;
+  personalGeminiKey: string | null;
+}
+
+/**
+ * Loads the teacher's personal-key-first preference and decrypted BYOK Gemini key (if saved)
+ * for cloud illustration generation and local-worker queue eligibility.
+ */
+export async function loadTeacherIllustrationAuth(
+  env: WorkerEnv,
+  teacherId: string,
+): Promise<TeacherIllustrationAuth> {
+  const defaultRetention = intEnv(env.DEFAULT_PHOTO_RETENTION_DAYS, 14, 7, 30);
+  const [profile, keys] = await Promise.all([
+    loadTeacherProfileConfig(env, teacherId, defaultRetention),
+    loadTeacherPersonalKeys(env, teacherId).catch(() => []),
+  ]);
+  let personalGeminiKey: string | null = null;
+  const encSecret = env.KEY_ENCRYPTION_SECRET || '';
+  const gemKey = keys.find((k) => k.provider === 'gemini');
+  if (gemKey && encSecret.length >= 16) {
+    try {
+      personalGeminiKey = await decryptPersonalKey(gemKey.encrypted_key, gemKey.key_iv, encSecret, {
+        teacherId,
+        provider: 'gemini',
+        keyVersion: gemKey.key_version ?? 1,
+      });
+    } catch (err) {
+      console.error('load_teacher_illustration_gemini_key_failed', err);
+    }
+  }
+  return {
+    personalKeyFirst: profile.preferences.personalKeyFirst === true,
+    allowFallback: profile.preferences.allowFallback !== false,
+    preferredProvider: profile.preferences.preferredProvider,
+    personalGeminiKey,
+  };
+}
+
 /**
  * Resolves effective daily call caps.
  * Operator credit pools default to 1,000 calls/day per provider (Claude & Vertex AI).

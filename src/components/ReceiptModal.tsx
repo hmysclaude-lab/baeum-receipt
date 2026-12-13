@@ -10,6 +10,7 @@ import type { LiveItemKey, ReceiptAnswerKey } from '../lib/live/protocol.ts';
 import type { AtiSettings } from '../lib/atiApi.ts';
 import { liveItemsForSnapshot } from '../lib/live/answerKey.ts';
 import { withHtml2canvasBaseline } from '../lib/sheet/html2canvasBaseline.ts';
+import { sanitizePublicIllustration } from '../lib/illustration/types.ts';
 import { issueShareableReceipt, revokeShareableReceipt } from '../lib/api.ts';
 import { MathText } from './MathText.tsx';
 import { FigureView } from '../lib/figure/FigureView.tsx';
@@ -109,6 +110,7 @@ export function ReceiptPaperContent({
               stem={snapshot.problemText}
               figure={snapshot.problemFigure}
               figurePresentation={snapshot.problemFigurePresentation}
+              illustration={snapshot.problemIllustration}
               figureText={snapshot.problemFigureText}
               label="핵심 문제"
             />
@@ -234,6 +236,7 @@ export function ReceiptPaperContent({
               box={snapshot.reconstructedItem.box}
               figure={snapshot.reconstructedItem.figure}
               figurePresentation={snapshot.reconstructedItem.figurePresentation}
+              illustration={snapshot.reconstructedItem.illustration}
               figureText={snapshot.reconstructedItem.figureText}
               choices={snapshot.reconstructedItem.choices}
               choiceMode={reconstructedPad ? 'none' : 'print'}
@@ -413,10 +416,33 @@ export function ReceiptModal({
     : isExpressOrFeedback
       ? Boolean(memoEnabled && canAttachCoreProblemPad)
       : memoEnabled;
-  const effectiveSnapshot: ReceiptSnapshot =
+  const baseEffectiveSnapshot: ReceiptSnapshot =
     isExpressOrFeedback && effectiveMemoEnabled && !snapshot.problemText
       ? withCaseProblem(snapshot, availableCoreProblem)
       : snapshot;
+  const sanitizedProblemIllus = !baseEffectiveSnapshot.problemFigure
+    ? sanitizePublicIllustration(baseEffectiveSnapshot.problemIllustration)
+    : null;
+  const sanitizedReconIllus =
+    baseEffectiveSnapshot.reconstructedItem && !baseEffectiveSnapshot.reconstructedItem.figure
+      ? sanitizePublicIllustration(baseEffectiveSnapshot.reconstructedItem.illustration)
+      : null;
+  const effectiveSnapshot: ReceiptSnapshot =
+    baseEffectiveSnapshot.problemIllustration !== undefined ||
+    baseEffectiveSnapshot.reconstructedItem?.illustration !== undefined
+      ? {
+          ...baseEffectiveSnapshot,
+          ...(sanitizedProblemIllus ? { problemIllustration: sanitizedProblemIllus } : { problemIllustration: undefined }),
+          ...(baseEffectiveSnapshot.reconstructedItem
+            ? {
+                reconstructedItem: {
+                  ...baseEffectiveSnapshot.reconstructedItem,
+                  ...(sanitizedReconIllus ? { illustration: sanitizedReconIllus } : { illustration: undefined }),
+                },
+              }
+            : {}),
+        }
+      : baseEffectiveSnapshot;
   const liveItems = liveItemsForSnapshot(effectiveSnapshot);
 
   const generateQrLink = async () => {
@@ -485,6 +511,28 @@ export function ReceiptModal({
   const captureBlob = async (): Promise<Blob> => {
     const paper = printRef.current;
     if (!paper) throw new Error('영수증 영역을 찾을 수 없습니다.');
+    const imgs = Array.from(paper.querySelectorAll('img'));
+    if (imgs.length > 0) {
+      await Promise.race([
+        Promise.all(
+          imgs.map(
+            (img) =>
+              new Promise<void>((resolve) => {
+                const done = () => {
+                  if (typeof img.decode === 'function') img.decode().then(() => resolve(), () => resolve());
+                  else resolve();
+                };
+                if (img.complete) done();
+                else {
+                  img.addEventListener('load', done, { once: true });
+                  img.addEventListener('error', () => resolve(), { once: true });
+                }
+              }),
+          ),
+        ),
+        new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+      ]);
+    }
     // Words on their own baseline: without this the app's reset put every word about half an em low in the PNG.
     const canvas = await withHtml2canvasBaseline(() =>
       html2canvas(paper, {

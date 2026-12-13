@@ -513,7 +513,7 @@ describe('room: a note gets its sheet once, from the room', () => {
     const { room, join } = await openRoom([meta]);
     const s = join('student', 'S', meta.receiptId);
     const p = proposal(clientItem(reflectSnapshot(), 'reconstructed'));
-    await sendTo(room, s, sheetMsg('reconstructed', { ...p, v: 2 }));
+    await sendTo(room, s, sheetMsg('reconstructed', { ...p, v: 3 }));
     expect(s.last('sheet')).toEqual({ t: 'sheet', item: 'reconstructed', sheet: null, reason: 'version' });
     expect(db.reads).toHaveLength(0);
   });
@@ -979,12 +979,12 @@ describe('client: what the room said about the paper', () => {
     const raw = {
       items: {},
       revealAnswers: false,
-      sheets: { reconstructed: { ...good, extra: 'x' }, problem: { v: 2, hash: 'b'.repeat(16), item: {}, layout: {} }, bogus: good },
+      sheets: { reconstructed: { ...good, extra: 'x' }, problem: { v: 3, hash: 'b'.repeat(16), item: {}, layout: {} }, bogus: good },
       sheetOpen: ['problem', 'reconstructed', 'nope', 'problem'],
     } as unknown as LiveRoomState;
     const first = readRoomState(raw);
     expect(first.sheets?.reconstructed).toEqual(sanitizeSheetNote(good));
-    expect(first.sheets?.problem?.v).toBe(2);
+    expect(first.sheets?.problem?.v).toBe(3);
     expect(Object.keys(first.sheets ?? {})).toEqual(['reconstructed', 'problem']);
     expect(first).not.toHaveProperty('sheetOpen'); // both slots have sheets
     const again = readRoomState(JSON.parse(JSON.stringify(raw)), first);
@@ -1019,7 +1019,7 @@ describe('client: what the room said about the paper', () => {
     expect(sheetStateFor({ items: {}, revealAnswers: false }, 'problem', none)).toBe('blank');
     expect(sheetVersionFor(state, 'reconstructed')).toBe(1);
     expect(sheetVersionFor(state, 'problem')).toBeUndefined();
-    expect(sheetVersionFor({ ...state, sheets: { reconstructed: { ...v1(item), v: 2 } } }, 'reconstructed')).toBeUndefined();
+    expect(sheetVersionFor({ ...state, sheets: { reconstructed: { ...v1(item), v: 3 } } }, 'reconstructed')).toBeUndefined();
   });
 });
 

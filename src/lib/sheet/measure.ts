@@ -16,18 +16,17 @@ import {
   sheetUnitHtml,
 } from '../../components/sheet/sheetMarkup.ts';
 import { sheetItemHash } from './item.ts';
-import { SHEET_LOGICAL_W, type SheetItem, type SheetLayout, type SheetLine } from './types.ts';
+import { SHEET_LOGICAL_W, sheetVersionForItem, type SheetItem, type SheetLayout, type SheetLine } from './types.ts';
 import {
   SHEET_V1,
   breakSheetLines,
   sheetChoiceCols,
   sheetFigureBox,
-  sheetHeight,
-  sheetRuns,
   sheetUnits,
   toSheetLine,
   type SheetUnit,
 } from './v1.ts';
+import { sheetHeightForVersion, sheetIllustrationBox, sheetRunsForVersion } from './v2.ts';
 
 type Measured = { layout: SheetLayout; fontsOk: boolean };
 
@@ -100,9 +99,10 @@ async function measureRuns(
   item: SheetItem,
   root: HTMLElement,
   fontWaitMs: number,
+  version: 1 | 2,
 ): Promise<{ runs: SheetLine[][]; cols?: 1 | 2 | 3 | 5; fontsOk: boolean }> {
   // Every text the item can print, cut into units. A choice run keeps its text whatever the columns.
-  const allRuns = sheetRuns(item, 1);
+  const allRuns = sheetRunsForVersion(item, 1, version);
   const unitsByRun = allRuns.map((run) => sheetUnits(run.text));
 
   // 1. Every unit alone, one per row, so the browser has to lay the words out and ask for their faces.
@@ -132,7 +132,7 @@ async function measureRuns(
   }
 
   // 3. Lines by the pure rule, then each line drawn as a viewer draws it, for its width and height (3.3-6).
-  const runs = sheetRuns(item, cols ?? 1);
+  const runs = sheetRunsForVersion(item, cols ?? 1, version);
   root.textContent = '';
   const drawn = runs.map((run, i) => {
     const units: SheetUnit[] = unitsByRun[i];
@@ -180,10 +180,17 @@ async function measureNow(item: SheetItem, fontWaitMs: number): Promise<Measured
   if (typeof document === 'undefined' || !document.body) throw new Error('measureSheet needs a browser');
   const { host, root } = measuringBox();
   try {
-    const { runs, cols, fontsOk } = await measureRuns(item, root, fontWaitMs);
+    const version = sheetVersionForItem(item);
+    const { runs, cols, fontsOk } = await measureRuns(item, root, fontWaitMs, version);
     const fig = figureBox(item);
-    const rest: Omit<SheetLayout, 'h'> = { runs, ...(fig ? { fig } : {}), ...(cols ? { cols } : {}) };
-    return { layout: { h: sheetHeight(item, rest), ...rest }, fontsOk };
+    const illus = !fig && item.illustration ? (sheetIllustrationBox(item.illustration) ?? undefined) : undefined;
+    const rest: Omit<SheetLayout, 'h'> = {
+      runs,
+      ...(fig ? { fig } : {}),
+      ...(illus ? { illus } : {}),
+      ...(cols ? { cols } : {}),
+    };
+    return { layout: { h: sheetHeightForVersion(item, rest, version), ...rest }, fontsOk };
   } finally {
     host.remove();
   }

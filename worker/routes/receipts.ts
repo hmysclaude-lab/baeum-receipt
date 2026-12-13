@@ -10,7 +10,9 @@ import {
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import { readFigurePresentation } from '../../src/lib/figure/presentation.ts';
+import { sanitizePublicIllustration } from '../../src/lib/illustration/types.ts';
 import type { HStepsStage, ReceiptSnapshot } from '../../src/types/domain.ts';
+import { servePublicReceiptIllustration } from './illustrations.ts';
 import {
   callRoom,
   saveVariantInCaseRoom,
@@ -119,6 +121,10 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
   }
   if (!out.problemFigure && typeof r.problemFigureText === 'string' && r.problemFigureText.trim()) {
     out.problemFigureText = r.problemFigureText.slice(0, 1_000);
+  }
+  const safeProblemIllustration = sanitizePublicIllustration(r.problemIllustration);
+  if (safeProblemIllustration) {
+    out.problemIllustration = safeProblemIllustration;
   }
   if (typeof r.problemText === 'string' && r.problemText.trim()) {
     out.problemText = r.problemText.slice(0, 3_000);
@@ -231,6 +237,8 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
             .filter((c) => c.text)
         : undefined;
 
+      const safeIllustration = sanitizePublicIllustration(ri.illustration);
+
       out.reconstructedItem = {
         title: safeStr(ri.title, 120),
         difficultyLabel: safeStr(ri.difficultyLabel, 40),
@@ -245,6 +253,7 @@ export function pickStudentSafeSnapshot(raw: unknown, overrideSerialNo?: string)
         ...(typeof ri.figureText === 'string' && ri.figureText.trim()
           ? { figureText: ri.figureText.slice(0, 1_000) }
           : {}),
+        ...(safeIllustration ? { illustration: safeIllustration } : {}),
         ...(boxKind && boxItems.length ? { box: { kind: boxKind, items: boxItems } } : {}),
         ...(points ? { points } : {}),
       };
@@ -408,6 +417,40 @@ export async function handlePublicReceiptRoute(
   env: WorkerEnv,
   rawToken: string,
 ): Promise<Response> {
+  // GET /api/public/receipts/:token/illustrations/:id — Serve illustration referenced by this active receipt only
+  const illMatch = /^([^/]+)\/illustrations\/([^/]+)$/.exec(rawToken);
+  if (illMatch) {
+    if (request.method !== 'GET') {
+      return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, PUBLIC_RECEIPT_HEADERS);
+    }
+    const token = normalizeReceiptToken(illMatch[1]);
+    const illustrationId = illMatch[2];
+    if (!token) {
+      return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400, PUBLIC_RECEIPT_HEADERS);
+    }
+    if (!hasSupabaseConfig(env)) {
+      return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503, PUBLIC_RECEIPT_HEADERS);
+    }
+    const ip = clientIpFromRequest(request);
+    if (!checkRateLimit(`pr:ill:${ip}`, 120, 60_000)) {
+      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
+    }
+    const nowIso = encodeURIComponent(new Date().toISOString());
+    const res = await sbAdminFetch(
+      env,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,snapshot`,
+    );
+    if (!res.ok) {
+      return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
+    }
+    const rows = (await res.json().catch(() => [])) as Array<{ id: string; snapshot: unknown }>;
+    const row = rows[0];
+    if (!row) {
+      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
+    }
+    return await servePublicReceiptIllustration(env, row.snapshot, illustrationId);
+  }
+
   const token = normalizeReceiptToken(rawToken);
   if (!token) {
     return jsonResponse({ error: '유효하지 않은 영수증 링크입니다.' }, 400, PUBLIC_RECEIPT_HEADERS);

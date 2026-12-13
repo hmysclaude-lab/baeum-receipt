@@ -635,6 +635,7 @@ export function ReflectPanel({
       activeItem?.points,
       activeItem?.figure,
       activeItem?.figurePresentation,
+      activeItem?.illustration,
       activeItem?.figureText,
       activeItem?.choices,
       activeItem?.responseKind,
@@ -827,8 +828,7 @@ export function ReflectPanel({
               </span>
             </p>
             <p id="reflect-teacher-request-figure" className="hint" style={{ margin: '2px 0 0', fontSize: 12.5 }}>
-              그림은 평면도형, 좌표평면의 그래프, 각기둥·각뿔 같은 입체의 겨냥도만 그릴 수 있어요. 사람·사물·장면 같은
-              일러스트는 그리지 못해서, 그릴 수 있는 도형·그래프로 바꾸거나 말로 적어 둬요.
+              도형·좌표 그래프·다면체는 정확한 수학 도판으로, 생활 상황·확률·입체 사물 장면은 수능형 흑백 교과서 선화 일러스트로 자동 생성해요.
             </p>
             <div
               role="group"
@@ -1099,6 +1099,7 @@ export function ReflectPanel({
                           box={activeItem.box}
                           figure={activeItem.figure}
                           figurePresentation={activeItem.figurePresentation}
+                          illustration={activeItem.illustration}
                           figureText={activeItem.figureText}
                           choiceMode="none"
                           label="재구성 문항"

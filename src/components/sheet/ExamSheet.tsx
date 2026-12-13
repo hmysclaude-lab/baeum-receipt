@@ -1,11 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type NamedExoticComponent, type ReactNode } from 'react';
 import { gateFigure } from '../../lib/figure/gate.ts';
 import { BaeumFigureView } from '../figure/BaeumFigureView.tsx';
-import { SHEET_LOGICAL_W, type SheetItem, type SheetLayout, type SheetNote } from '../../lib/sheet/types.ts';
-import { SHEET_V1, sheetParts, sheetRuns, sheetUnits, type SheetPart } from '../../lib/sheet/v1.ts';
+import { IllustrationImage } from '../figure/IllustrationImage.tsx';
+import { SHEET_LOGICAL_W, SHEET_VERSIONS, type SheetItem, type SheetLayout, type SheetNote } from '../../lib/sheet/types.ts';
+import { SHEET_V1, sheetUnits } from '../../lib/sheet/v1.ts';
+import { sheetPartsForVersion, sheetRunsForVersion, type SheetPartAny } from '../../lib/sheet/v2.ts';
 import { SHEET_FONT, isDisplayLine, runLines, sheetLineHtml, sheetLineUnits, sheetPrintedText } from './sheetMarkup.ts';
 import '../../styles/sheet-font-v1.css';
 import '../../styles/exam-sheet-v1.css';
+import '../../styles/exam-sheet-v2.css';
 
 /**
  * The item of a sheet drawn from its stored lines, 1000 px wide (the pad scales it): every line a fixed block,
@@ -39,9 +42,10 @@ interface DrawnRun {
   height: number;
 }
 interface SheetModel {
+  version: number;
   item: SheetItem;
   layout: SheetLayout;
-  parts: SheetPart[];
+  parts: SheetPartAny[];
   runs: Map<string, DrawnRun>;
   cols: 1 | 2 | 3 | 5;
   /** The figure passes the gate today and is drawn in its stored box. */
@@ -51,11 +55,11 @@ interface SheetModel {
 }
 
 function sheetModel(sheet: SheetNote | null | undefined): SheetModel | null {
-  if (!sheet || sheet.v !== V.version || !sheet.item || !sheet.layout) return null;
-  const { item, layout } = sheet;
+  if (!sheet || !SHEET_VERSIONS.includes(sheet.v) || !sheet.item || !sheet.layout) return null;
+  const { v, item, layout } = sheet;
   const cols = layout.cols ?? 1;
   const runs = new Map<string, DrawnRun>();
-  sheetRuns(item, cols).forEach((run, index) => {
+  sheetRunsForVersion(item, cols, v).forEach((run, index) => {
     const units = sheetUnits(run.text);
     const stored = runLines(layout, index);
     const lines = stored.map((line, k) => {
@@ -72,7 +76,16 @@ function sheetModel(sheet: SheetNote | null | undefined): SheetModel | null {
       figureOk = false;
     }
   }
-  return { item, layout, parts: sheetParts(item, layout), runs, cols, figureOk, text: sheetPrintedText(item) };
+  return {
+    version: v,
+    item,
+    layout,
+    parts: sheetPartsForVersion(item, layout, v),
+    runs,
+    cols,
+    figureOk,
+    text: sheetPrintedText(item),
+  };
 }
 
 /** The faces for these words are loaded already (or there is no way to know: show the words). */
@@ -127,7 +140,7 @@ function Run({ run }: { run: DrawnRun | undefined }) {
   );
 }
 
-function Part({ model, part }: { model: SheetModel; part: SheetPart }): ReactNode {
+function Part({ model, part }: { model: SheetModel; part: SheetPartAny }): ReactNode {
   const { item, layout, runs } = model;
   const style = { height: part.height };
   switch (part.part) {
@@ -174,6 +187,17 @@ function Part({ model, part }: { model: SheetModel; part: SheetPart }): ReactNod
         <div className="xs1-part xs1-fig" data-sheet-part="fig" style={style}>
           <div className="xs1-fig-box" style={{ width: fig.w, height: fig.h, marginLeft: (SHEET_LOGICAL_W - fig.w) / 2 }}>
             {model.figureOk && <BaeumFigureView figure={item.figure} presentation={item.figurePresentation} fallbackUrl="" caption="" />}
+          </div>
+        </div>
+      );
+    }
+    case 'illustration': {
+      const illus = layout.illus;
+      if (!illus) return null;
+      return (
+        <div className="xs1-part xs2-illus" data-sheet-part="illustration" style={style}>
+          <div className="xs2-illus-box" style={{ width: part.w, height: part.h, marginLeft: part.x }}>
+            {item.illustration && <IllustrationImage illustration={item.illustration} />}
           </div>
         </div>
       );
@@ -285,7 +309,7 @@ export const ExamSheet: NamedExoticComponent<{ sheet: SheetNote }> = memo(functi
   return (
     <section
       ref={rootRef}
-      className="xs1"
+      className={model.version === 2 ? 'xs1 xs2' : 'xs1'}
       aria-label={heading ? `문제지: ${heading}` : '문제지'}
       data-sheet-fit-count={0}
       data-sheet-fonts={fontsReady ? 'ok' : 'wait'}

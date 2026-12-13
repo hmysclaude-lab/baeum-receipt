@@ -8,7 +8,7 @@
  *
  * Pure (no DOM, no React): the Worker builds the room's own copy of the item with the same functions.
  */
-import type { ExamBox, ExamPoints, ReceiptSnapshot, ReconstructedItem } from '../../types/domain.ts';
+import type { ExamBox, ExamPoints, PublicItemIllustration, ReceiptSnapshot, ReconstructedItem } from '../../types/domain.ts';
 import type { LiveItemKey } from '../live/protocol.ts';
 import type { SheetItem } from './types.ts';
 
@@ -61,8 +61,48 @@ interface PrintedFields {
   box?: unknown;
   figure?: unknown;
   figurePresentation?: unknown;
+  illustration?: unknown;
   figureText?: unknown;
   choices?: unknown;
+}
+
+const ILLUS_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ILLUS_INLINE_RE = /^inline-[a-z0-9_-]{4,48}$/i;
+const ILLUS_DATA_URL_RE = /^data:image\/(?:png|webp|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
+const ILLUS_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/webp', 'image/jpeg']);
+
+/** Reads a student-safe illustration field-by-field (no enumeration, no prompt/source kept). */
+function readIllustration(value: unknown): PublicItemIllustration | undefined {
+  if (!isRecord(value)) return undefined;
+  const id = typeof value.id === 'string' ? value.id.trim() : '';
+  const rawData = typeof value.dataUrl === 'string' ? value.dataUrl.trim() : '';
+  const dataUrl = rawData && rawData.length <= 550_000 && ILLUS_DATA_URL_RE.test(rawData) ? rawData : undefined;
+  const stored = ILLUS_UUID_RE.test(id);
+  const inline = ILLUS_INLINE_RE.test(id) && Boolean(dataUrl);
+  if (!stored && !inline) return undefined;
+  const rawAlt =
+    typeof value.alt === 'string'
+      ? value.alt.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 300)
+      : '';
+  const alt = rawAlt || '문제 상황을 나타낸 흑백 선화 삽화';
+  const safeDim = (raw: unknown, fallback: number): number => {
+    const n = typeof raw === 'number' ? Math.round(raw) : Number.parseInt(String(raw ?? ''), 10);
+    return Number.isFinite(n) && n >= 64 && n <= 4096 ? n : fallback;
+  };
+  const width = safeDim(value.width, 900);
+  const height = safeDim(value.height, 600);
+  const mimeType =
+    typeof value.mimeType === 'string' && ILLUS_MIMES.has(value.mimeType)
+      ? (value.mimeType as PublicItemIllustration['mimeType'])
+      : undefined;
+  return {
+    id,
+    alt,
+    width,
+    height,
+    ...(mimeType ? { mimeType } : {}),
+    ...(!stored && dataUrl ? { dataUrl } : {}),
+  };
 }
 
 /** A JSON value as storage and the wire would return it, so the room's copy and a browser's copy are equal. */
@@ -115,9 +155,14 @@ function build(fields: PrintedFields): SheetItem | null {
     const presentation = fields.figurePresentation === undefined ? undefined : jsonCopy(fields.figurePresentation);
     if (presentation !== undefined && presentation !== null) item.figurePresentation = presentation;
   } else {
-    // Words for a figure are printed only when there is no figure.
-    const words = trimmed(fields.figureText);
-    if (words) item.figureText = words;
+    const illustration = readIllustration(fields.illustration);
+    if (illustration) {
+      item.illustration = illustration;
+    } else {
+      // Words for a figure are printed only when there is no figure or illustration.
+      const words = trimmed(fields.figureText);
+      if (words) item.figureText = words;
+    }
   }
   const choices = readChoices(fields.choices);
   if (choices) item.choices = choices;
@@ -146,6 +191,7 @@ export function sheetItemFromSnapshot(snapshot: Partial<ReceiptSnapshot> | null 
       stem: split.stem,
       figure: snapshot.problemFigure,
       figurePresentation: snapshot.problemFigurePresentation,
+      illustration: snapshot.problemIllustration,
       figureText: snapshot.problemFigureText,
       choices: split.choices,
     });
@@ -166,6 +212,7 @@ export function sheetItemFromSnapshot(snapshot: Partial<ReceiptSnapshot> | null 
       box: source.box,
       figure: source.figure,
       figurePresentation: source.figurePresentation,
+      illustration: source.illustration,
       figureText: source.figureText,
       choices: own ?? inline?.choices,
     });
@@ -188,7 +235,9 @@ export function sheetItemsFromSnapshot(snapshot: Partial<ReceiptSnapshot> | null
  * heading and number from the caller. null when the item has no prompt.
  */
 export function sheetItemFromVariant(
-  item: Pick<ReconstructedItem, 'prompt' | 'box' | 'points' | 'figure' | 'figurePresentation' | 'figureText' | 'choices' | 'responseKind'>,
+  item: Pick<ReconstructedItem, 'prompt' | 'box' | 'points' | 'figure' | 'figurePresentation' | 'figureText' | 'choices' | 'responseKind'> & {
+    illustration?: ReconstructedItem['illustration'];
+  },
   opts: { heading: string; number?: number | string },
 ): SheetItem | null {
   if (!isRecord(item)) return null;
@@ -200,6 +249,7 @@ export function sheetItemFromVariant(
     box: item.box,
     figure: item.figure,
     figurePresentation: item.figurePresentation,
+    illustration: item.illustration,
     figureText: item.figureText,
     choices: item.responseKind === 'multiple-choice' ? item.choices : undefined,
   });
@@ -248,18 +298,19 @@ export function sheetItemHash(item: SheetItem): string {
   const source = (isRecord(item) ? item : {}) as Partial<SheetItem>;
   const box = isRecord(source.box) && Array.isArray(source.box.items) && source.box.items.length ? [source.box.kind, source.box.items] : null;
   const choices = Array.isArray(source.choices) && source.choices.length ? source.choices.map((choice) => [choice?.id ?? '', choice?.text ?? '']) : null;
-  return hash64(
-    canonical([
-      'sheet-item',
-      source.heading || '',
-      source.number || '',
-      source.stem || '',
-      source.points || null,
-      box,
-      source.figure ?? null,
-      source.figurePresentation ?? null,
-      source.figureText || '',
-      choices,
-    ]),
-  );
+  const illustration = !source.figure ? readIllustration(source.illustration) : undefined;
+  const parts: unknown[] = [
+    'sheet-item',
+    source.heading || '',
+    source.number || '',
+    source.stem || '',
+    source.points || null,
+    box,
+    source.figure ?? null,
+    source.figurePresentation ?? null,
+    source.figureText || '',
+    choices,
+  ];
+  if (illustration) parts.push(illustration);
+  return hash64(canonical(parts));
 }

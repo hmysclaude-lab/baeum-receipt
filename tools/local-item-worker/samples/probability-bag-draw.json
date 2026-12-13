@@ -1,0 +1,18 @@
+{
+  "kind": "reconstruct",
+  "leaseSeconds": 300,
+  "payload": {
+    "caseId": "sample-prob-bag-001",
+    "unitLabel": "중2 확률 — 경우의 수와 확률",
+    "originalProblem": "교실에서 민수와 지수가 흰 공 3개와 검은 공 5개가 들어 있는 주머니에서 차례대로 공을 한 개씩 꺼내기로 하였다. 꺼낸 공은 다시 넣지 않을 때, 민수가 흰 공을 꺼내고 이어서 지수도 흰 공을 꺼낼 확률을 구하시오.",
+    "diagnosis": "비복원 추출에서 두 번째 꺼낼 때 전체 공의 개수가 1 줄어든다는 조건을 놓치고 분모를 그대로 8로 계산함.",
+    "correctAnswer": "$\\frac{3}{28}$",
+    "difficulty": "same",
+    "responseKind": "multiple-choice",
+    "count": 1,
+    "includePoints": false,
+    "drawMode": "auto",
+    "teacherRequest": "학생 두 명이 주머니에서 공을 뽑는 수능 시험지 스타일 흑백 선화 삽화를 넣어 주세요.",
+    "existingSummaries": []
+  }
+}

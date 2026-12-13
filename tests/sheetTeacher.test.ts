@@ -319,7 +319,7 @@ describe('the R card (ReflectPanel, 5.6)', () => {
   });
 
   it('a paper printed by a newer version: the refresh line, no pad, and the item card', () => {
-    const newer = { ...printed, v: 2 };
+    const newer = { ...printed, v: 3 };
     const { html, pads } = reflectScreen([withAttempt(item, { strokes: [pen('s1')], sheet: newer as SheetNote })]);
     expect(html).toContain(PRACTICE_SHEET_TEXT.reload);
     expect(html).toContain(PRACTICE_SHEET_TEXT.reloadButton);
@@ -482,7 +482,7 @@ describe('the teacher live view (TeacherLiveView, 5.2)', () => {
   });
 
   it('shows the refresh line and no pad for a sheet this build cannot draw, live and in the replay', () => {
-    const state: LiveRoomState = { ...sheetRoom(), sheets: { reconstructed: { ...ROOM_SHEET, v: 2 } } };
+    const state: LiveRoomState = { ...sheetRoom(), sheets: { reconstructed: { ...ROOM_SHEET, v: 3 } } };
     for (const mode of ['live', 'replay'] as const) {
       const { html, pads } = teacherItem({ live: fakeLive(state), workspace: workspaceOf(state), mode });
       expect(html).toContain(TEACHER_SHEET_TEXT.reload);

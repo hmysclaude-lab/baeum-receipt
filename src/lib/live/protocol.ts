@@ -1,6 +1,6 @@
 import type { VariantResponseKind, VariantStroke } from '../../types/domain.ts';
 import type { SheetLayout, SheetNote, SheetRefusal } from '../sheet/types.ts';
-import { sanitizeSheetLayout } from '../sheet/v1.ts';
+import { sanitizeSheetLayoutForVersion } from '../sheet/v2.ts';
 
 /**
  * Live solution protocol — shared by the Durable Object (worker/live/receiptRoom.ts), the browser client
@@ -316,13 +316,14 @@ function parseSheetProposal(m: Record<string, unknown>): ClientMsg | null {
   if (!isLiveItemKey(m.item)) return null;
   const v = typeof m.v === 'number' && Number.isInteger(m.v) && m.v >= 0 && m.v <= 999 ? m.v : 0;
   const hash = typeof m.hash === 'string' && SHEET_HASH_RE.test(m.hash) ? m.hash : '';
-  const layout = sanitizeSheetLayout(m.layout) ?? { h: 0, runs: [] };
+  const layout = sanitizeSheetLayoutForVersion(m.layout, v === 2 ? 2 : 1) ?? { h: 0, runs: [] };
   return { t: 'sheet', item: m.item, v, hash, layout };
 }
 
 /** Whether a proposal's own numbers can be a sheet at all (before the room compares them with its item). */
-export function sheetProposalWellFormed(msg: { hash: string; layout: SheetLayout }): boolean {
-  return SHEET_HASH_RE.test(msg.hash) && sanitizeSheetLayout(msg.layout) !== null;
+export function sheetProposalWellFormed(msg: { v?: number; hash: string; layout: SheetLayout }): boolean {
+  const v = msg.v === 2 ? 2 : 1;
+  return SHEET_HASH_RE.test(msg.hash) && sanitizeSheetLayoutForVersion(msg.layout, v) !== null;
 }
 
 /**

@@ -46,9 +46,9 @@ const allowedFields: Record<Exclude<AiJobKind, 'batch'>, string> = {
     'unitLabel problem transcript diagnosis errorType remedy studentAnswer correctAnswer memo scanMarksSummary supportSummary',
   'simpler-question': 'unitLabel originalQuestion studentResponse prereqCatalog depth parentQuestionId',
   reconstruct:
-    'unitId standardIds unitLabel originalProblem diagnosis correctAnswer difficulty responseKind count existingSummaries image originalFigure originalFigureText includePoints teacherRequest',
-  'redraw-figure': 'unitLabel item originalFigure teacherRequest failed errors',
-  'revise-item': 'unitLabel item teacherRequest originalProblem originalFigure originalFigureText',
+    'caseId unitId standardIds unitLabel originalProblem diagnosis correctAnswer difficulty responseKind count existingSummaries image originalFigure originalFigureText includePoints teacherRequest',
+  'redraw-figure': 'caseId unitLabel item originalFigure teacherRequest failed errors drawMode',
+  'revise-item': 'caseId unitLabel item teacherRequest originalProblem originalFigure originalFigureText',
 };
 
 function cleanInput(kind: AiJobKind, input: unknown): Record<string, unknown> {
@@ -72,6 +72,11 @@ function cleanInput(kind: AiJobKind, input: unknown): Record<string, unknown> {
     const item = { ...selected.item };
     delete item.attempt;
     delete item.practicePad;
+    if (isRecord(item.illustration)) {
+      const ill = { ...item.illustration };
+      delete ill.dataUrl;
+      item.illustration = ill;
+    }
     selected.item = item;
   } else if (kind === 'redraw-figure' || kind === 'revise-item') {
     throw new ApiHttpError('대상 문항을 확인해 주세요.', 400);

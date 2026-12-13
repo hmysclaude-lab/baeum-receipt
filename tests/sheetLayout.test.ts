@@ -134,7 +134,7 @@ describe('sheet constants (contract section 2)', () => {
   it('types.ts holds the public numbers', () => {
     expect([SHEET_VERSION, [...SHEET_VERSIONS], SHEET_LOGICAL_W, SHEET_MAX_H, SHEET_MIN_WORK, SHEET_MAX_CSS_W, SHEET_FULLSCREEN_MAX_CSS_W]).toEqual([
       1,
-      [1],
+      [1, 2],
       1000,
       4200,
       900,

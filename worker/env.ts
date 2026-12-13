@@ -20,6 +20,13 @@ export interface WorkerEnv {
   VERTEX_THINKING_LEVEL?: string;
   VERTEX_FALLBACK_MODEL?: string;
   VERTEX_CREDITS_VALID_UNTIL?: string;
+  // Cloud illustration fallback (Vertex AI Gemini Image, default gemini-nano-banana-3 @ global with fallback chain)
+  VERTEX_IMAGE_MODEL?: string;
+  VERTEX_IMAGE_LOCATION?: string;
+  // Mac mini full-pipeline local worker shared secret (>= 32 chars). Off unless set.
+  BAEUM_LOCAL_WORKER_SECRET?: string;
+  // Claim wait before falling back to cloud Worker + Vertex Gemini Image (default 15000 ms)
+  LOCAL_WORKER_CLAIM_TIMEOUT_MS?: string;
   // Voice input (worker/voice/config.ts): live captions model/location, final transcript model, max seconds
   VERTEX_LIVE_MODEL?: string;
   VERTEX_LIVE_LOCATION?: string;
