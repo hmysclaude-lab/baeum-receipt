@@ -337,7 +337,8 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
         case 'op': {
           if (cur) {
             const item = cur.items[msg.op.item] ?? emptyItemState();
-            const res = applyLiveOp(item, msg.op, msg.by, msg.ts);
+            // The room says whose a stroke is: a student's one put back by the teacher is still the student's.
+            const res = applyLiveOp(item, msg.op, msg.by, msg.ts, msg.op.kind === 'add' ? msg.op.stroke.author : undefined);
             if (res.ok) commitConfirmed({ ...cur, items: { ...cur.items, [msg.op.item]: res.state } });
           }
           if (msg.cid && msg.from === clientIdRef.current) setPending(pendingRef.current.filter((p) => p.msg.cid !== msg.cid));

@@ -43,9 +43,10 @@ function pagesNeeded(strokes: VariantStroke[]): number {
 
 /**
  * Applies one op as `role` at server time `now`. Returns the new item state and the op as stored
- * (author and timestamps stamped). Never mutates `item`.
+ * (author and timestamps stamped). Never mutates `item`. `owner`: whose a new stroke is when it is not `role`'s, as the
+ * room knows it (a student's stroke the teacher erased and put back); never what a client claims.
  */
-export function applyLiveOp(item: LiveItemState, op: LiveOp, role: LiveRole, now: number): ApplyResult {
+export function applyLiveOp(item: LiveItemState, op: LiveOp, role: LiveRole, now: number, owner: LiveRole = role): ApplyResult {
   const touch = (s: LiveItemState): LiveItemState => (role === 'student' ? { ...s, lastStudentAt: now } : s);
 
   switch (op.kind) {
@@ -54,7 +55,7 @@ export function applyLiveOp(item: LiveItemState, op: LiveOp, role: LiveRole, now
       if (existing && !canModify(role, existing)) return { ok: false, reason: 'forbidden' };
       if (!existing && item.strokes.length >= LIVE_MAX_STROKES_PER_ITEM) return { ok: false, reason: 'limit' };
       const duration = Math.max(0, Math.min(MAX_PEN_DURATION_MS, op.stroke.t1 - op.stroke.t0));
-      const stroke: LiveStroke = { ...op.stroke, author: existing ? existing.author : role, t0: now - duration, t1: now };
+      const stroke: LiveStroke = { ...op.stroke, author: existing ? existing.author : owner, t0: now - duration, t1: now };
       const strokes = existing
         ? item.strokes.map((s) => (s.id === stroke.id ? stroke : s))
         : [...item.strokes, stroke];

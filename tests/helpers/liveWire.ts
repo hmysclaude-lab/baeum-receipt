@@ -18,6 +18,8 @@ export interface LiveWire {
   opened: number;
   /** Every message that reached the room, as sent. */
   reached: ClientMsg[];
+  /** Delivers what others in the room caused since the last message of this client. */
+  receive: () => void;
   /** The browser notices that the connection is gone. */
   drop: () => void;
   /** The student HTTP fallback against the same room. */
@@ -30,7 +32,7 @@ export interface LiveWire {
 export async function installLiveWire(meta: LiveRoomMeta, made = makeRoom()): Promise<LiveWire> {
   const { room, join, storage } = made;
   await callRoom(room, '/register', meta, { method: 'POST' });
-  const sockets: Array<{ drop: () => void; readyState: number }> = [];
+  const sockets: Array<{ drop: () => void; pump: () => void; readyState: number }> = [];
   let seq = 0;
   const strip = (msg: ServerMsg): ServerMsg | null => {
     if (!wire.oldServer) return msg;
@@ -53,6 +55,7 @@ export async function installLiveWire(meta: LiveRoomMeta, made = makeRoom()): Pr
     oldServer: false,
     opened: 0,
     reached: [],
+    receive: () => sockets.at(-1)?.pump(),
     drop: () => sockets.at(-1)?.drop(),
     exchange: async (msgs) => {
       if (!wire.online) throw new TypeError('offline');
@@ -93,7 +96,7 @@ export async function installLiveWire(meta: LiveRoomMeta, made = makeRoom()): Pr
         this.pump();
       }, 1);
     }
-    private pump() {
+    pump() {
       while (this.ws && this.read < this.ws.sent.length) {
         const msg = strip(this.ws.sent[this.read]);
         this.read += 1;

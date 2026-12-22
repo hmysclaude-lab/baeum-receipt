@@ -3,6 +3,7 @@ import { hasSupabaseConfig, sbAdminFetch } from '../auth.ts';
 import {
   LIVE_MAX_LOG_ENTRIES,
   LIVE_MAX_MESSAGE_BYTES,
+  LIVE_MAX_STROKES_PER_ITEM,
   emptyItemState,
   chunkByJsonSize,
   isLiveItemKey,
@@ -51,6 +52,7 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  *   sh:<note>                  the sheet printed on the note's paper (SheetNote), written once, never replaced
  *   ln:<note>                  log length;  l:<note>:<chunk6>  up to 200 entries or 512 K characters (op.item = note key)
  *   lc:<note>                  number of the log's last chunk (absent in older rooms: every chunk but the last has 200)
+ *   ea:<note>                  ids of the student's strokes a teacher erased (whose they are when the teacher undoes it)
  *   ck                         when the DB was last asked whether the receipts are still shared
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
@@ -168,6 +170,8 @@ export class ReceiptRoom {
   private dirtySince = 0;
   private lastChangeAt = 0;
   private flushFailures = 0;
+  /** note → the student's strokes a teacher erased, oldest first (`ea:<note>`). */
+  private erased: Record<string, string[]> = {};
   private gcCaseId: string | null = null;
   private shareCheckedAt = 0;
   private shareCheckFailedAt = 0;
@@ -365,13 +369,17 @@ export class ReceiptRoom {
           return;
         }
         const wasOpen = this.isOpen(note);
-        const res = applyLiveOp(cur, msg.op, tag.role, now);
+        // A teacher who undoes an erase sends the stroke as a new one. Only the room's own memory makes it the student's
+        // again; an id a student sends never becomes the teacher's.
+        const restored = msg.op.kind === 'add' && tag.role === 'teacher' && this.erased[note]?.includes(msg.op.stroke.id);
+        const res = applyLiveOp(cur, msg.op, tag.role, now, restored ? 'student' : tag.role);
         if (!res.ok) {
           reply({ t: 'reject', cid: msg.cid, reason: res.reason, item: slot, state: itemViewForRole(cur, tag.role, ref.revealAnswers) });
           return;
         }
         this.notes[note] = res.state;
-        await this.persistOp(note, cur, res.state, { ts: now, by: tag.role, op: { ...res.op, item: note } as LiveOp });
+        const erased = tag.role === 'teacher' ? this.erasedAfter(note, cur, res.op) : null;
+        await this.persistOp(note, cur, res.state, { ts: now, by: tag.role, op: { ...res.op, item: note } as LiveOp }, erased ? { [`ea:${note}`]: erased } : {});
         // Every socket showing this note gets the stamped op in its own slot name; the sender clears its cid.
         this.forEachSocket((ws, t) => {
           const s = this.slotFor(t, note);
@@ -442,6 +450,22 @@ export class ReceiptRoom {
         return;
       }
     }
+  }
+
+  /** The student's strokes a teacher has erased from a note, after this op of the teacher; null when nothing changes. */
+  private erasedAfter(note: string, before: LiveItemState, op: LiveOp): string[] | null {
+    const known = this.erased[note] ?? [];
+    let next = known;
+    if (op.kind === 'erase') {
+      const gone = new Set(op.ids);
+      const students = before.strokes.filter((s) => gone.has(s.id) && s.author === 'student').map((s) => s.id);
+      if (students.length) next = [...known.filter((id) => !gone.has(id)), ...students].slice(-LIVE_MAX_STROKES_PER_ITEM);
+    } else if (op.kind === 'add' && known.includes(op.stroke.id)) {
+      next = known.filter((id) => id !== op.stroke.id);
+    }
+    if (next === known) return null;
+    this.erased[note] = next;
+    return next;
   }
 
   private async updateNote(
@@ -774,6 +798,8 @@ export class ReceiptRoom {
       if (sheet && typeof sheet === 'object') sheets[k.slice(3)] = sheet;
     }
     this.sheets = sheets;
+    this.erased = {};
+    for (const [k, ids] of await this.state.storage.list<string[]>({ prefix: 'ea:' })) if (Array.isArray(ids)) this.erased[k.slice(3)] = ids;
     this.logCount = {};
     this.logTail = {};
     this.logChunk = {};
@@ -862,8 +888,14 @@ export class ReceiptRoom {
     await this.scheduleAlarm();
   }
 
-  private async persistOp(note: string, before: LiveItemState, after: LiveItemState, entry: LiveLogEntry): Promise<void> {
-    const puts: Record<string, unknown> = {};
+  private async persistOp(
+    note: string,
+    before: LiveItemState,
+    after: LiveItemState,
+    entry: LiveLogEntry,
+    alongside: Record<string, unknown> = {},
+  ): Promise<void> {
+    const puts: Record<string, unknown> = { ...alongside };
     const deletes: string[] = [];
     const op = entry.op;
     if (op.kind === 'add') puts[`s:${note}:${op.stroke.id}`] = after.strokes.find((s) => s.id === op.stroke.id);
@@ -1149,6 +1181,7 @@ export class ReceiptRoom {
       await this.state.storage.deleteAll();
       this.notes = {};
       this.sheets = {};
+      this.erased = {};
       this.logCount = {};
       this.logTail = {};
       this.logChunk = {};
@@ -1200,13 +1233,14 @@ export class ReceiptRoom {
     for (const note of known) {
       if (used.has(note)) continue;
       // The sheet is a copy of the item, deleted with the note by the rule the note already has (contract 4.9).
-      const keys = [`i:${note}`, `ln:${note}`, `lc:${note}`, `x:${note}`, `xe:${note}`, `sc:${note}`, `sh:${note}`];
+      const keys = [`i:${note}`, `ln:${note}`, `lc:${note}`, `x:${note}`, `xe:${note}`, `sc:${note}`, `ea:${note}`, `sh:${note}`];
       for (const prefix of [`s:${note}:`, `l:${note}:`]) {
         for (const k of (await this.state.storage.list({ prefix })).keys()) keys.push(k);
       }
       await this.deleteKeys(keys);
       delete this.notes[note];
       delete this.sheets[note];
+      delete this.erased[note];
       delete this.logCount[note];
       delete this.logTail[note];
       delete this.logChunk[note];
