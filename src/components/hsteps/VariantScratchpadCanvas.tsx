@@ -87,6 +87,7 @@ import {
   undoLiveHistoryOp,
   type LiveHistoryOp,
 } from '../../lib/scratchpad/liveHistory.ts';
+import { claimGesture, type GestureOwner } from '../../lib/scratchpad/gestureOwner.ts';
 import { LIVE_MAX_POINTS_PER_STROKE } from '../../lib/live/protocol.ts';
 import {
   CORNERS,
@@ -988,7 +989,9 @@ export function VariantScratchpadCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clampView]);
 
-  const effectiveTool: PadTool = readOnly ? 'hand' : spaceHeld || panning ? 'hand' : tool;
+  /** What a new gesture does; `effectiveTool` also shows the hand while one pans. */
+  const restingTool: PadTool = readOnly || spaceHeld ? 'hand' : tool;
+  const effectiveTool: PadTool = panning ? 'hand' : restingTool;
   const highlighting = tool === 'highlighter';
   const color = highlighting ? highlighterColor : penColor;
   const width = highlighting ? highlighterWidth : penWidth;
@@ -1516,6 +1519,13 @@ export function VariantScratchpadCanvas({
     scheduleRender();
   };
 
+  const gestureOwner = (): GestureOwner | null => {
+    const g = gestureRef.current;
+    if (!g) return null;
+    if (!('id' in g) || touchesRef.current.has(g.id)) return 'fingers';
+    return penDownRef.current ? 'pen' : 'mouse';
+  };
+
   const finishTextIfOpen = () => {
     if (textEditorRef.current) commitText();
   };
@@ -1629,7 +1639,9 @@ export function VariantScratchpadCanvas({
       }
     }
     canvas?.focus({ preventScroll: true });
-    if (gestureRef.current) return;
+    const claim = claimGesture(e.pointerType, gestureOwner());
+    if (claim === 'ignore') return;
+    if (claim === 'take-over') abortGesture(); // the hand was there first; the pen is what writes
     if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
     e.preventDefault();
     finishTextIfOpen();
@@ -1652,7 +1664,7 @@ export function VariantScratchpadCanvas({
       /* capture unsupported */
     }
 
-    let active: PadTool = effectiveTool;
+    let active: PadTool = restingTool;
     if (e.pointerType === 'mouse' && e.button === 1) active = 'hand';
     if (nonEditable && active !== 'hand') return;
 
