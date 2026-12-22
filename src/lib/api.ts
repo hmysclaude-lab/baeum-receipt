@@ -731,10 +731,15 @@ export async function uploadShortTermPhoto(params: {
   }, { accessToken: session.access_token });
 }
 
+/** Deletes a photo from the server. Throws unless it is gone. */
 export async function deleteShortTermPhoto(photoId: string): Promise<void> {
-  const token = await getAccessToken();
-  if (!token || !isSupabaseConfigured) return;
-  await apiFetch(`/api/photos/${encodeURIComponent(photoId)}`, { method: 'DELETE' });
+  if (!isSupabaseConfigured) return;
+  if (!(await getAccessToken())) throw new ApiHttpError('로그인이 필요합니다.', 401);
+  try {
+    await apiFetch(`/api/photos/${encodeURIComponent(photoId)}`, { method: 'DELETE' });
+  } catch (err) {
+    if (!(err instanceof ApiHttpError && err.status === 404)) throw err; // 404: deleted already
+  }
 }
 
 export async function savePersonalApiKey(params: {

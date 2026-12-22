@@ -206,6 +206,29 @@ export function useCaseStore(onToast: (msg: string) => void) {
     [schedulePersist],
   );
 
+  /**
+   * Writes a photo's number into its case, whichever case is open by now (null takes it out, only if it is still
+   * `was`). False when there is no such case any more.
+   */
+  const setCasePhoto = useCallback(
+    async (id: string, slot: 'scan' | 'express', photoId: string | null, was?: string): Promise<boolean> => {
+      // A case left right after the crop may still be on its way to being saved for the first time.
+      if (activeRef.current.id !== id) await inFlightRef.current.get(id);
+      const target = latestLocal(id) ?? synced.current.get(id);
+      if (!target || deletedIdsRef.current.has(id)) return false;
+      if (was !== undefined && target[slot].photoId !== was) return true;
+      const next = { ...target, [slot]: { ...target[slot], photoId } } as StudentCase;
+      if (activeRef.current.id === id) {
+        activeRef.current = next;
+        setActiveCaseState(next);
+      }
+      setCases((prev) => prev.map((c) => (c.id === id ? next : c)));
+      schedulePersist(next, activeRef.current.id !== id);
+      return true;
+    },
+    [schedulePersist],
+  );
+
   function latestLocal(id: string) {
     return activeRef.current.id === id ? activeRef.current : casesRef.current.find(c => c.id === id);
   }
@@ -444,6 +467,7 @@ export function useCaseStore(onToast: (msg: string) => void) {
     reloadCases,
     updateActiveCase,
     updateCaseById,
+    setCasePhoto,
     openCase,
     startNewCase,
     deleteCase,

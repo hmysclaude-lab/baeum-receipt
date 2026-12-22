@@ -290,6 +290,7 @@ function TeacherWorkspaceApp() {
     reloadCases,
     updateActiveCase,
     updateCaseById,
+    setCasePhoto,
     openCase,
     startNewCase,
     deleteCase,
@@ -745,10 +746,19 @@ function TeacherWorkspaceApp() {
     }
   };
 
+  /** The upload running for a case's photo (`caseId:slot`). `dropped`: the teacher removed or replaced that photo meanwhile. */
+  const photoUploadsRef = useRef(new Map<string, { result: Promise<{ id: string; expiresAt: string } | null>; dropped: boolean }>());
+
   const handleCropConfirm = async (res: CroppedImageResult) => {
     if (!cropState) return;
     const slot = cropState.slot;
     const targetCaseId = activeRef.current.id;
+    const uploadKey = `${targetCaseId}:${slot}`;
+    const replaced = photoUploadsRef.current.get(uploadKey);
+    if (replaced && !replaced.dropped) {
+      replaced.dropped = true;
+      void replaced.result.then((photo) => (photo ? deleteShortTermPhoto(photo.id) : undefined)).catch(() => {});
+    }
     setCropState(null);
     if (slot === 'scan') setScanPhoto(res);
     else setExpressPhoto(res);
@@ -764,16 +774,17 @@ function TeacherWorkspaceApp() {
           mimeType: res.mimeType,
         });
         trackAiPhotoUpload(res.base64,upload);
-        const uploaded = await upload;
-        if (uploaded && activeRef.current.id === targetCaseId) {
-          if (slot === 'express') setExpressPhotoExpiresAt(uploaded.expiresAt);
-          updateActiveCase(
-            (prev) => ({
-              ...prev,
-              [slot]: { ...prev[slot], photoId: uploaded.id },
-            }),
-            targetCaseId,
-          );
+        const running = { result: upload, dropped: false };
+        photoUploadsRef.current.set(uploadKey, running);
+        const uploaded = await upload.finally(() => {
+          if (photoUploadsRef.current.get(uploadKey) === running) photoUploadsRef.current.delete(uploadKey);
+        });
+        if (!uploaded || running.dropped) return;
+        if (!(await setCasePhoto(targetCaseId, slot, uploaded.id))) {
+          // The case is gone: nobody could see or delete this photo any more.
+          await deleteShortTermPhoto(uploaded.id);
+        } else if (slot === 'express' && activeRef.current.id === targetCaseId) {
+          setExpressPhotoExpiresAt(uploaded.expiresAt);
         }
       } catch {
         // Non-blocking: local RAM preview remains active
@@ -783,16 +794,41 @@ function TeacherWorkspaceApp() {
 
   const handleRemovePhoto = async (slot: 'scan' | 'express') => {
     const targetCaseId = activeRef.current.id;
-    const pid = slot === 'scan' ? activeCase.scan.photoId : activeCase.express.photoId;
-    if (slot === 'scan') setScanPhoto(null);
-    else {
-      setExpressPhoto(null);
-      setExpressPhotoExpiresAt(null);
+    const clearPreview = () => {
+      if (activeRef.current.id !== targetCaseId) return;
+      if (slot === 'scan') setScanPhoto(null);
+      else {
+        setExpressPhoto(null);
+        setExpressPhotoExpiresAt(null);
+      }
+    };
+    const attached = activeRef.current[slot].photoId ?? null;
+    // Still being uploaded: it has no number yet, so it is deleted as soon as it has one.
+    const running = photoUploadsRef.current.get(`${targetCaseId}:${slot}`);
+    let uploading: string | null = null;
+    if (running) {
+      running.dropped = true;
+      clearPreview();
+      showToast('올리던 사진을 지우고 있습니다.');
+      uploading = (await running.result.catch(() => null))?.id ?? null;
     }
-    if (pid) {
-      deleteShortTermPhoto(pid).catch(() => {});
-      updateActiveCase((prev) => ({ ...prev, [slot]: { ...prev[slot], photoId: null } }), targetCaseId);
+    let failed: string | null = null;
+    for (const id of [uploading, attached]) {
+      if (!id) continue;
+      try {
+        await deleteShortTermPhoto(id);
+      } catch {
+        failed ??= id;
+      }
     }
+    if (failed) {
+      // The photo stays with its case, so it can still be seen and deleted.
+      if (failed !== attached) await setCasePhoto(targetCaseId, slot, failed);
+      showToast('사진을 서버에서 지우지 못했습니다. 잠시 후 다시 삭제해 주세요.');
+      return;
+    }
+    if (attached) await setCasePhoto(targetCaseId, slot, null, attached);
+    if (!running) clearPreview(); // with one it is cleared already, and may show the next photo by now
     showToast('사진을 삭제했습니다.');
   };
 
