@@ -298,9 +298,10 @@ export class LiveClient {
     } catch (err) {
       if (this.status !== 'fallback') return;
       this.queue.unshift(...batch);
-      const status = (err as { status?: unknown } | null)?.status;
-      if (status === 403 || status === 404 || status === 410) {
-        // The pad was turned off, or the receipt is no longer shared: asking again cannot change that.
+      const { status, answered } = (err ?? {}) as { status?: unknown; answered?: unknown };
+      if (answered && (status === 403 || status === 404 || status === 410)) {
+        // The pad was turned off, or the receipt is no longer shared: asking again cannot change that. A firewall's
+        // own 403 page says neither.
         this.end(status === 403 ? 'disabled' : 'expired');
       } else if (status === 413 && batch.length > 1) {
         this.batchLimit = Math.floor(batch.length / 2);

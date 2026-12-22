@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { PublicReceiptPage, RECEIPT_RETRIES, receiptRetryDelay } from '../src/components/PublicReceiptPage.tsx';
 import { LiveClient } from '../src/lib/live/liveClient.ts';
-import { LiveApiError } from '../src/lib/liveApi.ts';
+import { LiveApiError, exchangeStudentLive } from '../src/lib/liveApi.ts';
 import type { ClientMsg, ServerMsg } from '../src/lib/live/protocol.ts';
 
 let root: Root | null = null;
@@ -147,10 +147,40 @@ describe('예비 길로 저장하다 거절당했을 때 (META-39)', () => {
 
   it('공유가 끝난 영수증이면 더 묻지 않고 끝났다고 알린다', async () => {
     const { at, heard } = await run(() => {
-      throw new LiveApiError('만료되었거나 비공개로 전환된 영수증입니다.', 404);
+      throw new LiveApiError('만료되었거나 비공개로 전환된 영수증입니다.', 404, true);
     }, 60);
     expect(at).toHaveLength(1);
     expect(heard).toEqual([{ t: 'error', reason: 'expired' }]);
+  });
+
+  it('학교 방화벽이 끼워 넣은 403 은 메모장이 꺼진 것이 아니다. 들고 있다가 다시 보낸다 (P4B-09)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<html>Blocked by school firewall</html>', { status: 403, headers: { 'Content-Type': 'text/html' } }));
+    const blocked = await exchangeStudentLive('ABC234', []).catch((err: LiveApiError) => err);
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ error: '이 영수증은 풀이 메모장이 꺼져 있습니다.' }, { status: 403 }));
+    const ours = await exchangeStudentLive('ABC234', []).catch((err: LiveApiError) => err);
+
+    const got: string[] = [];
+    let n = 0;
+    const { heard } = await run(
+      (msgs) => {
+        n += 1;
+        if (n <= 2) throw blocked;
+        got.push(...msgs.map((m) => (m.t === 'answer' ? m.cid! : '')).filter(Boolean));
+        return [];
+      },
+      40,
+      (c, s) => {
+        if (s === 5) c.send(stroke('kept'));
+      },
+    );
+    expect(got).toEqual(['kept']);
+    expect(heard).not.toContainEqual({ t: 'error', reason: 'disabled' });
+    vi.useRealTimers();
+    const off = await run(() => {
+      throw ours;
+    }, 40);
+    expect(off.at).toHaveLength(1);
+    expect(off.heard).toEqual([{ t: 'error', reason: 'disabled' }]);
   });
 
   it('쓰는 동안에도 한 탭은 1분에 120번보다 많이 보내지 않고, 보낸 것은 빠짐없이 도착한다', async () => {

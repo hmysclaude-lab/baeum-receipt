@@ -61,6 +61,8 @@ export class LiveApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Our server said so itself (its JSON answer), not a firewall or proxy on the way. */
+    readonly answered = false,
   ) {
     super(message);
   }
@@ -81,7 +83,7 @@ async function call<T>(path: string, init: RequestInit = {}, auth = true): Promi
     throw new LiveApiError('서버와 연결이 끊어졌습니다. 네트워크 상태를 확인해 주세요.', 0);
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) throw new LiveApiError(String(data.error || `요청 실패 (${res.status})`), res.status);
+  if (!res.ok) throw new LiveApiError(String(data.error || `요청 실패 (${res.status})`), res.status, typeof data.error === 'string');
   return data as T;
 }
 
