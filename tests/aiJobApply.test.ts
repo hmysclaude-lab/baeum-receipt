@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aiSourceKey, applyRecoveredAiJob, caseAiTarget } from '../src/lib/aiJobApply.ts';
+import { aiSourceKey, applyRecoveredAiJob, caseAiTarget, reflectItemsFull } from '../src/lib/aiJobApply.ts';
 import { createBlankCase, SAMPLE_CASE_DATA } from '../src/lib/offlineHsteps.ts';
 import type { AiJobKind, AiJobSummary } from '../src/lib/aiJobsTypes.ts';
 import type { HStepsStage, StudentCase } from '../src/types/domain.ts';
@@ -44,6 +44,21 @@ describe('applying a recovered AI result in its case', () => {
     expect(applyRecoveredAiJob(next,task,result)).toBe(next);
     expect(applyRecoveredAiJob(c,{...task,targetId:'removed'},result)).toBe(c);
     expect(applyRecoveredAiJob(c,{...task,caseId:'another-case'},result)).toBe(c);
+  });
+
+  it.each(['reconstruct','batch'] as const)('a %s result that takes the list past 20 drops none of the items that are there (META-67)', (kind) => {
+    const c = sample();
+    const made = (n: number, name: string) => Array.from({length:n}, (_, i) => ({...structuredClone(SAMPLE_CASE_DATA.reconstructed[0]), id: `${name}-${i}`}));
+    c.reflect.items = made(18,'old');
+    const next = applyRecoveredAiJob(c, job(c,'reflect',kind), {original: c.scan.problem, items: made(4,'new'), slots: []});
+    expect(next.reflect.items).toHaveLength(22);
+    expect(next.reflect.items.slice(-18).map((it) => it.id)).toEqual(c.reflect.items.map((it) => it.id));
+  });
+
+  it('says before making more that a full list has no room, and how many to delete (META-67)', () => {
+    expect(reflectItemsFull(16,4)).toBeNull();
+    expect(reflectItemsFull(18,4)).toBe('한 사례에는 문항을 20개까지 둘 수 있습니다. 지금 18개가 있으니, 필요 없는 문항을 2개 지운 뒤 다시 만들어 주세요.');
+    expect(reflectItemsFull(22,1)).toContain('3개 지운 뒤');
   });
 
   it.each(['reconstruct','batch'] as const)('merges %s items once and preserves the existing pad', (kind) => {

@@ -69,6 +69,15 @@ export function caseAiTarget<K extends Kind>(c: StudentCase, stage: HStepsStage,
   };
 }
 
+/** How many items a case is meant to hold: the list stays readable, and so does the room its receipt opens. */
+export const REFLECT_ITEMS_MAX = 20;
+/** Why `adding` more items do not fit into a case that has `have`, in Korean for the teacher; null when they fit. */
+export function reflectItemsFull(have: number, adding: number): string | null {
+  const over = have + adding - REFLECT_ITEMS_MAX;
+  if (over <= 0) return null;
+  return `한 사례에는 문항을 ${REFLECT_ITEMS_MAX}개까지 둘 수 있습니다. 지금 ${have}개가 있으니, 필요 없는 문항을 ${Math.min(over, have)}개 지운 뒤 다시 만들어 주세요.`;
+}
+
 /** Apply a confirmed result to its own current case, after the caller has checked its source key or obtained consent. */
 export function applyRecoveredAiJob(c: StudentCase, job: AiJobSummary, output: unknown): StudentCase {
   if (job.caseId !== c.id) return c;
@@ -106,7 +115,8 @@ export function applyRecoveredAiJob(c: StudentCase, job: AiJobSummary, output: u
       if (!fresh.length) return c;
       return { ...c, reflect: { ...c.reflect, originalProblem: core.text || original,
         ...(c.reflect.originalProblem.trim() ? {} : { originalFigure: core.figure, originalFigureText: core.figureText }),
-        items: [...(job.kind === 'batch' ? [...fresh].reverse() : fresh), ...c.reflect.items].slice(0, 20),
+        // Never at the cost of an item that is there, with the student's ink on it: a full list is refused before making more.
+        items: [...(job.kind === 'batch' ? [...fresh].reverse() : fresh), ...c.reflect.items],
         selectedItemId: job.kind === 'batch' && c.reflect.selectedItemId ? c.reflect.selectedItemId : fresh[0].id } };
     }
     case 'redraw-figure': {

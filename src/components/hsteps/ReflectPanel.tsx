@@ -32,7 +32,7 @@ import type {
   VariantStroke,
 } from '../../types/domain.ts';
 import { runCaseAiJob, stopAiJob } from '../../lib/aiJobClient.ts';
-import { caseAiTarget, type RecoveredRevision } from '../../lib/aiJobApply.ts';
+import { caseAiTarget, reflectItemsFull, type RecoveredRevision } from '../../lib/aiJobApply.ts';
 import { GENERATION_REQUEST_MAX, PersonalKeyRequiredClientError } from '../../lib/api.ts';
 import { checkedFigure, hasCoreProblem, photoForProblem, pullOriginalIntoReflect, resolveCoreProblem } from '../../lib/coreProblem.ts';
 import { ExamChoices, ExamItem } from '../exam/ExamItem.tsx';
@@ -386,7 +386,15 @@ export function ReflectPanel({
     onToast('문항을 삭제했습니다.');
   };
 
+  /** Says so and returns true when that many items do not fit any more. The oldest ones were dropped without a word before. */
+  const itemsFull = (adding: number) => {
+    const full = reflectItemsFull(rf.items.length, adding);
+    if (full) onToast(full);
+    return full !== null;
+  };
+
   const createManualVariant = () => {
+    if (itemsFull(1)) return;
     const orig = resolveCoreProblem(studentCase, 'reflect').text;
     const chosenKind: VariantResponseKind = responseKindPref === 'auto' ? 'math-input' : responseKindPref;
     const draftPoints = pointsForNewItem(includePoints, rf.difficulty);
@@ -424,7 +432,7 @@ export function ReflectPanel({
       ...prev,
       reflect: {
         ...prev.reflect,
-        items: [blank, ...prev.reflect.items].slice(0, 20),
+        items: [blank, ...prev.reflect.items],
         selectedItemId: blank.id,
       },
     }));
@@ -432,7 +440,8 @@ export function ReflectPanel({
     onToast('새 동형문항 초안을 열었습니다. 바로 편집해 보세요.');
   };
 
-  function generationInput(difficulty: VariantDifficulty, count: number) {
+  function generationInput(difficulty: VariantDifficulty, count: number, adding = count) {
+    if (itemsFull(adding)) return null;
     if (!curUnit) {
       onToast('먼저 단원을 선택해 주세요.');
       onOpenUnitPicker();
@@ -488,7 +497,7 @@ export function ReflectPanel({
   const executeBatchSlots = async (initial: BatchSlot[]) => {
     const todo = initial.filter((s) => s.state !== 'done');
     if (!todo.length) return;
-    const input = generationInput(todo[0].difficulty, 1);
+    const input = generationInput(todo[0].difficulty, 1, todo.length);
     if (!input) return;
     setSentRequest(input.teacherRequest);
     setBatchRunning(true);
