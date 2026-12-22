@@ -746,6 +746,8 @@ function TeacherWorkspaceApp() {
     }
   };
 
+  /** Photos of a slot that the server did not delete and no case holds; 「삭제」 tries them again. */
+  const undeletedPhotosRef = useRef(new Map<string, string[]>());
   /** The upload running for a case's photo (`caseId:slot`). `dropped`: the teacher removed or replaced that photo meanwhile. */
   const photoUploadsRef = useRef(new Map<string, { result: Promise<{ id: string; expiresAt: string } | null>; dropped: boolean }>());
 
@@ -803,8 +805,9 @@ function TeacherWorkspaceApp() {
       }
     };
     const attached = activeRef.current[slot].photoId ?? null;
+    const photoKey = `${targetCaseId}:${slot}`;
     // Still being uploaded: it has no number yet, so it is deleted as soon as it has one.
-    const running = photoUploadsRef.current.get(`${targetCaseId}:${slot}`);
+    const running = photoUploadsRef.current.get(photoKey);
     let uploading: string | null = null;
     if (running) {
       running.dropped = true;
@@ -812,18 +815,21 @@ function TeacherWorkspaceApp() {
       showToast('올리던 사진을 지우고 있습니다.');
       uploading = (await running.result.catch(() => null))?.id ?? null;
     }
-    let failed: string | null = null;
-    for (const id of [uploading, attached]) {
+    const failed: string[] = [];
+    for (const id of new Set([attached, uploading, ...(undeletedPhotosRef.current.get(photoKey) ?? [])])) {
       if (!id) continue;
       try {
         await deleteShortTermPhoto(id);
       } catch {
-        failed ??= id;
+        failed.push(id);
       }
     }
-    if (failed) {
-      // The photo stays with its case, so it can still be seen and deleted.
-      if (failed !== attached) await setCasePhoto(targetCaseId, slot, failed);
+    // A case holds one photo per slot. The one it had stays with it, so it can still be seen and deleted; any other is
+    // deleted along with it the next time.
+    const [keep, ...others] = failed;
+    undeletedPhotosRef.current.set(photoKey, others);
+    if (keep) {
+      if (keep !== attached) await setCasePhoto(targetCaseId, slot, keep);
       showToast('사진을 서버에서 지우지 못했습니다. 잠시 후 다시 삭제해 주세요.');
       return;
     }

@@ -168,6 +168,31 @@ describe('학생 사진 지우기 (META-37)', { timeout: 30_000 }, () => {
     expect(scanPhotoOf(CASE)).toBe(photoNo(1));
   });
 
+  it('바꾸던 사진과 붙어 있던 사진을 둘 다 못 지우면 붙어 있던 것을 남기고, 다시 누르면 둘 다 지운다 (P4B-10)', async () => {
+    await start();
+    await takePhoto();
+    await app.until(() => scanPhotoOf(CASE) === photoNo(1));
+    let release = () => {};
+    holdUpload = new Promise((r) => (release = r));
+    await takePhoto();
+    await app.until(() => uploads === 2);
+    deleteFails = true;
+    await app.press(/^삭제$/);
+    release();
+    await app.until(() => app.toasts.at(-1)?.startsWith('사진을 서버에서 지우지 못했습니다') === true);
+    await settle();
+    expect(scanPhotoOf(CASE)).toBe(photoNo(1));
+    expect([...kept].sort()).toEqual([photoNo(1), photoNo(2)]);
+
+    deleteFails = false;
+    await app.until(() => [...app.host.querySelectorAll('button')].some((b) => /^삭제$/.test(b.textContent ?? '')));
+    await app.press(/^삭제$/);
+    await app.until(() => app.toasts.at(-1) === '사진을 삭제했습니다.');
+    await settle();
+    expect([...kept]).toEqual([]);
+    expect(scanPhotoOf(CASE)).toBeNull();
+  });
+
   it('올리는 중에 다음 학생을 열어도 사진은 첫 학생 사례에 붙는다', async () => {
     await start();
     let release = () => {};
