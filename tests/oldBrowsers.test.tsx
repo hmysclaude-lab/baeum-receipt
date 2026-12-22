@@ -18,9 +18,6 @@ const kept = JSON.stringify([{ ...createBlankCase('m1_int'), id: ID, title: '기
 
 let app: TeacherApp | undefined;
 const native = AbortSignal.timeout;
-beforeEach(() => {
-  (AbortSignal as { timeout?: unknown }).timeout = undefined;
-});
 afterEach(() => {
   AbortSignal.timeout = native;
   app?.unmount();
@@ -30,6 +27,11 @@ afterEach(() => {
 });
 
 describe('AbortSignal.timeout 이 없는 브라우저 (P4B-06)', { timeout: 20_000 }, () => {
+  // Only here: the pad test below runs the room in this process too, and a server always has it.
+  beforeEach(() => {
+    (AbortSignal as { timeout?: unknown }).timeout = undefined;
+  });
+
   it('교사 사례 목록이 열린다', async () => {
     const row = { ...createBlankCase('m1_int'), id: ID, teacher_id: TEACHER, title: '서버 사례', created_at: stamp, updated_at: stamp, case_followups: [], archived: false };
     app = await mountTeacherApp({ cases: [{ ...row, id: ID.replace(/1$/, '2') }], device: { [CASES]: kept, baeum_receipt_cache_owner_v1: TEACHER } });
