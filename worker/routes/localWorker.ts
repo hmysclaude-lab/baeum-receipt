@@ -1,7 +1,7 @@
 import type { WorkerEnv } from '../env.ts';
 import { hasSupabaseConfig, sbAdminFetch } from '../auth.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
-import { isLocalWorkerSecretConfigured, verifyLocalWorkerSecret } from '../ai/localQueue.ts';
+import { isLocalWorkerSecretConfigured, verifyLocalWorkerSecret, withoutPhoto } from '../ai/localQueue.ts';
 import { MAX_ILLUSTRATION_BYTES, storeIllustrationBytes } from './illustrations.ts';
 import { ILLUSTRATION_UUID_RE } from '../../src/lib/illustration/types.ts';
 import { base64ToBytes } from '../../src/lib/voice/pcm.ts';
@@ -259,6 +259,7 @@ export async function handleLocalWorkerRoute(
         body: JSON.stringify({
           status: 'completed',
           result: body.result,
+          payload: withoutPhoto(job.payload),
           completed_at: new Date().toISOString(),
         }),
       },
@@ -301,6 +302,7 @@ export async function handleLocalWorkerRoute(
           status: 'failed',
           error_code: errorCode,
           error_message: errorMessage,
+          payload: withoutPhoto(job.payload),
           completed_at: new Date().toISOString(),
         }),
       },

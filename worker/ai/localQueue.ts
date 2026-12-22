@@ -56,6 +56,20 @@ interface LocalJobRow {
   worker_id?: string | null;
 }
 
+/** A job's payload without the student's photo: once the job has ended nothing needs it. */
+export function withoutPhoto(payload: Record<string, unknown> | null): Record<string, unknown> {
+  return payload?.image ? { ...payload, image: null } : payload ?? {};
+}
+
+async function clearJobPhoto(env: WorkerEnv, jobId: string, payload: Record<string, unknown>): Promise<void> {
+  if (!payload.image) return;
+  await sbAdminFetch(env, `/rest/v1/baeum_local_jobs?id=eq.${encodeURIComponent(jobId)}&status=in.(completed,failed,cancelled)`, {
+    method: 'PATCH',
+    headers: { Prefer: 'return=minimal' },
+    body: JSON.stringify({ payload: withoutPhoto(payload) }),
+  }).catch(() => {}); // the nightly cleanup empties what is left
+}
+
 async function readLocalJob(env: WorkerEnv, jobId: string): Promise<LocalJobRow | null> {
   const res = await sbAdminFetch(
     env,
@@ -74,6 +88,7 @@ async function readLocalJob(env: WorkerEnv, jobId: string): Promise<LocalJobRow 
  *   for a local worker to claim it; if unclaimed, atomically cancels and re-reads once before falling back.
  * - Once claimed, waits up to 240s for completion; any failure or timeout returns `{ usedLocal: false }`
  *   so the caller falls back cleanly to the cloud pipeline.
+ * - However it ends, the student's photo is taken out of the job.
  */
 export async function tryLocalWorkerPipeline<T = Record<string, unknown>>(
   env: WorkerEnv,
@@ -88,6 +103,7 @@ export async function tryLocalWorkerPipeline<T = Record<string, unknown>>(
     return { usedLocal: false, reason: 'disabled' };
   }
 
+  let enqueuedId = '';
   try {
     const nowMs = Date.now();
     const iso60sAgo = new Date(nowMs - ONLINE_HEARTBEAT_WINDOW_MS).toISOString();
@@ -131,6 +147,7 @@ export async function tryLocalWorkerPipeline<T = Record<string, unknown>>(
       return { usedLocal: false, reason: 'enqueue_failed' };
     }
 
+    enqueuedId = jobId;
     const claimTimeoutMs = intEnv(env.LOCAL_WORKER_CLAIM_TIMEOUT_MS, 15_000, 1_000, 60_000);
     const claimDeadline = Date.now() + claimTimeoutMs;
     let currentRow: LocalJobRow | null = null;
@@ -236,5 +253,7 @@ export async function tryLocalWorkerPipeline<T = Record<string, unknown>>(
   } catch (err) {
     console.warn('local_worker_pipeline_error', err);
     return { usedLocal: false, reason: 'queue_error' };
+  } finally {
+    if (enqueuedId) await clearJobPhoto(env, enqueuedId, params.payload);
   }
 }

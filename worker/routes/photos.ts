@@ -258,7 +258,7 @@ export async function handlePhotosRoute(
     const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
       method: 'DELETE',
     });
-    if (!del.ok && del.status !== 404) {
+    if (!(await fileIsGone(del))) {
       return jsonResponse({ error: '사진 파일 삭제에 실패했습니다. 잠시 후 다시 시도해 주세요.' }, 502);
     }
 
@@ -280,10 +280,108 @@ export async function handlePhotosRoute(
   return jsonResponse({ error: '알 수 없는 사진 경로입니다.' }, 404);
 }
 
+interface PurgeRow {
+  id: string;
+  storage_path: string;
+  purge_attempts?: number;
+}
+
+/** One request deletes a whole batch, so a busy night stays far inside the subrequest limit of one Worker run. */
+const PURGE_BATCH = 100;
+const PURGE_MAX_BATCHES = 40;
+const PURGE_BUDGET_MS = 60_000;
+/** `list_expired_case_photos` leaves out photos that failed this often; they get one more try every night. */
+const PURGE_LISTED_ATTEMPTS = 5;
+
+const idList = (rows: readonly PurgeRow[]) => `id=in.(${rows.map((r) => encodeURIComponent(r.id)).join(',')})`;
+
+/** Storage reports a missing file as 404, or as 400 with the 404 in the body. */
+async function fileIsGone(res: Response): Promise<boolean> {
+  if (res.ok || res.status === 404) return true;
+  if (res.status !== 400) return false;
+  const body = (await res.clone().json().catch(() => null)) as { statusCode?: unknown } | null;
+  return String(body?.statusCode ?? '') === '404';
+}
+
+/**
+ * Deletes the files of these rows. `down`: the storage itself does not answer, which says nothing about any one file.
+ * When it refuses a batch, the files are tried one by one to find the one it refuses.
+ */
+async function deleteStoredPhotos(env: WorkerEnv, rows: PurgeRow[], deadline: number): Promise<{ gone: PurgeRow[]; failed: PurgeRow[]; down: boolean }> {
+  const failed = rows.filter((r) => !safeStoragePath(r.storage_path));
+  for (const r of failed) console.error('cron_invalid_storage_path_blocked', r.id);
+  const valid = rows.filter((r) => !failed.includes(r));
+  if (!valid.length) return { gone: [], failed, down: false };
+  const gone: PurgeRow[] = [];
+  try {
+    const res = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ prefixes: valid.map((r) => r.storage_path) }),
+    });
+    // Files that did not exist are left out of the answer: they are gone too.
+    if (res.ok) return { gone: valid, failed, down: false };
+    if (res.status >= 500 || res.status === 429) return { gone, failed, down: true };
+    for (const row of valid) {
+      if (Date.now() > deadline) break;
+      const one = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${row.storage_path}`, { method: 'DELETE' });
+      if (one.status >= 500 || one.status === 429) return { gone, failed, down: true };
+      if (await fileIsGone(one)) gone.push(row);
+      else failed.push(row);
+    }
+    return { gone, failed, down: false };
+  } catch (err) {
+    console.error('cron_photo_storage_failed', err);
+    return { gone, failed, down: true };
+  }
+}
+
+/** Counts one more failed night for these rows of `table`. */
+async function countFailures(env: WorkerEnv, table: 'case_photos' | 'photo_purge_queue', rows: PurgeRow[]): Promise<void> {
+  for (const attempts of new Set(rows.map((r) => r.purge_attempts ?? 0))) {
+    const same = rows.filter((r) => (r.purge_attempts ?? 0) === attempts);
+    await sbAdminFetch(env, `/rest/v1/${table}?${idList(same)}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ purge_attempts: attempts + 1 }),
+    }).catch(() => {});
+  }
+}
+
+/**
+ * Takes batches from `list` until it is empty or the time is up, and deletes their files. `settle` records the rows
+ * whose file is gone. A row is tried once a night (`tried`). Returns how many were deleted, and whether the storage was down.
+ */
+async function drainPhotos(
+  env: WorkerEnv,
+  table: 'case_photos' | 'photo_purge_queue',
+  deadline: number,
+  tried: Set<string>,
+  list: () => Promise<Response>,
+  settle: (rows: PurgeRow[]) => Promise<Response>,
+): Promise<{ purged: number; down: boolean }> {
+  let purged = 0;
+  for (let batch = 0; batch < PURGE_MAX_BATCHES && Date.now() < deadline; batch += 1) {
+    const res = await list();
+    if (!res.ok) break;
+    const listed = (await res.json().catch(() => [])) as PurgeRow[];
+    const rows = listed.filter((r) => !tried.has(r.id));
+    // Only rows of this night again: what is left could not be deleted or recorded now.
+    if (!rows.length) break;
+    for (const r of rows) tried.add(r.id);
+    const { gone, failed, down } = await deleteStoredPhotos(env, rows, deadline);
+    if (gone.length && (await settle(gone)).ok) purged += gone.length;
+    if (failed.length) await countFailures(env, table, failed);
+    if (down) return { purged, down: true };
+    if (listed.length < PURGE_BATCH) break;
+  }
+  return { purged, down: false };
+}
+
 /**
  * Scheduled Cloudflare Cron cleanup:
  * 1) Drains expired 7~30 day student work photos from Storage + marks deleted_at (validating every storage_path).
  * 2) Purges receipts expired for more than 7 days.
+ * 3) Empties the photo of local-worker jobs that ended (or were left behind) and deletes jobs older than 7 days.
  */
 export async function purgeExpiredPhotos(
   env: WorkerEnv,
@@ -291,76 +389,44 @@ export async function purgeExpiredPhotos(
   if (!hasSupabaseConfig(env)) return { purged: 0, receiptsDeleted: 0, localJobsDeleted: 0 };
 
   let purged = 0;
-  // Cap rows per cron invocation so subrequest volume stays well inside CF Workers limits
-  const maxBatches = 3;
-  const batchLimit = 25;
-  const MAX_PURGE_ATTEMPTS = 5;
+  let storageDown = false;
+  const tried = new Set<string>();
+  const deadline = Date.now() + PURGE_BUDGET_MS;
+  const markDeleted = (rows: PurgeRow[]) =>
+    sbAdminFetch(env, `/rest/v1/case_photos?${idList(rows)}`, {
+      method: 'PATCH',
+      headers: { Prefer: 'return=minimal' },
+      body: JSON.stringify({ deleted_at: new Date().toISOString() }),
+    });
 
-  // Stage 1: Expired student work photos (isolated try/catch per stage and per row)
+  // Stage 1: Expired student work photos, then the ones the list has given up on
   try {
-    for (let batch = 0; batch < maxBatches; batch += 1) {
-      const rpcRes = await sbAdminFetch(env, '/rest/v1/rpc/list_expired_case_photos', {
-        method: 'POST',
-        body: JSON.stringify({ batch_limit: batchLimit }),
-      });
-      if (!rpcRes.ok) break;
-      const rows = (await rpcRes.json().catch(() => [])) as Array<{
-        id: string;
-        storage_path: string;
-        purge_attempts?: number;
-      }>;
-      if (!rows.length) break;
-
-      let batchSucceeded = 0;
-      for (const row of rows) {
-        const attempts = row.purge_attempts ?? 0;
-        if (attempts >= MAX_PURGE_ATTEMPTS) {
-          console.error('cron_photo_max_attempts_exceeded', row.id);
-          continue;
-        }
-        try {
-          const validatedPath = safeStoragePath(row.storage_path);
-          if (!validatedPath) {
-            console.error('cron_invalid_storage_path_blocked', row.id);
-            await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ purge_attempts: attempts + 1 }),
-            }).catch(() => {});
-            continue;
-          }
-
-          const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
-            method: 'DELETE',
-          });
-          if (del.ok || del.status === 404) {
-            const patchRes = await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ deleted_at: new Date().toISOString() }),
-            });
-            if (patchRes.ok) {
-              purged += 1;
-              batchSucceeded += 1;
-            }
-          } else {
-            await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ purge_attempts: attempts + 1 }),
-            }).catch(() => {});
-          }
-        } catch (rowErr) {
-          console.error('cron_photo_row_failed', row.id, rowErr);
-          await sbAdminFetch(env, `/rest/v1/case_photos?id=eq.${encodeURIComponent(row.id)}`, {
-            method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({ purge_attempts: attempts + 1 }),
-          }).catch(() => {});
-        }
-      }
-
-      if (rows.length < batchLimit || batchSucceeded === 0) break;
+    const fresh = await drainPhotos(
+      env,
+      'case_photos',
+      deadline,
+      tried,
+      () => sbAdminFetch(env, '/rest/v1/rpc/list_expired_case_photos', { method: 'POST', body: JSON.stringify({ batch_limit: PURGE_BATCH }) }),
+      markDeleted,
+    );
+    purged += fresh.purged;
+    storageDown = fresh.down;
+    if (!storageDown) {
+      const nowIso = encodeURIComponent(new Date().toISOString());
+      const old = await drainPhotos(
+        env,
+        'case_photos',
+        deadline,
+        tried,
+        () =>
+          sbAdminFetch(
+            env,
+            `/rest/v1/case_photos?deleted_at=is.null&expires_at=lte.${nowIso}&purge_attempts=gte.${PURGE_LISTED_ATTEMPTS}&select=id,storage_path,purge_attempts&order=purge_attempts.asc,expires_at.asc&limit=${PURGE_BATCH}`,
+          ),
+        markDeleted,
+      );
+      purged += old.purged;
+      storageDown = old.down;
     }
   } catch (err) {
     console.error('cron_expired_photos_stage_failed', err);
@@ -368,52 +434,16 @@ export async function purgeExpiredPhotos(
 
   // Stage 2: Drain orphan paths queued by account/case cascade deletions (`photo_purge_queue`)
   try {
-    const qRes = await sbAdminFetch(
-      env,
-      `/rest/v1/photo_purge_queue?purge_attempts=lt.${MAX_PURGE_ATTEMPTS}&order=purge_attempts.asc,created_at.asc&limit=30&select=id,storage_path,purge_attempts`,
-    );
-    if (qRes.ok) {
-      const qRows = (await qRes.json().catch(() => [])) as Array<{
-        id: string;
-        storage_path: string;
-        purge_attempts?: number;
-      }>;
-      for (const row of qRows) {
-        try {
-          const validatedPath = safeStoragePath(row.storage_path);
-          if (!validatedPath) {
-            console.error('cron_queue_invalid_path', row.id);
-            await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
-              method: 'DELETE',
-              headers: { Prefer: 'return=minimal' },
-            }).catch(() => {});
-            continue;
-          }
-          const del = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${validatedPath}`, {
-            method: 'DELETE',
-          });
-          if (del.ok || del.status === 404) {
-            const rmRes = await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
-              method: 'DELETE',
-              headers: { Prefer: 'return=minimal' },
-            });
-            if (rmRes.ok) purged += 1;
-          } else {
-            await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
-              method: 'PATCH',
-              headers: { Prefer: 'return=minimal' },
-              body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
-            }).catch(() => {});
-          }
-        } catch (qRowErr) {
-          console.error('cron_queue_row_failed', row.id, qRowErr);
-          await sbAdminFetch(env, `/rest/v1/photo_purge_queue?id=eq.${encodeURIComponent(row.id)}`, {
-            method: 'PATCH',
-            headers: { Prefer: 'return=minimal' },
-            body: JSON.stringify({ purge_attempts: (row.purge_attempts ?? 0) + 1 }),
-          }).catch(() => {});
-        }
-      }
+    if (!storageDown) {
+      const queued = await drainPhotos(
+        env,
+        'photo_purge_queue',
+        deadline,
+        tried,
+        () => sbAdminFetch(env, `/rest/v1/photo_purge_queue?select=id,storage_path,purge_attempts&order=purge_attempts.asc,created_at.asc&limit=${PURGE_BATCH}`),
+        (rows) => sbAdminFetch(env, `/rest/v1/photo_purge_queue?${idList(rows)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }),
+      );
+      purged += queued.purged;
     }
   } catch (err) {
     console.error('cron_purge_queue_failed', err);
@@ -435,6 +465,13 @@ export async function purgeExpiredPhotos(
 
   let localJobsDeleted = 0;
   try {
+    // A job whose caller went away keeps its photo: ended ones, and ones nobody can still be working on.
+    const hourAgo = encodeURIComponent(new Date(Date.now() - 3_600_000).toISOString());
+    await sbAdminFetch(
+      env,
+      `/rest/v1/baeum_local_jobs?payload->>image=not.is.null&or=(status.in.(completed,failed,cancelled),created_at.lt.${hourAgo})`,
+      { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ payload: {} }) },
+    );
     const ljRes = await sbAdminFetch(env, '/rest/v1/rpc/purge_old_baeum_local_jobs', {
       method: 'POST',
       body: JSON.stringify({}),
