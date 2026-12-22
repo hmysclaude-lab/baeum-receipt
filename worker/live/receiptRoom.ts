@@ -56,6 +56,7 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  *   ck                         when the DB was last asked whether the receipts are still shared
  *   ms:<receiptId>             { since, last, checks } while the DB has no row for a receipt (nothing is deleted yet)
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
+ *   gs                         since when, if that cleanup follows an expiry and not a deletion somebody asked for
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
  *   xe:<note>                  last ATIMATH submission event ids (idempotency)
  *   sc:<note>                  last submission numbers of the student's own screen (idempotency)
@@ -1144,10 +1145,11 @@ export class ReceiptRoom {
       }
     }
     const caseId = dropped?.caseId ?? caseHint ?? this.gcCaseId ?? undefined;
-    if (caseId && this.wouldDeleteNotes() && !(await this.adoptActiveCaseReceipts(caseId, receiptId))) {
+    if (caseId && this.wouldDeleteNotes() && !(await this.adoptActiveCaseReceipts(caseId, receiptId, reason === 'expired'))) {
       // Could not confirm which receipts still show these notes: keep every note and retry later.
       this.gcCaseId = caseId;
       await this.state.storage.put('gc', caseId);
+      if (reason === 'expired' && (await this.state.storage.get('gs')) === undefined) await this.state.storage.put('gs', Date.now());
       await this.scheduleAlarm();
       return false;
     }
@@ -1262,7 +1264,7 @@ export class ReceiptRoom {
   private async collectGarbage(): Promise<void> {
     if (this.gcCaseId) {
       this.gcCaseId = null;
-      await this.state.storage.delete('gc');
+      await this.state.storage.delete(['gc', 'gs']);
     }
     if (!this.receipts.size) {
       await this.state.storage.deleteAlarm();
@@ -1301,12 +1303,15 @@ export class ReceiptRoom {
 
   /**
    * Case rooms: a receipt that was issued but never reached the room (registration failed) is still a reader of
-   * its notes. Register every active receipt of the case from the DB; false when the DB could not be read.
+   * its notes. Register every active receipt of the case from the DB; false when the DB could not be read. `confirm`: when
+   * nobody asked for the deletion (an expiry), "none" from a DB that shows no receipt at all is doubted for a week.
    */
-  private async adoptActiveCaseReceipts(caseId: string, skipReceiptId?: string): Promise<boolean> {
+  private async adoptActiveCaseReceipts(caseId: string, skipReceiptId?: string, confirm = false): Promise<boolean> {
     if (!hasSupabaseConfig(this.env)) return true;
     try {
-      for (const meta of await loadActiveCaseMetas(this.env, caseId)) {
+      const active = await loadActiveCaseMetas(this.env, caseId);
+      if (confirm && !active.length && Date.now() - ((await this.state.storage.get<number>('gs')) ?? Date.now()) < MISSING_MS && !(await this.dbShowsReceipts())) return false;
+      for (const meta of active) {
         if (meta.receiptId === skipReceiptId || meta.caseId !== caseId) continue;
         if (!this.receipts.has(meta.receiptId)) await this.upsertReceipt(meta);
       }
@@ -1386,7 +1391,7 @@ export class ReceiptRoom {
     if (!this.loaded) return; // room emptied
     await this.dropUnshared(now);
     if (!this.loaded) return;
-    if (this.gcCaseId && (await this.adoptActiveCaseReceipts(this.gcCaseId))) {
+    if (this.gcCaseId && (await this.adoptActiveCaseReceipts(this.gcCaseId, undefined, (await this.state.storage.get('gs')) !== undefined))) {
       await this.collectGarbage();
       if (!this.loaded) return;
     }

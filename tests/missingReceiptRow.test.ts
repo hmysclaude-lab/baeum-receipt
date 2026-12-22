@@ -156,6 +156,42 @@ describe('a receipt row the DB does not show', () => {
   });
 });
 
+describe('an expired receipt whose note an unopened receipt of the case still shows', () => {
+  const soon = () => receipt(1, { expires_at: new Date(START + DAY).toISOString() });
+  it('a key that sees no receipt on that night deletes nothing, and the note goes on with the other receipt', async () => {
+    const { room, storage, be } = await open([soon()]);
+    const later = receipt(2);
+    const kept = [...be.tables.receipts, later];
+    be.tables.receipts = [];
+    at(DAY + 1);
+    await room.alarm();
+    expect(strokes(storage)).toBe(1);
+    be.tables.receipts = kept;
+    at(DAY + 6 * 60_000);
+    await room.alarm();
+    expect(strokes(storage)).toBe(1);
+    expect(storage.map.has(`r:${later.id}`)).toBe(true);
+  });
+
+  it('is deleted all the same after a week when the DB really has no receipt left', async () => {
+    const { room, storage, be } = await open([soon()]);
+    be.tables.receipts = [];
+    at(DAY + 1);
+    await room.alarm();
+    expect(strokes(storage)).toBe(1);
+    at(8 * DAY + 2);
+    await room.alarm();
+    expect(storage.map.size).toBe(0);
+  });
+
+  it('a deletion the teacher asked for does not wait, also for the last receipt of the DB', async () => {
+    const { room, storage, be, rows } = await open();
+    be.tables.receipts = [];
+    await callRoom(room, '/purge', metaOf(rows[0]), { method: 'POST' });
+    expect(storage.map.size).toBe(0);
+  });
+});
+
 describe('a row that says it is no longer shared', () => {
   it('ends the receipt at once', async () => {
     const { room, storage, be, ws } = await open();
