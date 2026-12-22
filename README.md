@@ -40,6 +40,7 @@ npm run dev:worker     # Cloudflare Worker 로컬 서버 (http://127.0.0.1:8787)
    wrangler secret put GOOGLE_VERTEX_SA_KEY
    wrangler secret put GOOGLE_VERTEX_PROJECT
    wrangler secret put KEY_ENCRYPTION_SECRET
+   wrangler secret put EDGE_CLIENT_IP_KEY   # re.atimath.app 프록시(atimath-re-web)와 같은 값. 없으면 접속 제한이 프록시 주소 하나로 묶입니다.
    ```
 3. **프론트엔드 공개 환경변수 설정 (`.env.production`)**: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
 4. **Cloudflare 배포**:

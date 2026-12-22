@@ -1,5 +1,5 @@
 import type { WorkerEnv } from './env.ts';
-import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, verifyTeacherAuth } from './auth.ts';
+import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, verifyTeacherAuth, withTrustedClientIp } from './auth.ts';
 import { buildSecurityHeaders, jsonResponse, readBodyCapped, redactPublicTokens } from './securityHeaders.ts';
 import { handleAiJobsRoute } from './routes/aiJobs.ts';
 import { handleAiRoute } from './routes/ai.ts';
@@ -31,7 +31,8 @@ function matchPrefix(pathname: string, base: string): string | null {
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(incoming: Request, env: WorkerEnv, ctx?: ExecutionContext): Promise<Response> {
+    const request = await withTrustedClientIp(incoming, env);
     const url = new URL(request.url);
     const { pathname } = url;
 

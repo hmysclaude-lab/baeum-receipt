@@ -198,6 +198,31 @@ export function checkRateLimit(key: string, maxHits: number, windowMs: number): 
   return true;
 }
 
+const EDGE_IP_RE = /^[0-9a-f.:]{3,45}$/i;
+
+/**
+ * re.atimath.app is served by a proxy Worker in another Cloudflare account. Cloudflare gives every request
+ * from such a Worker the same CF-Connecting-IP, so all visitors would share one rate-limit bucket.
+ * The proxy sends the visitor's address together with a shared key; the address counts only when the key matches.
+ */
+export async function withTrustedClientIp(request: Request, env: Pick<WorkerEnv, 'EDGE_CLIENT_IP_KEY'>): Promise<Request> {
+  const sentKey = request.headers.get('X-Atimath-Edge-Key');
+  const sentIp = request.headers.get('X-Atimath-Edge-Client-Ip');
+  if (sentKey === null && sentIp === null) return request;
+  const headers = new Headers(request.headers);
+  headers.delete('X-Atimath-Edge-Key');
+  headers.delete('X-Atimath-Edge-Client-Ip');
+  const key = env.EDGE_CLIENT_IP_KEY?.trim() ?? '';
+  if (key.length >= 32 && sentKey && sentIp && EDGE_IP_RE.test(sentIp)) {
+    const digest = async (value: string) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
+    const [expected, actual] = await Promise.all([digest(key), digest(sentKey)]);
+    let diff = 0;
+    for (let i = 0; i < expected.length; i += 1) diff |= expected[i] ^ actual[i];
+    if (diff === 0) headers.set('CF-Connecting-IP', sentIp);
+  }
+  return new Request(request, { headers });
+}
+
 export function clientIpFromRequest(request: Request): string {
   return (
     request.headers.get('CF-Connecting-IP') ||

@@ -34,6 +34,8 @@ export interface WorkerEnv {
   VOICE_MAX_SECONDS?: string;
   // Tier 3: Personal API key HKDF + AES-256-GCM encryption master secret (>= 16 chars)
   KEY_ENCRYPTION_SECRET?: string;
+  // Shared with the atimath-re-web proxy (>= 32 chars): lets rate limits see the real visitor address
+  EDGE_CLIENT_IP_KEY?: string;
   // Public short-link origin for student receipts & QR codes (e.g. https://re.atimath.app)
   PUBLIC_RECEIPT_ORIGIN?: string;
   // Live solution pads: one Durable Object room per receipt (worker/live/receiptRoom.ts)
