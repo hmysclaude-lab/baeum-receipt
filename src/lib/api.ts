@@ -16,6 +16,8 @@ import type { LiveItemKey, ReceiptAnswerKey, ReceiptSibling } from './live/proto
 import type { PublicAtiInfo } from './atiApi.ts';
 
 const LOCAL_CASES_KEY = 'baeum_receipt_cases_v1';
+/** Ids of the cases kept on this device that the server has had at some time. */
+const LOCAL_SAVED_IDS_KEY = 'baeum_receipt_saved_ids_v1';
 const LOCAL_CACHE_OWNER_KEY = 'baeum_receipt_cache_owner_v1';
 const LOCAL_RECEIPTS_KEY = 'baeum_receipt_receipts_v1';
 const LOCAL_SERIAL_KEY = 'baeum_receipt_serial_v1';
@@ -57,6 +59,7 @@ export class PersonalKeyRequiredClientError extends Error {
 export function clearLocalStudentCache(): void {
   try {
     localStorage.removeItem(LOCAL_CASES_KEY);
+    localStorage.removeItem(LOCAL_SAVED_IDS_KEY);
     localStorage.removeItem(LOCAL_CACHE_OWNER_KEY);
     localStorage.removeItem(LOCAL_RECEIPTS_KEY);
     localStorage.removeItem(LOCAL_SERIAL_KEY);
@@ -313,6 +316,43 @@ function writeLocalCases(list: StudentCase[], ownerUid?: string | null): void {
   }
 }
 
+function readSavedIds(): Set<string> {
+  try {
+    const ids = JSON.parse(localStorage.getItem(LOCAL_SAVED_IDS_KEY) || '[]') as unknown;
+    return new Set(Array.isArray(ids) ? ids.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Notes that the server has these cases. Only ids of cases kept on this device are remembered. */
+function noteSavedIds(ids: Iterable<string>): void {
+  try {
+    const known = readSavedIds();
+    for (const id of ids) known.add(id);
+    const here = readLocalCases().map((c) => c.id);
+    localStorage.setItem(LOCAL_SAVED_IDS_KEY, JSON.stringify(here.filter((id) => known.has(id))));
+  } catch {
+    // ignore quota error
+  }
+}
+
+/**
+ * The cases kept here that were deleted on another device: the server had them once and has them no more. A case it
+ * never had is not one of them, and neither is one that only fell out of the newest 100. Empty when it cannot tell.
+ */
+async function deletedElsewhere(sb: NonNullable<ReturnType<typeof getSupabase>>, missing: StudentCase[]): Promise<Set<string>> {
+  const saved = readSavedIds();
+  // Copies from before this note was kept: the database writes `created_at` with an offset, this app with `Z`.
+  const ids = missing.filter((c) => UUID_RE.test(c.id) && (saved.has(c.id) || /[+-]\d\d:\d\d$/.test(c.createdAt))).map((c) => c.id);
+  if (!ids.length) return new Set();
+  // The list waits for this, so it does not wait long.
+  const { data, error } = await sb.from('cases').select('id').in('id', ids).eq('archived', false).abortSignal(AbortSignal.timeout(3_000));
+  if (error || !data) return new Set();
+  const there = new Set(data.map((r) => String(r.id)));
+  return new Set(ids.filter((id) => !there.has(id)));
+}
+
 export function decodeCaseRow(r: Record<string, unknown>): StudentCase {
   return {
     id: String(r.id),
@@ -376,7 +416,11 @@ export async function loadCases(onRemote?: (rows: StudentCase[]) => void): Promi
         // Merge same-owner local-only or newer unsynced cases rather than discarding them
         const mergedMap = new Map<string, StudentCase>();
         for (const rc of remoteCases) mergedMap.set(rc.id, rc);
+        const deleted = await deletedElsewhere(sb, local.filter((lc) => !mergedMap.has(lc.id)));
+        if (deleted.size) writeLocalCases(readLocalCases(uid).filter((lc) => !deleted.has(lc.id)), uid);
+        noteSavedIds(mergedMap.keys());
         for (const lc of local) {
+          if (deleted.has(lc.id)) continue;
           const existing = mergedMap.get(lc.id);
           if (!existing || new Date(lc.updatedAt).getTime() > new Date(existing.updatedAt).getTime()) {
             mergedMap.set(lc.id, lc);
@@ -430,6 +474,7 @@ export async function saveCaseRecord(c: StudentCase, isCurrent = () => true, bas
   };
 
   let ownerUid: string | null = null;
+  let savedOnServer = false;
   try {
     // Sync to Supabase Postgres FIRST so final IDs and followups are consistent before caching locally
     const sb = getSupabase();
@@ -448,6 +493,7 @@ export async function saveCaseRecord(c: StudentCase, isCurrent = () => true, bas
             : await sb.from('cases').upsert(payload).select('id,created_at,updated_at').single();
           if (write.error) throw new Error(`사례 DB 저장 실패: ${write.error.message}`);
           if (write.data) {
+            savedOnServer = true;
             updated = {...updated, id:write.data.id, createdAt:write.data.created_at ?? updated.createdAt, updatedAt:write.data.updated_at ?? updated.updatedAt};
             break;
           }
@@ -490,6 +536,7 @@ export async function saveCaseRecord(c: StudentCase, isCurrent = () => true, bas
       const existing = readLocalCases(ownerUid).filter((x) => x.id !== c.id && x.id !== updated.id);
       existing.unshift(updated);
       writeLocalCases(existing, ownerUid);
+      if (savedOnServer) noteSavedIds([updated.id]);
     }
   }
   return updated;

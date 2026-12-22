@@ -56,13 +56,18 @@ const AI_STATUS = {
   photoRetentionDays: 14,
 };
 
-export async function mountTeacherApp(init: { respond?: Respond; cases?: Array<Record<string, unknown>> } = {}): Promise<TeacherApp> {
+export async function mountTeacherApp(
+  /** `device`: what this browser kept in localStorage from an earlier visit. */
+  init: { respond?: Respond; cases?: Array<Record<string, unknown>>; device?: Record<string, string> } = {},
+): Promise<TeacherApp> {
   // Read when src/lib/supabase.ts is first loaded, so the app is imported after this.
   vi.stubEnv('VITE_SUPABASE_URL', SUPABASE_URL);
   vi.stubEnv('VITE_SUPABASE_ANON_KEY', 'anon');
   vi.resetModules();
   Object.assign(window.location, { href: 'https://baeum.test/', origin: 'https://baeum.test', pathname: '/', search: '', hash: '' });
   Object.defineProperty(globalThis, 'location', { value: window.location, configurable: true, writable: true });
+  window.localStorage.clear();
+  for (const [k, v] of Object.entries(init.device ?? {})) window.localStorage.setItem(k, v);
   window.localStorage.setItem(SESSION_KEY, JSON.stringify(session()));
 
   let root: Root | null = null;
@@ -113,11 +118,15 @@ export async function mountTeacherApp(init: { respond?: Respond; cases?: Array<R
     if (url.pathname === '/api/ai/jobs') return Response.json({ jobs: [] });
     if (url.pathname === '/api/receipts/submissions') return Response.json({ items: [] });
     if (url.pathname === '/rest/v1/cases') {
-      const id = url.searchParams.get('id')?.replace(/^eq\./, '');
+      const cond = url.searchParams.get('id') ?? '';
+      const id = cond.startsWith('eq.') ? cond.slice(3) : undefined;
+      const among = cond.startsWith('in.') ? cond.slice(4, -1).split(',') : null;
       const single = new Headers(i?.headers).get('Accept')?.includes('pgrst.object') === true;
       const now = new Date().toISOString();
       if (method === 'GET') {
-        const rows = app.cases.filter((r) => !id || r.id === id);
+        const rows = app.cases
+          .filter((r) => (!id || r.id === id) && (!among || among.includes(String(r.id))) && (url.searchParams.get('archived') !== 'eq.false' || !r.archived))
+          .slice(0, Number(url.searchParams.get('limit') ?? 1_000));
         return single ? (rows[0] ? Response.json(rows[0]) : Response.json({ code: 'PGRST116' }, { status: 406 })) : Response.json(rows);
       }
       if (method === 'DELETE') {
