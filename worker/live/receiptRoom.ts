@@ -129,6 +129,9 @@ const CLOSE_RECHECK = 4409;
 const RATE_PER_SEC = 60;
 const RATE_BURST = 600;
 
+/** The DB copy of a receipt this room does not have could not be read: that is not the same as "there is none". */
+class CopyUnread extends Error {}
+
 type ItemFields = Omit<LiveItemState, 'strokes'>;
 type MissingRow = { since: number; last: number; checks: number };
 
@@ -189,6 +192,8 @@ export class ReceiptRoom {
   private shareCheckFailedAt = 0;
   private changedSinceShareCheck = false;
   private missing = new Map<string, MissingRow>();
+  /** The write of the DB copy that is running or was the last one. */
+  private flushing: Promise<unknown> = Promise.resolve();
   /** Counts how often the Worker authorised each receipt, so an answer read before that is not used against it. */
   private authorised = new Map<string, number>();
   private buckets = new Map<string, { tokens: number; at: number }>();
@@ -221,7 +226,13 @@ export class ReceiptRoom {
       const done = await this.dropReceipt(meta.receiptId, 'revoked', meta.caseId);
       return Response.json({ ok: done }, { status: done ? 200 : 503 });
     }
-    await this.upsertReceipt(meta);
+    try {
+      await this.upsertReceipt(meta);
+    } catch (err) {
+      if (!(err instanceof CopyUnread)) throw err;
+      // The page asks again by itself; opening on blank paper would write over the copy (META-45).
+      return Response.json({ error: 'copy_unread' }, { status: 503 });
+    }
 
     switch (url.pathname) {
       case '/register':
@@ -866,34 +877,35 @@ export class ReceiptRoom {
 
   /** Registers/refreshes the receipt the Worker just authorised; seeds its notes from Supabase on a fresh room. */
   private async upsertReceipt(meta: LiveRoomMeta): Promise<void> {
-    const prev = this.receipts.get(meta.receiptId);
     const ref: ReceiptRef = { ...meta, items: meta.items.filter(isLiveItemKey) };
+    const missing = () => ref.items.filter((slot) => {
+      const note = noteOf(ref, slot);
+      const n = this.notes[note];
+      return !(this.logCount[note] || (n && (n.strokes.length || n.submitCount || n.answer)));
+    });
+    const recovered = !this.receipts.has(ref.receiptId) && hasSupabaseConfig(this.env) && missing().length
+      ? await this.loadFromSupabase(ref.receiptId)
+      : {};
+    // Another page may have opened the receipt, and written on it, while the copy was being read.
+    const prev = this.receipts.get(ref.receiptId);
     // Flags come from the Worker's fresh DB read; a live reveal toggle is saved to the DB before it broadcasts.
     this.receipts.set(ref.receiptId, ref);
     this.authorised.set(ref.receiptId, (this.authorised.get(ref.receiptId) ?? 0) + 1);
     await this.foundAgain(ref.receiptId);
     if (!prev || JSON.stringify(prev) !== JSON.stringify(ref)) await this.state.storage.put(`r:${ref.receiptId}`, ref);
-    if (!prev && hasSupabaseConfig(this.env)) {
-      const missing = ref.items.filter((slot) => {
+    if (!prev) {
+      for (const slot of missing()) {
+        const item = recovered[slot];
+        if (!item) continue;
         const note = noteOf(ref, slot);
-        const n = this.notes[note];
-        return !(this.logCount[note] || (n && (n.strokes.length || n.submitCount || n.answer)));
-      });
-      if (missing.length) {
-        const recovered = await this.loadFromSupabase(ref.receiptId);
-        for (const slot of missing) {
-          const item = recovered[slot];
-          if (!item) continue;
-          const note = noteOf(ref, slot);
-          const wasOpen = this.isOpen(note);
-          this.notes[note] = item;
-          const { strokes, ...fields } = item;
-          const puts: Record<string, unknown> = { [`i:${note}`]: fields };
-          for (const s of strokes) puts[`s:${note}:${s.id}`] = s;
-          await this.state.storage.put(puts);
-          // Recovered ink was written on blank paper (the copy keeps no sheet): the note is no longer open.
-          if (wasOpen && !this.isOpen(note)) this.announceClosed(note);
-        }
+        const wasOpen = this.isOpen(note);
+        this.notes[note] = item;
+        const { strokes, ...fields } = item;
+        const puts: Record<string, unknown> = { [`i:${note}`]: fields };
+        for (const s of strokes) puts[`s:${note}:${s.id}`] = s;
+        await this.putAll(puts);
+        // Recovered ink was written on blank paper (the copy keeps no sheet): the note is no longer open.
+        if (wasOpen && !this.isOpen(note)) this.announceClosed(note);
       }
     }
     if (!prev) {
@@ -1401,6 +1413,13 @@ export class ReceiptRoom {
 
   /** Writes one summary row per (receipt, slot) for every dirty note; a receipt whose row is gone is set aside. */
   private async flushNow(): Promise<void> {
+    // One at a time: a slow write that lands after a newer one would put the older state back, a submission taken away.
+    const mine = this.flushing.then(() => this.flushOnce());
+    this.flushing = mine.catch(() => undefined);
+    await mine;
+  }
+
+  private async flushOnce(): Promise<void> {
     if (!this.dirty.size || !hasSupabaseConfig(this.env)) return;
     const notes = new Set(this.dirty);
     const gens = new Map([...notes].map((n) => [n, this.dirtyGen.get(n) ?? 0] as const));
@@ -1475,6 +1494,7 @@ export class ReceiptRoom {
     }
   }
 
+  /** The DB copy of a receipt, by slot; empty when there is none. Throws `CopyUnread` when it could not be read. */
   private async loadFromSupabase(receiptId: string): Promise<Partial<Record<LiveItemKey, LiveItemState>>> {
     const out: Partial<Record<LiveItemKey, LiveItemState>> = {};
     try {
@@ -1482,8 +1502,8 @@ export class ReceiptRoom {
         this.env,
         `/rest/v1/receipt_solutions?receipt_id=eq.${encodeURIComponent(receiptId)}&select=item_key,strokes,pages,answer,result,teacher_verdict,submitted_at,submit_count,last_student_at`,
       );
-      if (!res.ok) return out;
-      const rows = (await res.json().catch(() => [])) as Array<Record<string, unknown>>;
+      const rows = res.ok ? ((await res.json()) as Array<Record<string, unknown>>) : null;
+      if (!Array.isArray(rows)) throw new Error(`copy ${res.status}`);
       for (const r of rows) {
         if (!isLiveItemKey(r.item_key)) continue;
         out[r.item_key] = {
@@ -1499,6 +1519,7 @@ export class ReceiptRoom {
       }
     } catch (err) {
       console.error('live_load_supabase_failed', err);
+      throw new CopyUnread();
     }
     return out;
   }

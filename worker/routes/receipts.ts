@@ -448,18 +448,18 @@ export async function handlePublicReceiptRoute(
       env,
       request,
       token,
-      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,snapshot`,
+      `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,teacher_id,snapshot`,
     );
     if (!res.ok) {
       return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
     }
-    const rows = (await res.json().catch(() => [])) as Array<{ id: string; snapshot: unknown }>;
+    const rows = (await res.json().catch(() => [])) as Array<{ id: string; teacher_id: string; snapshot: unknown }>;
     const row = rows[0];
     settlePublicReceipt(request, token, row ? 'exists' : 'missing');
     if (!row) {
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
-    return await servePublicReceiptIllustration(env, row.snapshot, illustrationId);
+    return await servePublicReceiptIllustration(env, row.snapshot, illustrationId, row.teacher_id);
   }
 
   const token = normalizeReceiptToken(rawToken);
@@ -713,10 +713,10 @@ export async function handleTeacherReceiptsRoute(
         env,
         `/rest/v1/cases?id=eq.${encodeURIComponent(body.caseId.trim())}&teacher_id=eq.${encodeURIComponent(user.id)}&select=id`,
       );
-      if (checkCase.ok) {
-        const hit = (await checkCase.json().catch(() => [])) as Array<{ id: string }>;
-        if (hit[0]?.id) verifiedCaseId = hit[0].id;
-      }
+      const hit = checkCase.ok ? ((await checkCase.json().catch(() => null)) as Array<{ id: string }> | null) : null;
+      // Not "there is no such case": issuing now would make a receipt outside the case, and its notes would not follow.
+      if (!Array.isArray(hit)) return jsonResponse({ error: '사례를 확인하지 못해 영수증을 만들지 않았습니다. 잠시 후 다시 발행해 주세요.' }, 503);
+      if (hit[0]?.id) verifiedCaseId = hit[0].id;
     }
 
     // Issue atomic server-side receipt serial

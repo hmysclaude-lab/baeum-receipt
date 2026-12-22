@@ -287,12 +287,14 @@ export async function handleIllustrationsRoute(
 
 /**
  * Serves a public receipt's illustration ONLY when `illustrationId` is referenced by the receipt's own
- * `snapshot.problemIllustration.id` or `snapshot.reconstructedItem.illustration.id`.
+ * `snapshot.problemIllustration.id` or `snapshot.reconstructedItem.illustration.id`, and belongs to its teacher: the
+ * snapshot is what the teacher's browser sent, so the number alone proves nothing.
  */
 export async function servePublicReceiptIllustration(
   env: WorkerEnv,
   snapshot: unknown,
   illustrationId: string,
+  teacherId: string,
 ): Promise<Response> {
   if (!ILLUSTRATION_UUID_RE.test(illustrationId)) {
     return jsonResponse({ error: '삽화를 찾을 수 없습니다.' }, 404, PUBLIC_ERR_HEADERS);
@@ -316,7 +318,7 @@ export async function servePublicReceiptIllustration(
 
   const lookup = await sbAdminFetch(
     env,
-    `/rest/v1/item_illustrations?id=eq.${encodeURIComponent(illustrationId)}&select=id,storage_path,mime_type`,
+    `/rest/v1/item_illustrations?id=eq.${encodeURIComponent(illustrationId)}&teacher_id=eq.${encodeURIComponent(teacherId)}&select=id,storage_path,mime_type`,
   );
   if (!lookup.ok) {
     return jsonResponse({ error: '삽화를 불러오지 못했습니다.' }, 500, PUBLIC_ERR_HEADERS);
