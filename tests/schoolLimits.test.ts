@@ -16,7 +16,7 @@ const STUDENTS = 600;
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const code = (i: number) => '2' + [4, 3, 2, 1, 0].map((p) => ALPHABET[Math.floor(i / 32 ** p) % 32]).join('');
 
-/** 한 번도 있은 적 없는 코드. (앞의 시험이 연 영수증의 코드는 이 격리가 아는 코드라서 추측으로 세지 않는다.) */
+/** 한 번도 있은 적 없는 코드. */
 let guessed = 100_000;
 const nextGuess = () => code((guessed += 1));
 
@@ -184,6 +184,100 @@ describe('한 사람이 마구 두드릴 때 (META-39)', { timeout: 60_000 }, ()
       expect((await save(be, ip, code(i))).status).toBe(200);
     }
     expect(Date.now() - from).toBeLessThan(1_000);
+    await Promise.all(flood);
+  });
+
+  it('다른 주소에서 방금 연 영수증도, 추측하는 주소에게는 모르는 코드와 똑같다 (P4B-11)', async () => {
+    const be = backend(30);
+    const opened = be.tables.receipts.map((r) => (r.share_token = nextGuess()) as string);
+    const [classroom, stranger] = [nextSchool(), nextSchool()];
+    for (const token of opened) expect((await open(be, classroom, token)).status).toBe(200);
+    slowDb(30);
+    // The stranger is past its 120, and its waiting places are taken: the rest is refused.
+    const asks = [open, join, save];
+    const noise = Array.from({ length: 1_500 }, (_, i) => asks[i % 3](be, stranger, nextGuess()));
+    await new Promise((r) => setTimeout(r, 200));
+    const before = lookups(be);
+    const from = Date.now();
+    const found = await Promise.all(opened.map(async (token, i) => (await asks[i % 3](be, stranger, token)).status));
+    // Two lookups a second are let through; what they hit is chance. Before: all 30, at once.
+    expect(found.filter((s) => s === 200).length).toBeLessThanOrEqual(2 + Math.ceil((Date.now() - from) / 500));
+    expect(found.filter((s) => s === 429).length).toBeGreaterThanOrEqual(15);
+    expect(lookups(be) - before).toBeLessThanOrEqual(Math.ceil(((Date.now() - from) / 1_000) * 2) + 1);
+    // The classroom goes on as before, on every route.
+    const mine = Date.now();
+    for (const ask of asks) expect((await ask(be, classroom, opened[0])).status).toBe(200);
+    expect(Date.now() - mine).toBeLessThan(500);
+    await Promise.all(noise);
+  });
+
+  it('거절하는 답은 있는 번호와 없는 번호에서 같다: 코드, 머리말, 문구, 걸린 시간 (P4B-11)', async () => {
+    const be = backend(20);
+    const opened = be.tables.receipts.map((r) => (r.share_token = nextGuess()) as string);
+    const [classroom, stranger] = [nextSchool(), nextSchool()];
+    for (const token of opened) await open(be, classroom, token);
+    for (const ask of [open, join, save]) {
+      const noise = Array.from({ length: 1_000 }, () => ask(be, stranger, nextGuess()));
+      await new Promise((r) => setTimeout(r, 50));
+      const answer = async (token: string) => {
+        const from = performance.now();
+        const res = await ask(be, stranger, token);
+        return { status: res.status, text: JSON.stringify([[...res.headers].sort(), await res.text()]), ms: performance.now() - from };
+      };
+      // Asked in turn, so that a busy machine slows both alike. A lookup every half second may go to one of them.
+      const pairs = opened.map((token) => [answer(token), answer(nextGuess())] as const);
+      const real = (await Promise.all(pairs.map(([a]) => a))).filter((a) => a.status === 429);
+      const made = (await Promise.all(pairs.map(([, b]) => b))).filter((a) => a.status === 429);
+      expect(Math.min(real.length, made.length)).toBeGreaterThanOrEqual(17);
+      expect(new Set([...real, ...made].map((a) => a.text)).size).toBe(1);
+      // No waiting place is left, so neither waits (but for one that takes a place just given up).
+      const middle = (list: typeof real) => list.map((a) => a.ms).sort((a, b) => a - b)[Math.floor(list.length / 2)];
+      expect(Math.max(middle(real), middle(made))).toBeLessThan(1_000);
+      await Promise.all(noise);
+    }
+  });
+
+  it('차례를 기다리다 거절될 때도 있는 번호와 없는 번호가 같은 만큼 기다린다 (P4B-11)', async () => {
+    const be = backend(12);
+    const opened = be.tables.receipts.map((r) => (r.share_token = nextGuess()) as string);
+    const [classroom, stranger] = [nextSchool(), nextSchool()];
+    for (const token of opened) await open(be, classroom, token);
+    const noise = Array.from({ length: 500 }, () => open(be, stranger, nextGuess()));
+    await new Promise((r) => setTimeout(r, 50));
+    const time = async (token: string) => {
+      const from = performance.now();
+      return { status: (await open(be, stranger, token)).status, ms: performance.now() - from };
+    };
+    const [real, made] = await Promise.all([Promise.all(opened.map(time)), Promise.all(opened.map(() => time(nextGuess())))]);
+    const waited = (list: Array<{ status: number; ms: number }>) => list.filter((a) => a.status === 429).map((a) => a.ms);
+    // A turn may come up for one or two of them; every refusal took the whole wait.
+    expect(waited(real).length).toBeGreaterThanOrEqual(9);
+    expect(waited(made).length).toBeGreaterThanOrEqual(9);
+    for (const ms of [...waited(real), ...waited(made)]) expect(ms).toBeGreaterThan(4_900);
+    await Promise.all(noise);
+  });
+
+  it('IPv6 회선 하나는 그 안에서 주소를 바꿔도 하나로 센다 (P4B-14)', async () => {
+    const be = backend(1);
+    slowDb(20);
+    // The same /64 written in every way it can be: short, full, capitals, zeros dropped or kept.
+    const same = (i: number) => [`2001:db8:0:7::${i.toString(16)}`, `2001:DB8:0:7:${i.toString(16)}:1:2:3`, `2001:0db8:0000:0007:0:0:0:${i.toString(16)}`, `2001:db8:0:7:${i.toString(16)}::`][i % 4];
+    const from = Date.now();
+    await Promise.all(Array.from({ length: 2_000 }, (_, i) => open(be, same(i + 1), nextGuess())));
+    expect(lookups(be)).toBeLessThanOrEqual(120 + Math.ceil(((Date.now() - from) / 1_000) * 2) + 1);
+    // Another line, and IPv4 addresses written as IPv6, are counted for themselves.
+    const quick = Date.now();
+    for (const ip of ['2001:db8:0:8::1', '2001:db8::7:0:0:1', '::ffff:203.0.113.5', '::ffff:203.0.113.6', '203.0.113.7']) expect((await open(be, ip, nextGuess())).status).toBe(404);
+    expect(Date.now() - quick).toBeLessThan(1_000);
+  });
+
+  it('IPv6 를 쓰는 학교에서 기기마다 주소가 달라도, 연 적 있는 영수증은 이어서 쓴다 (P4B-14)', async () => {
+    const be = backend(1);
+    expect((await open(be, '2001:db8:0:9::a', code(0))).status).toBe(200);
+    const flood = Array.from({ length: 1_000 }, (_, i) => open(be, `2001:db8:0:9::${(i + 16).toString(16)}`, nextGuess()));
+    const from = Date.now();
+    expect((await save(be, '2001:db8:0:9:1:2:3:4', code(0))).status).toBe(200);
+    expect(Date.now() - from).toBeLessThan(500);
     await Promise.all(flood);
   });
 

@@ -48,8 +48,29 @@ const LOOKUP_MAX_MS = 20_000;
 const KNOWN_MAX = 10_000;
 const ADDRESSES_MAX = 5_000;
 
-/** Codes this isolate has recently seen a receipt for, the latest last. They are not guesses, so they never wait. */
+/**
+ * `address code` of the receipts an address has opened here, the latest last. Those are not guesses, so they never wait.
+ * Only for the address that opened them: to any other one the code is as unknown as every other code, or somebody past
+ * the limit could still find the receipts that are being used right now (P4B-11).
+ */
 const known = new Set<string>();
+const knownKey = (ip: string, token: string) => `${ip} ${token}`;
+
+/**
+ * The address these limits count for. One IPv6 line may choose any address in its /64, so only those 64 bits say who it
+ * is (P4B-14). An IPv4 address stays whole, also when it is written as IPv6.
+ */
+function lineOf(request: Request): string {
+  const ip = clientIpFromRequest(request).toLowerCase();
+  if (!ip.includes(':')) return ip;
+  const v4 = /^(?:0{0,4}:){0,5}:?ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+  if (v4) return v4[1];
+  const [head, tail] = ip.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? left : [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right];
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
 
 interface AddressLookups {
   /** Codes being looked up now → since when. */
@@ -88,7 +109,7 @@ function lookupsOf(ip: string, now: number): AddressLookups {
 
 /** Lets this code be looked up now, and counts it; false when it has to wait. */
 function takeTurn(ip: string, token: string): boolean {
-  if (known.has(token)) return true;
+  if (known.has(knownKey(ip, token))) return true;
   const now = Date.now();
   const mine = lookupsOf(ip, now);
   // Counted already: asking for it again finds out nothing new.
@@ -123,16 +144,17 @@ async function waitForTurn(ip: string, token: string): Promise<boolean> {
  */
 export function settlePublicReceipt(request: Request, token: string, found: 'exists' | 'missing' | 'unknown'): void {
   const now = Date.now();
-  const mine = lookupsOf(clientIpFromRequest(request), now);
+  const ip = lineOf(request);
+  const mine = lookupsOf(ip, now);
   mine.open.delete(token);
   if (found === 'unknown') return;
-  known.delete(token);
+  known.delete(knownKey(ip, token));
   if (found === 'missing') {
     if (!mine.missed.has(token)) mine.missed.set(token, now);
     return;
   }
   mine.missed.delete(token);
-  known.add(token);
+  known.add(knownKey(ip, token));
   if (known.size > KNOWN_MAX) known.delete(known.values().next().value!);
 }
 
@@ -154,7 +176,7 @@ export async function limitPublicReceipt(
   token: string,
   headers: Record<string, string>,
 ): Promise<Response | null> {
-  const ip = clientIpFromRequest(request);
+  const ip = lineOf(request);
   const { address, receipt } = LIMITS[kind];
   // Guesses first, so they do not use up what the school may do; then the receipt, so that what one client sends over
   // its own limit does not either.
