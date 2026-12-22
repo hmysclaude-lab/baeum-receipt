@@ -565,7 +565,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     (item: LiveItemKey, answer: StudentAnswer) => {
       if (role !== 'student') return;
       // A newer answer replaces one still waiting, unless a submission of that one comes after it.
-      const last = pendingRef.current.filter((p) => p.msg.t !== 'op' && slotOfPending(p) === item).at(-1);
+      const last = pendingRef.current.filter((p) => p.msg.t !== 'op' && slotOfPending(p) === item).pop();
       if (last?.msg.t === 'answer') pendingRef.current = pendingRef.current.filter((p) => p !== last);
       pendingRef.current.push({ msg: { t: 'answer', cid: newCid(), item, answer }, sentEpoch: -1 });
       setPendingTick((n) => n + 1);
@@ -579,7 +579,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
       if (role !== 'student') return;
       const mine = pendingRef.current.filter((p) => slotOfPending(p) === item);
       // Pressed again while the same work is still on its way: that one submission covers it.
-      if (mine.at(-1)?.msg.t === 'submit') return;
+      if (mine[mine.length - 1]?.msg.t === 'submit') return;
       const cur = confirmedRef.current;
       const countBefore = cur ? (cur.items[item]?.submitCount ?? 0) + mine.filter((p) => p.msg.t === 'submit').length : undefined;
       pendingRef.current.push({ msg: { t: 'submit', cid: newCid(), item }, sentEpoch: -1, countBefore });

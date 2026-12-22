@@ -12,6 +12,7 @@ import type {
 } from '../types/domain.ts';
 import { getAccessToken, getSupabase, isSupabaseConfigured } from './supabase.ts';
 import { computeReviewReasons } from './reviewQueue.ts';
+import { timeoutSignal } from './timeoutSignal.ts';
 import type { LiveItemKey, ReceiptAnswerKey, ReceiptSibling } from './live/protocol.ts';
 import type { PublicAtiInfo } from './atiApi.ts';
 
@@ -347,7 +348,7 @@ async function deletedElsewhere(sb: NonNullable<ReturnType<typeof getSupabase>>,
   const ids = missing.filter((c) => UUID_RE.test(c.id) && (saved.has(c.id) || /[+-]\d\d:\d\d$/.test(c.createdAt))).map((c) => c.id);
   if (!ids.length) return new Set();
   // The list waits for this, so it does not wait long.
-  const { data, error } = await sb.from('cases').select('id').in('id', ids).eq('archived', false).abortSignal(AbortSignal.timeout(3_000));
+  const { data, error } = await sb.from('cases').select('id').in('id', ids).eq('archived', false).abortSignal(timeoutSignal(3_000));
   if (error || !data) return new Set();
   const there = new Set(data.map((r) => String(r.id)));
   return new Set(ids.filter((id) => !there.has(id)));

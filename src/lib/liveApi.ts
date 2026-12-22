@@ -1,4 +1,5 @@
 import { getAccessToken } from './supabase.ts';
+import { timeoutSignal } from './timeoutSignal.ts';
 import type { ClientMsg, LiveItemKey, LiveLogEntry, LiveRoomState, ServerMsg } from './live/protocol.ts';
 import type { SheetItem } from './sheet/types.ts';
 import { readRoomState } from './live/sheetClient.ts';
@@ -117,7 +118,7 @@ export async function exchangeStudentLive(token: string, msgs: ClientMsg[]): Pro
   const res = await call<{ replies: ServerMsg[] }>(
     `/api/public/receipts/${encodeURIComponent(token)}/live`,
     // A request that hangs must not hold back the ones after it; what it carried is sent again.
-    { method: 'POST', body: JSON.stringify({ msgs }), signal: AbortSignal.timeout(EXCHANGE_LIMIT_MS) },
+    { method: 'POST', body: JSON.stringify({ msgs }), signal: timeoutSignal(EXCHANGE_LIMIT_MS) },
     false,
   );
   return res.replies || [];

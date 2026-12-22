@@ -2,6 +2,7 @@ import type { AiJobDetail, AiJobKind, AiJobSummary } from './aiJobsTypes.ts';
 import type { AiJobInputs, AiJobResults } from './aiJobExecute.ts';
 import { ApiHttpError, PersonalKeyRequiredClientError, notifyAiFallback, uploadShortTermPhoto } from './api.ts';
 import { getSupabase } from './supabase.ts';
+import { timeoutSignal } from './timeoutSignal.ts';
 
 type Target<K extends AiJobKind> = Pick<AiJobSummary, 'caseId' | 'stage' | 'sourceKey' | 'targetId'> & {
   kind: K;
@@ -49,7 +50,7 @@ async function request<T>(suffix: string, init: RequestInit = {}, expectedOwner 
   const res = await fetch(endpoint + suffix, {
     ...init,
     cache: 'no-store',
-    signal: AbortSignal.timeout(20_000),
+    signal: timeoutSignal(20_000),
     headers: {
       Authorization: `Bearer ${data.session.access_token}`,
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
