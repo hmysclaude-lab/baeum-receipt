@@ -303,36 +303,53 @@ async function fileIsGone(res: Response): Promise<boolean> {
   return String(body?.statusCode ?? '') === '404';
 }
 
+/** Files in a row that must fail with 5xx (or no answer) before the storage itself is taken to be down. */
+const DOWN_AFTER = 5;
+/** The same once a file of the batch could be deleted: then it is more likely a run of bad files. */
+const DOWN_AFTER_SUCCESS = 20;
+
+/** `trouble`: the storage broke on this request or did not answer; `refused`: it answered, and did not delete. */
+async function deleteOneFile(env: WorkerEnv, row: PurgeRow): Promise<'gone' | 'refused' | 'trouble'> {
+  try {
+    const res = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${row.storage_path}`, { method: 'DELETE' });
+    if (res.status >= 500 || res.status === 429) return 'trouble';
+    return (await fileIsGone(res)) ? 'gone' : 'refused';
+  } catch {
+    return 'trouble';
+  }
+}
+
 /**
- * Deletes the files of these rows. `down`: the storage itself does not answer, which says nothing about any one file.
- * When it refuses a batch, the files are tried one by one to find the one it refuses.
+ * Deletes the files of these rows. When the storage does not delete the batch, the files are tried one by one, first
+ * a few spread over the batch: a storage that breaks on one file deletes the others, one that is down deletes none
+ * (`down`). Every file that was tried and failed counts as failed, so the next night takes it last.
  */
 async function deleteStoredPhotos(env: WorkerEnv, rows: PurgeRow[], deadline: number): Promise<{ gone: PurgeRow[]; failed: PurgeRow[]; down: boolean }> {
   const failed = rows.filter((r) => !safeStoragePath(r.storage_path));
   for (const r of failed) console.error('cron_invalid_storage_path_blocked', r.id);
   const valid = rows.filter((r) => !failed.includes(r));
   if (!valid.length) return { gone: [], failed, down: false };
+  const bulk = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ prefixes: valid.map((r) => r.storage_path) }),
+  }).catch(() => null);
+  // Files that did not exist are left out of the answer: they are gone too.
+  if (bulk?.ok) return { gone: valid, failed, down: false };
+  console.error('cron_photo_batch_failed', bulk?.status ?? 'no answer');
+
   const gone: PurgeRow[] = [];
-  try {
-    const res = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}`, {
-      method: 'DELETE',
-      body: JSON.stringify({ prefixes: valid.map((r) => r.storage_path) }),
-    });
-    // Files that did not exist are left out of the answer: they are gone too.
-    if (res.ok) return { gone: valid, failed, down: false };
-    if (res.status >= 500 || res.status === 429) return { gone, failed, down: true };
-    for (const row of valid) {
-      if (Date.now() > deadline) break;
-      const one = await sbAdminFetch(env, `/storage/v1/object/${PHOTO_BUCKET}/${row.storage_path}`, { method: 'DELETE' });
-      if (one.status >= 500 || one.status === 429) return { gone, failed, down: true };
-      if (await fileIsGone(one)) gone.push(row);
-      else failed.push(row);
-    }
-    return { gone, failed, down: false };
-  } catch (err) {
-    console.error('cron_photo_storage_failed', err);
-    return { gone, failed, down: true };
+  const step = Math.max(1, Math.floor(valid.length / DOWN_AFTER));
+  const first = valid.filter((_, i) => i % step === 0).slice(0, DOWN_AFTER);
+  let troubles = 0;
+  for (const row of [...first, ...valid.filter((r) => !first.includes(r))]) {
+    if (Date.now() > deadline) break;
+    const outcome = await deleteOneFile(env, row);
+    if (outcome === 'gone') gone.push(row);
+    else failed.push(row);
+    troubles = outcome === 'trouble' ? troubles + 1 : 0;
+    if (troubles >= (gone.length ? DOWN_AFTER_SUCCESS : DOWN_AFTER)) return { gone, failed, down: true };
   }
+  return { gone, failed, down: false };
 }
 
 /** Counts one more failed night for these rows of `table`. */

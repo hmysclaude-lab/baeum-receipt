@@ -21,8 +21,9 @@ let photos: Row[];
 let queue: Row[];
 let files: Set<string>;
 let requests: Array<{ method: string; path: string; body: unknown }>;
-/** Paths the storage refuses to delete, and whether it is down altogether. */
+/** Paths the storage refuses to delete (403), paths it breaks on (500), and whether it is down altogether. */
 let stuck: Set<string>;
+let breaks: Set<string>;
 let storageDown: boolean;
 let patchDown: boolean;
 let jobs: Array<Record<string, unknown> & { payload: Record<string, unknown> }>;
@@ -45,6 +46,7 @@ beforeEach(() => {
   files = new Set();
   requests = [];
   stuck = new Set();
+  breaks = new Set();
   storageDown = false;
   patchDown = false;
   jobs = [];
@@ -60,10 +62,12 @@ beforeEach(() => {
       const one = decodeURIComponent(url.pathname.slice('/storage/v1/object/student-work-photos'.length + 1));
       if (one) {
         if (stuck.has(one)) return Response.json({ message: 'refused' }, { status: 403 });
+        if (breaks.has(one)) return Response.json({ message: 'internal' }, { status: 500 });
         return files.delete(one) ? Response.json({ message: 'Successfully deleted' }) : missing();
       }
       const paths = body!.prefixes as string[];
       if (paths.some((p) => stuck.has(p))) return Response.json({ message: 'refused' }, { status: 403 });
+      if (paths.some((p) => breaks.has(p))) return Response.json({ message: 'internal' }, { status: 500 });
       return Response.json(paths.filter((p) => files.delete(p)).map((name) => ({ name })));
     }
     if (url.pathname === '/rest/v1/rpc/list_expired_case_photos') {
@@ -144,16 +148,49 @@ describe('만료된 사진 정리 (META-44)', () => {
     expect(files.size).toBe(0);
   });
 
-  it('저장소가 멈춘 밤은 사진 탓으로 세지 않고, 오래 매달리지도 않는다', async () => {
+  it('저장소가 멈춘 밤에는 몇 장만 해 보고 그만두며, 다음 날 모두 지운다', async () => {
     photos = Array.from({ length: 300 }, (_, i) => photo(i));
+    queue = [photo(900)];
     storageDown = true;
     await purgeExpiredPhotos(testEnv);
     expect(left()).toBe(300);
-    expect(photos.every((p) => p.purge_attempts === 0)).toBe(true);
-    expect(requests.filter((r) => r.path.startsWith('/storage/')).length).toBeLessThanOrEqual(3);
+    expect(photos.filter((p) => p.purge_attempts > 0).length).toBeLessThanOrEqual(5);
+    expect(requests.filter((r) => r.path.startsWith('/storage/')).length).toBeLessThanOrEqual(6);
     storageDown = false;
     await purgeExpiredPhotos(testEnv);
     expect(left()).toBe(0);
+  });
+
+  it('저장소가 한 파일에서만 500 을 내도 나머지는 그날 모두 지우고, 그 파일은 실패로 센다 (P4B-02)', async () => {
+    photos = Array.from({ length: 300 }, (_, i) => photo(i));
+    queue = [photo(900)];
+    breaks.add(photos[3].storage_path);
+    await purgeExpiredPhotos(testEnv);
+    expect(left()).toBe(1);
+    expect(photos[3]).toMatchObject({ deleted_at: null, purge_attempts: 1 });
+    expect(queue).toEqual([]);
+    await purgeExpiredPhotos(testEnv);
+    expect(photos[3].purge_attempts).toBe(2);
+    breaks.clear();
+    await purgeExpiredPhotos(testEnv);
+    expect(left()).toBe(0);
+  });
+
+  it('남은 사진이 그 파일 하나뿐이어도 실패로 세고, 밀린 파일 정리로 넘어간다 (P4B-02)', async () => {
+    photos = [photo(1)];
+    queue = [photo(900), photo(901)];
+    breaks.add(photos[0].storage_path);
+    await purgeExpiredPhotos(testEnv);
+    expect(photos[0].purge_attempts).toBe(1);
+    expect(queue).toEqual([]);
+  });
+
+  it('망가진 파일이 앞쪽에 여러 개 몰려 있어도 며칠 안에 나머지가 모두 지워진다 (P4B-02)', async () => {
+    photos = Array.from({ length: 150 }, (_, i) => photo(i));
+    for (const p of photos.slice(0, 12)) breaks.add(p.storage_path);
+    for (let night = 0; night < 3; night += 1) await purgeExpiredPhotos(testEnv);
+    expect(left()).toBe(12);
+    expect(photos.slice(0, 12).every((p) => p.purge_attempts > 0)).toBe(true);
   });
 
   it('파일이 이미 없는 사진은 지운 것으로 적는다', async () => {
