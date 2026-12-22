@@ -46,7 +46,8 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  *   i:<note>                   note fields except strokes
  *   s:<note>:<strokeId>        one stroke each
  *   sh:<note>                  the sheet printed on the note's paper (SheetNote), written once, never replaced
- *   ln:<note>                  log length;  l:<note>:<chunk6>  up to 200 entries (op.item = note key)
+ *   ln:<note>                  log length;  l:<note>:<chunk6>  up to 200 entries or 512 K characters (op.item = note key)
+ *   lc:<note>                  number of the log's last chunk (absent in older rooms: every chunk but the last has 200)
  *   ck                         when the DB was last asked whether the receipts are still shared
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
@@ -99,6 +100,10 @@ function shiftStroke<T extends VariantStroke>(s: T, dy: number): T {
 }
 
 const LOG_CHUNK = 200;
+/** A chunk is one stored value and is written again with every entry: far below the 8 MB a value may have. */
+const LOG_CHUNK_CHARS = 512 * 1024;
+/** Keys per storage call. */
+const STORAGE_KEYS = 128;
 const FLUSH_DEBOUNCE_MS = 5_000;
 const FLUSH_MAX_DELAY_MS = 30_000;
 const GC_RETRY_MS = 5 * 60_000;
@@ -111,6 +116,24 @@ const RATE_BURST = 600;
 type ItemFields = Omit<LiveItemState, 'strokes'>;
 
 const chunkKey = (note: string, n: number) => `l:${note}:${String(n).padStart(6, '0')}`;
+
+/** One entry, or several when it moves more ink than a chunk may hold (the replay plays them at the same moment). */
+function splitLogEntry(entry: LiveLogEntry): LiveLogEntry[] {
+  const op = entry.op;
+  if (op.kind !== 'update') return [entry];
+  const parts: LiveStroke[][] = [];
+  let size = Infinity;
+  for (const s of op.strokes) {
+    const chars = JSON.stringify(s).length;
+    if (size + chars > LOG_CHUNK_CHARS / 2) {
+      parts.push([]);
+      size = 0;
+    }
+    parts[parts.length - 1].push(s);
+    size += chars;
+  }
+  return parts.length > 1 ? parts.map((strokes) => ({ ...entry, op: { ...op, strokes } })) : [entry];
+}
 
 function newClientId(role: LiveRole): string {
   return `${role[0]}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -136,6 +159,9 @@ export class ReceiptRoom {
   private sheets: Record<string, SheetNote> = {};
   private logCount: Record<string, number> = {};
   private logTail: Record<string, LiveLogEntry[]> = {};
+  /** Number and size (JSON characters) of the chunk `logTail` holds. */
+  private logChunk: Record<string, number> = {};
+  private logSize: Record<string, number> = {};
   private dirty = new Set<string>();
   /** Bumped on every markDirty: a flush only clears notes that did not change while it was writing. */
   private dirtyGen = new Map<string, number>();
@@ -674,24 +700,11 @@ export class ReceiptRoom {
       for (const s of after.strokes) if (beforeById.get(s.id) !== s) puts[`s:${note}:${s.id}`] = s;
       const { strokes: _s, ...fields } = after;
       puts[`i:${note}`] = fields satisfies ItemFields;
-      for (const entry of entries) {
-        const count = this.logCount[note] ?? 0;
-        if (count >= LIVE_MAX_LOG_ENTRIES) break;
-        if (count % LOG_CHUNK === 0) this.logTail[note] = [];
-        (this.logTail[note] ??= []).push(entry);
-        this.logCount[note] = count + 1;
-        // Copy: a later entry in this same batch may start the next chunk and must not empty this one.
-        puts[chunkKey(note, Math.floor(count / LOG_CHUNK))] = [...this.logTail[note]];
-      }
-      puts[`ln:${note}`] = this.logCount[note] ?? 0;
     }
-    const gone = [...deletes];
-    for (let i = 0; i < gone.length; i += 128) await this.state.storage.delete(gone.slice(i, i + 128));
-    const keys = Object.keys(puts);
-    for (let i = 0; i < keys.length; i += 128) {
-      await this.state.storage.put(Object.fromEntries(keys.slice(i, i + 128).map((k) => [k, puts[k]])));
-    }
+    await this.deleteKeys([...deletes]);
+    await this.putAll(puts);
     if (entries.length) {
+      await this.appendLog(note, entries);
       this.markDirty(note);
       await this.scheduleAlarm();
     }
@@ -761,12 +774,17 @@ export class ReceiptRoom {
     this.sheets = sheets;
     this.logCount = {};
     this.logTail = {};
+    this.logChunk = {};
+    this.logSize = {};
+    const lastChunks = await this.state.storage.list<number>({ prefix: 'lc:' });
     const counts = await this.state.storage.list<number>({ prefix: 'ln:' });
     for (const [k, n] of counts) {
       const note = k.slice(3);
       this.logCount[note] = n;
-      const tail = Math.floor(Math.max(0, n - 1) / LOG_CHUNK);
+      const tail = lastChunks.get(`lc:${note}`) ?? Math.floor(Math.max(0, n - 1) / LOG_CHUNK);
       this.logTail[note] = n ? ((await this.state.storage.get<LiveLogEntry[]>(chunkKey(note, tail))) ?? []) : [];
+      this.logChunk[note] = tail;
+      this.logSize[note] = this.logTail[note].reduce((size, e) => size + JSON.stringify(e).length, 0);
     }
     this.gcCaseId = (await this.state.storage.get<string>('gc')) ?? null;
     this.shareCheckedAt = (await this.state.storage.get<number>('ck')) ?? 0;
@@ -853,19 +871,64 @@ export class ReceiptRoom {
       const { strokes: _s, ...fields } = after;
       puts[`i:${note}`] = fields;
     }
-    const count = this.logCount[note] ?? 0;
-    if (count < LIVE_MAX_LOG_ENTRIES) {
-      const index = Math.floor(count / LOG_CHUNK);
-      if (count % LOG_CHUNK === 0) this.logTail[note] = [];
-      (this.logTail[note] ??= []).push(entry);
-      this.logCount[note] = count + 1;
-      puts[chunkKey(note, index)] = this.logTail[note];
-      puts[`ln:${note}`] = this.logCount[note];
-    }
-    if (deletes.length) await this.state.storage.delete(deletes);
-    await this.state.storage.put(puts);
+    await this.deleteKeys(deletes);
+    await this.putAll(puts);
+    await this.appendLog(note, [entry]);
     this.markDirty(note);
     await this.scheduleAlarm();
+  }
+
+  private async putAll(puts: Record<string, unknown>): Promise<void> {
+    const keys = Object.keys(puts);
+    for (let i = 0; i < keys.length; i += STORAGE_KEYS) {
+      await this.state.storage.put(Object.fromEntries(keys.slice(i, i + STORAGE_KEYS).map((k) => [k, puts[k]])));
+    }
+  }
+
+  private async deleteKeys(keys: string[]): Promise<void> {
+    for (let i = 0; i < keys.length; i += STORAGE_KEYS) await this.state.storage.delete(keys.slice(i, i + STORAGE_KEYS));
+  }
+
+  /**
+   * Adds to a note's replay log, after the ink itself is stored. The log is history: when it cannot be written, those
+   * entries are left out of the replay and the ink stays saved.
+   */
+  private async appendLog(note: string, entries: LiveLogEntry[]): Promise<void> {
+    let count = this.logCount[note] ?? 0;
+    let chunk = this.logChunk[note] ?? 0;
+    let tail = [...(this.logTail[note] ?? [])];
+    let size = this.logSize[note] ?? 0;
+    const puts: Record<string, unknown> = {};
+    for (const entry of entries.flatMap(splitLogEntry)) {
+      if (count >= LIVE_MAX_LOG_ENTRIES) break;
+      const chars = JSON.stringify(entry).length;
+      if (tail.length && (tail.length >= LOG_CHUNK || size + chars > LOG_CHUNK_CHARS)) {
+        chunk += 1;
+        tail = [];
+        size = 0;
+      }
+      tail.push(entry);
+      size += chars;
+      count += 1;
+      puts[chunkKey(note, chunk)] = tail;
+    }
+    if (!Object.keys(puts).length) return;
+    puts[`ln:${note}`] = count;
+    puts[`lc:${note}`] = chunk;
+    try {
+      await this.putAll(puts);
+    } catch (err) {
+      console.error('live_log_store_failed', err instanceof Error ? err.message : 'error');
+      // The stored chunks stay as they are; the next entry starts a new one behind them.
+      this.logChunk[note] = chunk + 1;
+      this.logTail[note] = [];
+      this.logSize[note] = 0;
+      return;
+    }
+    this.logCount[note] = count;
+    this.logChunk[note] = chunk;
+    this.logTail[note] = tail;
+    this.logSize[note] = size;
   }
 
   /** Replay log of one receipt, in its slot names (entries of notes it does not show are left out). */
@@ -1086,6 +1149,8 @@ export class ReceiptRoom {
       this.sheets = {};
       this.logCount = {};
       this.logTail = {};
+      this.logChunk = {};
+      this.logSize = {};
       this.dirty.clear();
       this.dirtyGen.clear();
       this.shareCheckedAt = 0;
@@ -1133,15 +1198,17 @@ export class ReceiptRoom {
     for (const note of known) {
       if (used.has(note)) continue;
       // The sheet is a copy of the item, deleted with the note by the rule the note already has (contract 4.9).
-      const keys = [`i:${note}`, `ln:${note}`, `x:${note}`, `xe:${note}`, `sc:${note}`, `sh:${note}`];
+      const keys = [`i:${note}`, `ln:${note}`, `lc:${note}`, `x:${note}`, `xe:${note}`, `sc:${note}`, `sh:${note}`];
       for (const prefix of [`s:${note}:`, `l:${note}:`]) {
         for (const k of (await this.state.storage.list({ prefix })).keys()) keys.push(k);
       }
-      for (let i = 0; i < keys.length; i += 128) await this.state.storage.delete(keys.slice(i, i + 128));
+      await this.deleteKeys(keys);
       delete this.notes[note];
       delete this.sheets[note];
       delete this.logCount[note];
       delete this.logTail[note];
+      delete this.logChunk[note];
+      delete this.logSize[note];
       this.dirty.delete(note);
       this.dirtyGen.delete(note);
     }
