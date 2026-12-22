@@ -177,22 +177,39 @@ export async function sbAdminFetch(
 // Per-isolate sliding-window rate limiter (defense-in-depth alongside CF WAF)
 // ============================================================================
 const rateBuckets = new Map<string, number[]>();
+/** A school at its busiest leaves a few keys per student. */
+const RATE_BUCKETS_MAX = 20_000;
+/** The longest window any caller uses: an older bucket is empty for all of them. */
+const RATE_WINDOW_MAX_MS = 10 * 60_000;
+const RATE_SWEEP_MS = 10_000;
+let rateSweptAt = 0;
+
+/** The hits of a key inside the window, oldest first. Trimmed in place: a school's list can be long. */
+function rateHits(key: string, windowMs: number, now: number): number[] {
+  const hits = rateBuckets.get(key) ?? [];
+  const cutoff = now - windowMs;
+  let old = 0;
+  while (old < hits.length && hits[old] <= cutoff) old += 1;
+  if (old) hits.splice(0, old);
+  return hits;
+}
+
+/** Whether a key is at its limit, without counting a hit. */
+export function isRateLimited(key: string, maxHits: number, windowMs: number): boolean {
+  return rateHits(key, windowMs, Date.now()).length >= maxHits;
+}
 
 export function checkRateLimit(key: string, maxHits: number, windowMs: number): boolean {
   const now = Date.now();
-  const cutoff = now - windowMs;
-  const prev = rateBuckets.get(key) || [];
-  const active = prev.filter((t) => t > cutoff);
-  if (active.length >= maxHits) {
-    rateBuckets.set(key, active);
-    return false;
-  }
-  active.push(now);
-  rateBuckets.set(key, active);
+  const hits = rateHits(key, windowMs, now);
+  if (hits.length >= maxHits) return false;
+  hits.push(now);
+  rateBuckets.set(key, hits);
   // Bounded map eviction to avoid unbounded growth in long-lived isolates
-  if (rateBuckets.size > 4000) {
+  if (rateBuckets.size > RATE_BUCKETS_MAX && now - rateSweptAt > RATE_SWEEP_MS) {
+    rateSweptAt = now;
     for (const [k, list] of rateBuckets.entries()) {
-      if (!list.length || list[list.length - 1] <= cutoff) rateBuckets.delete(k);
+      if (!list.length || list[list.length - 1] <= now - RATE_WINDOW_MAX_MS) rateBuckets.delete(k);
     }
   }
   return true;

@@ -636,6 +636,10 @@ export async function revokeShareableReceipt(receiptId: string): Promise<void> {
   }
 }
 
+/**
+ * A student's receipt. Null: there is no such receipt (expired, revoked, wrong code). Throws when it cannot tell: an
+ * `ApiHttpError` when the server is busy (429) or failing, another error when the connection is gone.
+ */
 export async function fetchPublicReceipt(token: string): Promise<{
   serialNo: string;
   stage: ReceiptSnapshot['stage'];
@@ -672,8 +676,9 @@ export async function fetchPublicReceipt(token: string): Promise<{
   }
   try {
     return await apiFetch(`/api/public/receipts/${encodeURIComponent(normToken)}`);
-  } catch {
-    return null;
+  } catch (err) {
+    if (err instanceof ApiHttpError && (err.status === 400 || err.status === 404 || err.status === 410)) return null;
+    throw err;
   }
 }
 

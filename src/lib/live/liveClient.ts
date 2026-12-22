@@ -24,6 +24,12 @@ const HEARTBEAT_MS = 25_000;
 const SILENCE_LIMIT_MS = 60_000;
 const FALLBACK_AFTER_FAILURES = 3;
 const FALLBACK_POLL_MS = 3_000;
+/** At most two exchanges a second from one tab, however fast the student writes (worker/publicLimits.ts counts on it). */
+const FALLBACK_MIN_GAP_MS = 500;
+const FALLBACK_RETRY_MAX_MS = 30_000;
+
+/** Around `ms` (half to one and a half), so a school that lost its connection together does not come back together. */
+const spread = (ms: number) => ms * (0.5 + Math.random());
 
 /**
  * Messages worth keeping while offline (cursor moves are not). Numbered ones (ops, a student's answers and
@@ -47,6 +53,9 @@ export class LiveClient {
   private lastMessageAt = 0;
   private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private fallbackBusy = false;
+  /** Exchanges that failed in a row; while there are any, new edits wait for the next try. */
+  private fallbackFailures = 0;
+  private lastExchangeAt = 0;
 
   constructor(private readonly opts: LiveClientOptions) {}
 
@@ -75,7 +84,7 @@ export class LiveClient {
       if (QUEUEABLE.has(msg.t)) {
         const cid = cidOf(msg);
         if (!cid || !this.queue.some((m) => cidOf(m) === cid)) this.queue.push(msg);
-        this.scheduleFallback(0);
+        if (!this.fallbackFailures) this.scheduleFallback(this.untilNextExchange());
       }
       return;
     }
@@ -172,14 +181,20 @@ export class LiveClient {
       if (this.closed) return;
       // 4401/4403/4410: auth refused, receipt disabled or expired — do not hammer the server.
       if (ev.code === 4401 || ev.code === 4403 || ev.code === 4410) {
-        this.closed = true;
-        this.setStatus('closed');
-        this.opts.onMessage({ t: 'error', reason: ev.reason || 'closed' });
+        this.end(ev.reason || 'closed');
         return;
       }
       if (!opened) this.onFailure();
-      else this.later(() => void this.open(), BACKOFF_MS[0]);
+      else this.later(() => void this.open(), spread(BACKOFF_MS[0]));
     };
+  }
+
+  /** The server let this client go for good. */
+  private end(reason: string): void {
+    this.closed = true;
+    this.clearTimers();
+    this.setStatus('closed');
+    this.opts.onMessage({ t: 'error', reason });
   }
 
   private onFailure(): void {
@@ -187,7 +202,7 @@ export class LiveClient {
     this.failures += 1;
     if (this.opts.httpExchange && this.failures >= FALLBACK_AFTER_FAILURES) {
       this.setStatus('fallback');
-      this.scheduleFallback(0);
+      this.scheduleFallback(this.fallbackFailures ? this.fallbackRetryDelay() : 0);
       // Keep trying the socket in the background; it wins as soon as it opens.
       this.later(() => {
         if (this.status === 'fallback') void this.tryUpgradeFromFallback();
@@ -196,7 +211,7 @@ export class LiveClient {
     }
     const delay = BACKOFF_MS[Math.min(this.failures - 1, BACKOFF_MS.length - 1)];
     this.setStatus('reconnecting');
-    this.later(() => void this.open(), delay);
+    this.later(() => void this.open(), spread(delay));
   }
 
   private async tryUpgradeFromFallback(): Promise<void> {
@@ -210,23 +225,44 @@ export class LiveClient {
     this.fallbackTimer = setTimeout(() => void this.runFallback(), delay);
   }
 
+  private untilNextExchange(): number {
+    return Math.max(0, this.lastExchangeAt + FALLBACK_MIN_GAP_MS - Date.now());
+  }
+
+  private fallbackRetryDelay(): number {
+    return spread(Math.min(FALLBACK_RETRY_MAX_MS, 1_000 * 2 ** this.fallbackFailures));
+  }
+
   private async runFallback(): Promise<void> {
     this.fallbackTimer = null;
     if (this.closed || this.status !== 'fallback' || !this.opts.httpExchange) return;
     if (this.fallbackBusy) {
-      this.scheduleFallback(500);
+      this.scheduleFallback(FALLBACK_MIN_GAP_MS);
       return;
     }
     this.fallbackBusy = true;
+    this.lastExchangeAt = Date.now();
     const batch = this.queue.splice(0, 200);
     try {
       const replies = await this.opts.httpExchange(batch);
+      this.fallbackFailures = 0;
       for (const r of replies) this.opts.onMessage(r);
-    } catch {
+    } catch (err) {
       this.queue.unshift(...batch);
+      const status = (err as { status?: unknown } | null)?.status;
+      if (status === 403 || status === 404 || status === 410) {
+        // The pad was turned off, or the receipt is no longer shared: asking again cannot change that.
+        this.end(status === 403 ? 'disabled' : 'expired');
+      } else {
+        this.fallbackFailures += 1;
+        this.opts.onMessage({ t: 'error', reason: 'busy' });
+      }
     } finally {
       this.fallbackBusy = false;
     }
-    if (this.status === 'fallback') this.scheduleFallback(this.queue.length ? 300 : FALLBACK_POLL_MS);
+    if (this.status !== 'fallback') return;
+    // A server that is down or over its limit is asked less and less often, each tab at its own moment.
+    if (this.fallbackFailures) this.scheduleFallback(this.fallbackRetryDelay());
+    else this.scheduleFallback(this.queue.length ? this.untilNextExchange() : FALLBACK_POLL_MS * (0.8 + 0.4 * Math.random()));
   }
 }

@@ -160,6 +160,8 @@ const REJECT_TEXT: Record<string, string> = {
   rate: '너무 빠르게 보내고 있어요. 잠시 후 다시 써 주세요.',
   /** The note has a sheet this tab does not draw (contract 4.7). */
   reload: '화면을 새로 고친 뒤 다시 써 주세요.',
+  /** The HTTP fallback could not save (LiveClient): it keeps everything and tries again by itself. */
+  busy: '저장이 늦어지고 있어요. 화면을 닫지 말고 기다려 주세요. 연결되는 대로 저장할게요.',
 };
 
 /** The room refused a submission for a reason the student can do something about. */
@@ -314,6 +316,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
           const next = readRoomState(msg.state, cur);
           commitConfirmed(next);
           acksRef.current = msg.acks === true;
+          setLastError((text) => (text === REJECT_TEXT.busy ? null : text));
           let waiting = pendingRef.current;
           for (const p of waiting) {
             if (p.msg.t === 'submit' && p.countBefore === undefined) p.countBefore = next.items[p.msg.item]?.submitCount ?? 0;

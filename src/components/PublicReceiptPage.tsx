@@ -13,6 +13,7 @@ import type { SheetItem } from '../lib/sheet/types.ts';
 import { useLivePadSheet, type PadPaper } from '../lib/sheet/usePadSheet.ts';
 import { ReceiptTokenProvider } from '../lib/illustration/ReceiptTokenContext.tsx';
 import {
+  ApiHttpError,
   fetchPublicReceipt,
   updatePublicReceiptChecks,
   type PublicReceiptLiveInfo,
@@ -129,8 +130,29 @@ function resolveSiblingHref(sib: PublicReceiptSibling): string {
   }
 }
 
+/** 바로 열지 못한 영수증을 스스로 다시 여는 횟수. 그 뒤에는 [다시 시도]를 누를 때만 연다. */
+export const RECEIPT_RETRIES = 4;
+
+/** 다시 열기까지 기다리는 시간: 2~6초, 4~12초, 8~24초, 16~48초. 같이 막힌 반이 같이 돌아오지 않게 흩어 놓는다. */
+export function receiptRetryDelay(attempt: number): number {
+  return 2_000 * 2 ** attempt * (1 + 2 * Math.random());
+}
+
+/** 없는 영수증이 아니라 지금 열지 못한 영수증이다: 까닭과 할 일을 알린다. */
+function receiptProblemText(err: unknown, retrying: boolean): string {
+  const why =
+    err instanceof ApiHttpError
+      ? err.status === 429
+        ? '지금 접속이 몰려 있습니다.'
+        : '서버가 잠시 응답하지 않습니다.'
+      : '인터넷 연결이 불안정합니다.';
+  const next = retrying ? '잠시 뒤 자동으로 다시 엽니다.' : '1분쯤 뒤에 [다시 시도]를 눌러 주세요.';
+  return `${why} ${next} 새 QR 코드는 필요하지 않습니다.`;
+}
+
 export function PublicReceiptPage({ token }: { token: string }) {
   const [loading, setLoading] = useState(true);
+  const [loadProblem, setLoadProblem] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<ReceiptSnapshot | null>(null);
   const [checks, setChecks] = useState<Record<string, boolean>>({});
   const [expiresAt, setExpiresAt] = useState<string>('');
@@ -149,14 +171,19 @@ export function PublicReceiptPage({ token }: { token: string }) {
   const activeTabRef = useRef<HTMLAnchorElement | null>(null);
   const atiNavigatedRef = useRef(false);
   const fetchSeqRef = useRef(0);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadReceipt = useCallback(
-    (silent: boolean) => {
+    /** `silent`: the page keeps what it shows meanwhile. `attempt`: how many automatic retries came before this one. */
+    (silent: boolean, attempt = 0) => {
       const seq = ++fetchSeqRef.current;
       if (!silent) setLoading(true);
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
       fetchPublicReceipt(token)
         .then((res) => {
           if (seq !== fetchSeqRef.current) return;
+          setLoadProblem(null);
           if (res) {
             const ext = res as ExtendedPublicReceiptResponse;
             setSnapshot(ext.snapshot);
@@ -182,6 +209,12 @@ export function PublicReceiptPage({ token }: { token: string }) {
             setSiblings([]);
           }
         })
+        .catch((err: unknown) => {
+          if (seq !== fetchSeqRef.current) return;
+          const retrying = attempt < RECEIPT_RETRIES;
+          setLoadProblem(receiptProblemText(err, retrying));
+          if (retrying) retryTimerRef.current = setTimeout(() => loadReceipt(true, attempt + 1), receiptRetryDelay(attempt));
+        })
         .finally(() => {
           if (!silent && seq === fetchSeqRef.current) setLoading(false);
         });
@@ -194,6 +227,7 @@ export function PublicReceiptPage({ token }: { token: string }) {
     loadReceipt(false);
     return () => {
       fetchSeqRef.current += 1;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
     };
   }, [loadReceipt]);
 
@@ -372,6 +406,20 @@ export function PublicReceiptPage({ token }: { token: string }) {
       <main className="public-receipt-page">
         <div className="card" style={{ maxWidth: 420, width: '100%', textAlign: 'center' }} role="status">
           질문 영수증을 불러오는 중입니다.
+        </div>
+      </main>
+    );
+  }
+
+  if (!snapshot && loadProblem) {
+    return (
+      <main className="public-receipt-page">
+        <div className="card" style={{ maxWidth: 440, width: '100%' }} role="status">
+          <EmptyState
+            title="영수증을 아직 열지 못했습니다"
+            description={loadProblem}
+            actions={<Button label="다시 시도" variant="primary" size="lg" onClick={() => loadReceipt(false)} />}
+          />
         </div>
       </main>
     );

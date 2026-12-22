@@ -1,12 +1,11 @@
 import type { WorkerEnv } from '../env.ts';
 import {
   AuthServiceUnavailableError,
-  checkRateLimit,
-  clientIpFromRequest,
   hasSupabaseConfig,
   sbAdminFetch,
   verifyTeacherAuth,
 } from '../auth.ts';
+import { countMissedReceipt, limitPublicReceipt } from '../publicLimits.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import { readFigurePresentation } from '../../src/lib/figure/presentation.ts';
@@ -431,10 +430,8 @@ export async function handlePublicReceiptRoute(
     if (!hasSupabaseConfig(env)) {
       return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503, PUBLIC_RECEIPT_HEADERS);
     }
-    const ip = clientIpFromRequest(request);
-    if (!checkRateLimit(`pr:ill:${ip}`, 120, 60_000)) {
-      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
-    }
+    const limited = limitPublicReceipt(request, 'art', token, PUBLIC_RECEIPT_HEADERS);
+    if (limited) return limited;
     const nowIso = encodeURIComponent(new Date().toISOString());
     const res = await sbAdminFetch(
       env,
@@ -446,6 +443,7 @@ export async function handlePublicReceiptRoute(
     const rows = (await res.json().catch(() => [])) as Array<{ id: string; snapshot: unknown }>;
     const row = rows[0];
     if (!row) {
+      countMissedReceipt(request, token);
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
     return await servePublicReceiptIllustration(env, row.snapshot, illustrationId);
@@ -459,14 +457,12 @@ export async function handlePublicReceiptRoute(
     return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503, PUBLIC_RECEIPT_HEADERS);
   }
 
-  const ip = clientIpFromRequest(request);
   const nowIso = encodeURIComponent(new Date().toISOString());
 
   // GET /api/public/receipts/:token — Student read-only snapshot (non-expired & share_enabled only)
   if (request.method === 'GET') {
-    if (!checkRateLimit(`pr:get:${ip}`, 60, 60_000)) {
-      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
-    }
+    const limited = limitPublicReceipt(request, 'open', token, PUBLIC_RECEIPT_HEADERS);
+    if (limited) return limited;
     // The ATIMATH columns exist only after migration 0010, so they are asked for only while the link is on.
     const atiOn = atiEnabled(env);
     const res = await sbAdminFetch(
@@ -491,6 +487,7 @@ export async function handlePublicReceiptRoute(
     }>;
     const row = rows[0];
     if (!row) {
+      countMissedReceipt(request, token);
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
     // Defense-in-depth (M9): allowlist-filter snapshot on READ as well as WRITE
@@ -545,9 +542,8 @@ export async function handlePublicReceiptRoute(
 
   // PATCH /api/public/receipts/:token — Student self-check toggle on tablet (validated against checklist IDs + expiry)
   if (request.method === 'PATCH') {
-    if (!checkRateLimit(`pr:patch:${ip}`, 120, 60_000) || !checkRateLimit(`pr:patch:${ip}:${token}`, 30, 60_000)) {
-      return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, PUBLIC_RECEIPT_HEADERS);
-    }
+    const limited = limitPublicReceipt(request, 'check', token, PUBLIC_RECEIPT_HEADERS);
+    if (limited) return limited;
     const bodyRes = await readBodyCapped(request, 4_096);
     if (!bodyRes.ok) {
       return jsonResponse({ error: '요청 본문이 너무 큽니다.' }, 413, PUBLIC_RECEIPT_HEADERS);
@@ -578,6 +574,7 @@ export async function handlePublicReceiptRoute(
     }>;
     const existing = existingRows[0];
     if (!existing) {
+      countMissedReceipt(request, token);
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
 

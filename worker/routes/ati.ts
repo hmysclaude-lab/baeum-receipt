@@ -1,4 +1,5 @@
-import { checkRateLimit, clientIpFromRequest, hasSupabaseConfig, sbAdminFetch, type AuthUser } from '../auth.ts';
+import { checkRateLimit, hasSupabaseConfig, sbAdminFetch, type AuthUser } from '../auth.ts';
+import { countMissedReceipt, limitPublicReceipt } from '../publicLimits.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { buildRoomMeta, callRoom, type LiveReceiptRow } from './live.ts';
 import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
@@ -204,11 +205,8 @@ export async function publicAtiInfo(env: AtiWorkerEnv, row: AtiFacts): Promise<P
 export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, token: string): Promise<Response> {
   if (!atiEnabled(env) || !hasSupabaseConfig(env)) return notFound();
   if (request.method !== 'POST') return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
-  // A whole school can sit behind one address and press within the same minute, so the limit per address is
-  // generous; one receipt belongs to one student and is pressed a few times at most.
-  if (!checkRateLimit(`ati:open:${clientIpFromRequest(request)}`, 300, 60_000) || !checkRateLimit(`ati:open:t:${token}`, 12, 60_000)) {
-    return jsonResponse({ error: '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.' }, 429, NO_STORE);
-  }
+  const limited = limitPublicReceipt(request, 'ati', token, NO_STORE);
+  if (limited) return limited;
   const body = await readBodyCapped(request, 2_000);
   let wanted: unknown = null;
   if (body.ok && body.text) {
@@ -220,7 +218,10 @@ export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, t
   }
   try {
     const row = await loadSharedReceipt(env, token);
-    if (!row) return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
+    if (!row) {
+      countMissedReceipt(request, token);
+      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
+    }
     const items = buildRoomMeta(row).items;
     if (!row.ati_enabled || !row.memo_enabled || !items.length) return notFound();
     const slot = items.find((i) => i === wanted) ?? items[0];

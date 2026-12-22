@@ -5,7 +5,7 @@
  * answer bar was disabled meanwhile, and the pad's paper read an ended connection. These tests drive the real
  * LiveClient over a fake WebSocket; nothing leaves the process.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LiveClient, type LiveStatus } from '../src/lib/live/liveClient.ts';
 import type { ClientMsg, ServerMsg } from '../src/lib/live/protocol.ts';
 import { liveSolutionStatus, startLiveConnection, type ReportedLiveStatus } from '../src/lib/live/useLiveSolution.ts';
@@ -171,6 +171,9 @@ describe('one connection of the hook (startLiveConnection)', () => {
 
   it('a socket that gives up reports reconnecting and then the HTTP fallback, and a fallback reply after stop is dropped', async () => {
     vi.useFakeTimers();
+    // Reconnects come at random moments around 500 ms and 1 s (META-39): this is the middle of both.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    onTestFinished(() => random.mockRestore());
     FakeSocket.refuse = true;
     let answer: (msgs: ServerMsg[]) => void = () => {};
     const exchange = vi.fn((_msgs: ClientMsg[]) => new Promise<ServerMsg[]>((resolve) => (answer = resolve)));
