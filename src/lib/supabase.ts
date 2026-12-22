@@ -33,6 +33,28 @@ export async function getAccessToken(): Promise<string | null> {
 }
 
 /**
+ * Signs out and says whether this device still holds a session. The auth library does not throw on a dropped
+ * connection or a 5xx: it returns the error and keeps the session, which on a shared PC opens the account for the next
+ * person. Then only this device is signed out (`local` removes the stored session before it asks the server).
+ */
+export async function signOutThisDevice(): Promise<boolean> {
+  const sb = getSupabase();
+  if (!sb) return true;
+  try {
+    const { error } = await sb.auth.signOut();
+    if (error) await sb.auth.signOut({ scope: 'local' });
+  } catch {
+    await sb.auth.signOut({ scope: 'local' }).catch(() => undefined);
+  }
+  try {
+    const { data, error } = await sb.auth.getSession();
+    return !data.session && !error;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Detects embedded in-app WebViews (KakaoTalk, Naver, Instagram, Line, etc.)
  * where Google OAuth rejects sign-in with `403 disallowed_useragent`.
  */

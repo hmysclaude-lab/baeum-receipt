@@ -14,6 +14,8 @@ export interface LiveWire {
   deaf: boolean;
   /** A room from before acknowledgements: it does not read the number and never answers with one. */
   oldServer: boolean;
+  /** How many sockets have opened so far. */
+  opened: number;
   /** Every message that reached the room, as sent. */
   reached: ClientMsg[];
   /** The browser notices that the connection is gone. */
@@ -49,6 +51,7 @@ export async function installLiveWire(meta: LiveRoomMeta, made = makeRoom()): Pr
     dead: false,
     deaf: false,
     oldServer: false,
+    opened: 0,
     reached: [],
     drop: () => sockets.at(-1)?.drop(),
     exchange: async (msgs) => {
@@ -82,6 +85,7 @@ export async function installLiveWire(meta: LiveRoomMeta, made = makeRoom()): Pr
           return;
         }
         this.readyState = 1;
+        wire.opened += 1;
         const clientId = `S${(seq += 1)}`;
         this.ws = join('student', clientId, meta.receiptId);
         (room as unknown as { sendHello: (ws: unknown, tag: unknown) => void }).sendHello(this.ws, { role: 'student', clientId, receiptId: meta.receiptId });

@@ -39,6 +39,7 @@ for (const target of [g, win]) {
   define(target, 'cancelAnimationFrame', (id: number) => clearTimeout(id));
   define(target, 'getComputedStyle', () => ({ fontFamily: 'sans-serif', overflowY: 'visible', getPropertyValue: () => '' }));
 }
+define(g, 'CSS', { supports: () => false, escape: (s: string) => s });
 define(win, 'innerWidth', 1000);
 define(win, 'innerHeight', 800);
 define(win, 'scrollTo', () => {});
@@ -51,6 +52,13 @@ define(proto, 'getBoundingClientRect', () => box);
 define(proto, 'getClientRects', () => [box]);
 for (const k of ['setPointerCapture', 'releasePointerCapture', 'focus', 'scrollIntoView', 'scrollTo']) define(proto, k, () => {});
 define(proto, 'hasPointerCapture', () => false);
+// <dialog>: open or closed is all a test needs.
+define(proto, 'showModal', function (this: Element) {
+  this.setAttribute('open', '');
+});
+define(proto, 'close', function (this: Element) {
+  this.removeAttribute('open');
+});
 Object.defineProperty(proto, 'clientWidth', { get: () => 1000, configurable: true });
 Object.defineProperty(proto, 'clientHeight', { get: () => 600, configurable: true });
 

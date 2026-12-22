@@ -246,9 +246,9 @@ describe('옛 화면·옛 서버와 섞여도 지금처럼 동작한다 (META-36
     await until(() => sentPill() === '제출 완료');
     expect(sentPill()).toBe('제출 완료');
     wire.drop();
-    await until(() => live.status !== 'live');
-    await until(() => live.status === 'live');
+    await until(() => wire.opened === 2);
     await tick(80);
+    expect(wire.opened).toBe(2);
     expect(wire.note('problem')?.submitCount).toBe(1);
     expect(wire.note('problem')?.answer).toEqual({ text: '3' });
   });

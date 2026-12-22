@@ -65,6 +65,7 @@ import {
   getSupabase,
   isEmbeddedInAppBrowser,
   isSupabaseConfigured,
+  signOutThisDevice,
   startGoogleSignIn,
 } from './lib/supabase.ts';
 import { HomeView } from './components/HomeView.tsx';
@@ -631,8 +632,10 @@ function TeacherWorkspaceApp() {
   }, [showToast]);
 
   const handleSignOut = useCallback(async () => {
-    const sb = getSupabase();
-    if (sb) await sb.auth.signOut().catch(() => {});
+    if (!(await signOutThisDevice())) {
+      showToast('로그아웃하지 못했습니다. 이 기기에 로그인이 남아 있으니 잠시 후 다시 눌러 주세요.');
+      return;
+    }
     clearLocalStudentCache();
     resetOnSignOut();
     setAtiSettings(null);
