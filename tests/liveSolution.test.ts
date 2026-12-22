@@ -395,9 +395,13 @@ describe('ReceiptRoom (Durable Object)', () => {
 });
 
 describe('ReceiptRoom sync failures', () => {
-  it('purges itself when its receipt row was deleted (FK 23503) instead of retrying forever', async () => {
+  // Changed on purpose (P4B-01): the DB saying once that the row is not there is also what a restored backup says, for every
+  // room at once, so the ink is no longer deleted on the spot. tests/missingReceiptRow.test.ts follows it for a week.
+  it('stops writing for a receipt whose row is gone (FK 23503) instead of retrying forever, and keeps the ink', async () => {
+    let writes = 0;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       if (String(input).includes('/rest/v1/receipt_solutions?on_conflict')) {
+        writes += 1;
         return new Response(JSON.stringify({ code: '23503', message: 'violates foreign key constraint' }), { status: 409 });
       }
       return new Response('[]', { status: 200 });
@@ -407,7 +411,9 @@ describe('ReceiptRoom sync failures', () => {
     const s = join('student', 'S');
     await send(room, s, { t: 'op', cid: 'c', op: { kind: 'add', item: 'problem', stroke: pen('a') } });
     await room.alarm();
-    expect(storage.map.size).toBe(0);
-    expect(s.closed?.code).toBe(4410);
+    await room.alarm();
+    expect(writes).toBe(1);
+    expect([...storage.map.keys()].filter((k) => k.startsWith('s:'))).toHaveLength(1);
+    expect(s.closed?.code).toBe(4409); // the page connects again through the Worker, which refuses a receipt that is gone
   });
 });

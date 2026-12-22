@@ -54,6 +54,7 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  *   lc:<note>                  number of the log's last chunk (absent in older rooms: every chunk but the last has 200)
  *   ea:<note>                  ids of the student's strokes a teacher erased (whose they are when the teacher undoes it)
  *   ck                         when the DB was last asked whether the receipts are still shared
+ *   ms:<receiptId>             { since, last, checks } while the DB has no row for a receipt (nothing is deleted yet)
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
  *   xe:<note>                  last ATIMATH submission event ids (idempotency)
@@ -61,7 +62,10 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  * Retention: a note lives while any active receipt maps it; when the last one is revoked or expires the note is
  * deleted (its sheet with it), and an empty room deletes everything. The Worker says when a receipt stops being
  * shared; the room also asks the DB itself, a minute after a change and once a day (`dropUnshared`), because a case
- * can be deleted in the DB without the Worker. Case receipts register at issuance; before
+ * can be deleted in the DB without the Worker. Only a row that says "not shared" ends a receipt at once. A row that is
+ * not there may be a restored backup or a wrong key, for every room at the same time: the room closes the receipt's
+ * sockets, so the Worker has to authorise them again, and deletes only when the row stayed away for a week of daily
+ * checks (or the receipt expired). Case receipts register at issuance; before
  * deleting a note a case room re-reads the case's active receipts from the DB (and keeps everything if it cannot). Supabase
  * `receipt_solutions` keeps one summary row per (receipt, slot) for the teacher inbox and recovery (no sheet:
  * a note rebuilt from it comes back as ink on blank paper).
@@ -114,11 +118,18 @@ const FLUSH_MAX_DELAY_MS = 30_000;
 const GC_RETRY_MS = 5 * 60_000;
 const SHARE_CHECK_MS = 60_000;
 const SHARE_CHECK_IDLE_MS = 24 * 60 * 60_000;
+/** A receipt whose row is not in the DB: how long, and seen in how many separate checks, before its ink is deleted. */
+const MISSING_MS = 7 * 24 * 60 * 60_000;
+const MISSING_CHECKS = 4;
+const MISSING_CHECK_GAP_MS = 12 * 60 * 60_000;
+/** Not one of the codes that end a session (4401, 4403, 4410): the client connects again through the Worker. */
+const CLOSE_RECHECK = 4409;
 // A paste of a few hundred strokes arrives as one op each; allow that burst, then ~60 msgs/s sustained.
 const RATE_PER_SEC = 60;
 const RATE_BURST = 600;
 
 type ItemFields = Omit<LiveItemState, 'strokes'>;
+type MissingRow = { since: number; last: number; checks: number };
 
 const chunkKey = (note: string, n: number) => `l:${note}:${String(n).padStart(6, '0')}`;
 
@@ -176,6 +187,9 @@ export class ReceiptRoom {
   private shareCheckedAt = 0;
   private shareCheckFailedAt = 0;
   private changedSinceShareCheck = false;
+  private missing = new Map<string, MissingRow>();
+  /** Counts how often the Worker authorised each receipt, so an answer read before that is not used against it. */
+  private authorised = new Map<string, number>();
   private buckets = new Map<string, { tokens: number; at: number }>();
 
   constructor(
@@ -816,6 +830,8 @@ export class ReceiptRoom {
     }
     this.gcCaseId = (await this.state.storage.get<string>('gc')) ?? null;
     this.shareCheckedAt = (await this.state.storage.get<number>('ck')) ?? 0;
+    this.missing.clear();
+    for (const [k, row] of await this.state.storage.list<MissingRow>({ prefix: 'ms:' })) this.missing.set(k.slice(3), row);
     this.loaded = true;
   }
 
@@ -853,6 +869,8 @@ export class ReceiptRoom {
     const ref: ReceiptRef = { ...meta, items: meta.items.filter(isLiveItemKey) };
     // Flags come from the Worker's fresh DB read; a live reveal toggle is saved to the DB before it broadcasts.
     this.receipts.set(ref.receiptId, ref);
+    this.authorised.set(ref.receiptId, (this.authorised.get(ref.receiptId) ?? 0) + 1);
+    await this.foundAgain(ref.receiptId);
     if (!prev || JSON.stringify(prev) !== JSON.stringify(ref)) await this.state.storage.put(`r:${ref.receiptId}`, ref);
     if (!prev && hasSupabaseConfig(this.env)) {
       const missing = ref.items.filter((slot) => {
@@ -1109,7 +1127,9 @@ export class ReceiptRoom {
       }
     });
     this.receipts.delete(receiptId);
-    await this.state.storage.delete(`r:${receiptId}`);
+    this.missing.delete(receiptId);
+    this.authorised.delete(receiptId);
+    await this.state.storage.delete([`r:${receiptId}`, `ms:${receiptId}`]);
     let copyGone = true;
     if (hasSupabaseConfig(this.env)) {
       try {
@@ -1136,24 +1156,23 @@ export class ReceiptRoom {
   }
 
   /**
-   * Drops the receipts the DB no longer shares (or no longer has). The Worker normally tells the room; this finds what
-   * it could not tell: a case deleted straight in the DB, or a purge that failed. Asks at most once a minute.
+   * Drops the receipts the DB no longer shares. The Worker normally tells the room; this finds what it could not tell:
+   * a purge that failed, or a case deleted straight in the DB (its rows are missing: see `noteMissing`). Asks at most
+   * once a minute.
    */
   private async dropUnshared(now: number): Promise<void> {
     if (!hasSupabaseConfig(this.env) || !this.receipts.size) return;
     if (now < this.shareCheckedAt + SHARE_CHECK_MS || now < this.shareCheckFailedAt + GC_RETRY_MS) return;
     const ids = [...this.receipts.keys()];
+    const asked = new Map(ids.map((id) => [id, this.authorised.get(id) ?? 0] as const));
     const shared = new Set<string>();
+    const ended = new Set<string>();
     try {
       for (let i = 0; i < ids.length; i += 100) {
-        const res = await sbAdminFetch(
-          this.env,
-          `/rest/v1/receipts?id=in.(${ids.slice(i, i + 100).map(encodeURIComponent).join(',')})&select=id,share_enabled`,
-        );
-        const rows = res.ok ? ((await res.json()) as unknown) : null;
-        if (!Array.isArray(rows)) throw new Error(`share state ${res.status}`);
-        for (const r of rows as Array<{ id?: unknown; share_enabled?: unknown }>) if (r.share_enabled !== false) shared.add(String(r.id));
+        for (const r of await this.readShareRows(ids.slice(i, i + 100))) (r.share_enabled === false ? ended : shared).add(String(r.id));
       }
+      // Not one of them there: ask whether this key can see any receipt at all before believing it.
+      if (!shared.size && !ended.size && !(await this.dbShowsReceipts())) throw new Error('no receipt is visible');
     } catch (err) {
       this.shareCheckFailedAt = now;
       console.error('live_share_check_failed', err instanceof Error ? err.message : 'error');
@@ -1164,10 +1183,79 @@ export class ReceiptRoom {
     this.changedSinceShareCheck = false;
     await this.state.storage.put('ck', now);
     for (const id of ids) {
-      if (shared.has(id) || !this.receipts.has(id)) continue;
+      if (!this.receipts.has(id)) continue;
+      if (shared.has(id)) {
+        await this.foundAgain(id);
+        continue;
+      }
+      // The Worker authorised it while the answer was on its way: that read is newer. Ask again in a minute.
+      if ((this.authorised.get(id) ?? 0) !== asked.get(id)) {
+        this.changedSinceShareCheck = true;
+        continue;
+      }
+      if (ended.has(id)) {
+        // Deleting ink cannot be undone, so the row has to say it twice.
+        const again = await this.readShareRows([id]).catch(() => null);
+        if (again?.[0]?.share_enabled !== false || (this.authorised.get(id) ?? 0) !== asked.get(id)) {
+          this.changedSinceShareCheck = true;
+          continue;
+        }
+      } else if (!(await this.noteMissing(id, now))) {
+        continue;
+      }
       await this.dropReceipt(id, 'revoked');
       if (!this.loaded) return; // room emptied
     }
+  }
+
+  private async readShareRows(ids: string[]): Promise<Array<{ id?: unknown; share_enabled?: unknown }>> {
+    const res = await sbAdminFetch(this.env, `/rest/v1/receipts?id=in.(${ids.map(encodeURIComponent).join(',')})&select=id,share_enabled`);
+    const rows = res.ok ? ((await res.json()) as unknown) : null;
+    if (!Array.isArray(rows)) throw new Error(`share state ${res.status}`);
+    return rows as Array<{ id?: unknown; share_enabled?: unknown }>;
+  }
+
+  private async dbShowsReceipts(): Promise<boolean> {
+    const res = await sbAdminFetch(this.env, '/rest/v1/receipts?select=id&limit=1');
+    const rows = res.ok ? ((await res.json()) as unknown) : null;
+    return Array.isArray(rows) && rows.length > 0;
+  }
+
+  /**
+   * The DB has no row for this receipt. That is one of two things: it was deleted, or the DB is not what it was a moment
+   * ago (a restored backup). Keep the ink, stop its pages from writing until the Worker authorises them again, and count
+   * the days. True when the row has been away long enough to delete.
+   */
+  private async noteMissing(receiptId: string, now: number): Promise<boolean> {
+    const prev = this.missing.get(receiptId);
+    if (!prev) {
+      this.forEachSocket((ws, tag) => {
+        if (tag.receiptId !== receiptId) return;
+        try {
+          ws.close(CLOSE_RECHECK, 'recheck');
+        } catch {
+          // already closed
+        }
+      });
+    }
+    const row: MissingRow = !prev
+      ? { since: now, last: now, checks: 1 }
+      : now - prev.last >= MISSING_CHECK_GAP_MS
+        ? { ...prev, last: now, checks: prev.checks + 1 }
+        : prev;
+    if (row !== prev) {
+      this.missing.set(receiptId, row);
+      await this.state.storage.put(`ms:${receiptId}`, row);
+    }
+    return row.checks >= MISSING_CHECKS && now - row.since >= MISSING_MS;
+  }
+
+  /** The row is there: nothing is missing, and the DB copy gets what was written meanwhile. */
+  private async foundAgain(receiptId: string): Promise<void> {
+    if (!this.missing.delete(receiptId)) return;
+    await this.state.storage.delete(`ms:${receiptId}`);
+    const ref = this.receipts.get(receiptId);
+    if (ref) for (const slot of ref.items) if (this.notes[noteOf(ref, slot)]) this.markDirty(noteOf(ref, slot));
   }
 
   /** Deletes notes no registered receipt maps; an empty room deletes everything. */
@@ -1191,6 +1279,8 @@ export class ReceiptRoom {
       this.shareCheckedAt = 0;
       this.shareCheckFailedAt = 0;
       this.changedSinceShareCheck = false;
+      this.missing.clear();
+      this.authorised.clear();
       this.loaded = false;
       return;
     }
@@ -1304,7 +1394,7 @@ export class ReceiptRoom {
     await this.scheduleAlarm();
   }
 
-  /** Writes one summary row per (receipt, slot) for every dirty note; a receipt whose row is gone is dropped. */
+  /** Writes one summary row per (receipt, slot) for every dirty note; a receipt whose row is gone is set aside. */
   private async flushNow(): Promise<void> {
     if (!this.dirty.size || !hasSupabaseConfig(this.env)) return;
     const notes = new Set(this.dirty);
@@ -1312,7 +1402,7 @@ export class ReceiptRoom {
     let failed = false;
     for (const ref of [...this.receipts.values()]) {
       // Dropped while an earlier write was in flight (revoked/expired): never write its rows again.
-      if (!this.receipts.has(ref.receiptId)) continue;
+      if (!this.receipts.has(ref.receiptId) || this.missing.has(ref.receiptId)) continue;
       const rows = ref.items
         .filter((slot) => notes.has(noteOf(ref, slot)))
         .map((slot) => {
@@ -1343,9 +1433,10 @@ export class ReceiptRoom {
         if (res.ok) continue;
         const detail = (await res.json().catch(() => null)) as { code?: string } | null;
         if (res.status === 409 && detail?.code === '23503') {
-          // The receipt row is gone (deleted by the teacher or cascade): stop showing its notes.
-          await this.dropReceipt(ref.receiptId, 'revoked');
-          if (!this.loaded) return;
+          // The receipt row is not there (deleted, or a DB that was restored): `dropUnshared` decides when that is final.
+          await this.noteMissing(ref.receiptId, Date.now());
+          // Another receipt of the case may show these notes without ever having reached the room.
+          if (ref.caseId) await this.adoptActiveCaseReceipts(ref.caseId, ref.receiptId);
           continue;
         }
         failed = true;

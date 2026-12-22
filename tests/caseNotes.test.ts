@@ -543,7 +543,7 @@ describe('student stage tabs in a busy case', () => {
 });
 
 describe('case room flush: changes made while a write is in flight are not lost', () => {
-  it('writes summary rows for a receipt adopted during a 23503 drop, and keeps a stroke that arrived mid-write', async () => {
+  it('writes summary rows for a receipt adopted when a 23503 sets another aside, and keeps a stroke that arrived mid-write', async () => {
     const posted: Array<Array<{ receipt_id: string; stroke_count: number }>> = [];
     let room!: ReceiptRoom;
     let s!: ReturnType<ReturnType<typeof makeRoom>['join']>;
@@ -579,7 +579,7 @@ describe('case room flush: changes made while a write is in flight are not lost'
     await send(room, s, { t: 'op', cid: 'c1', op: { kind: 'add', item: 'problem', stroke: pen('p1') } });
     await send(room, s, { t: 'submit', item: 'problem' });
 
-    await room.alarm(); // flush → S row gone (23503) → S dropped → E adopted from the DB
+    await room.alarm(); // flush → S row gone (23503) → S set aside → E adopted from the DB
     expect(made.storage.map.has(`r:${E.id}`)).toBe(true);
     await room.alarm(); // the note is still dirty: E's rows are written with both strokes
     const eRows = posted.flat().filter((r) => r.receipt_id === E.id);
