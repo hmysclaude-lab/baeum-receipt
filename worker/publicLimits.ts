@@ -1,4 +1,4 @@
-import { checkRateLimit, clientIpFromRequest, isRateLimited } from './auth.ts';
+import { checkRateLimit, clientIpFromRequest } from './auth.ts';
 import { jsonResponse } from './securityHeaders.ts';
 
 /**
@@ -27,11 +27,114 @@ const LIMITS = {
 } as const;
 
 /**
- * Different codes from one address that turned out not to exist. The codes have 6 characters of 32, so trying them
- * one after another is the abuse an address limit is for; it is counted apart from real receipts. A class that opens
- * an expired receipt again and again counts once per receipt.
+ * Guessing codes. A code has 6 characters of 32, so trying one after another is the abuse an address is held to:
+ * at most this many codes a minute that turn out not to exist, counted once each (a class that opens an expired
+ * receipt again and again counts once per receipt). A code counts from the moment it is looked up, not from the
+ * answer, so a burst cannot slip through; it is given back when the receipt exists or the DB did not answer.
  */
-const MAX_MISSED_CODES = 120;
+const MAX_UNKNOWN_CODES = 120;
+/**
+ * Past that, one more unknown code is looked up this often per address, and the others wait their turn. Somebody
+ * guessing (or four classes opening last month's receipts) slows down the first opening of a receipt at the same
+ * school, but does not shut it out. All routes together: at most 120 + 120 guesses a minute.
+ */
+const TURN_MS = 500;
+const WAIT_MAX_MS = 5_000;
+const WAIT_POLL_MS = 150;
+/** Requests of one address that may wait at a time: a school that opens its receipts at the bell. */
+const WAITING_MAX = SCHOOL;
+/** A lookup that never reported back (its request ended early) stops counting after this. */
+const LOOKUP_MAX_MS = 20_000;
+const KNOWN_MAX = 10_000;
+const ADDRESSES_MAX = 5_000;
+
+/** Codes this isolate has recently seen a receipt for, the latest last. They are not guesses, so they never wait. */
+const known = new Set<string>();
+
+interface AddressLookups {
+  /** Codes being looked up now → since when. */
+  open: Map<string, number>;
+  /** Codes that did not exist → when that was found out, oldest first. */
+  missed: Map<string, number>;
+  waiting: number;
+  lastTurn: number;
+}
+const lookups = new Map<string, AddressLookups>();
+
+function dropOld(times: Map<string, number>, cutoff: number): void {
+  for (const [code, at] of times) {
+    if (at > cutoff) break;
+    times.delete(code);
+  }
+}
+
+function lookupsOf(ip: string, now: number): AddressLookups {
+  let mine = lookups.get(ip);
+  if (!mine) {
+    if (lookups.size >= ADDRESSES_MAX) {
+      for (const [key, l] of lookups) {
+        dropOld(l.missed, now - WINDOW_MS);
+        dropOld(l.open, now - LOOKUP_MAX_MS);
+        if (!l.missed.size && !l.open.size && !l.waiting) lookups.delete(key);
+      }
+    }
+    mine = { open: new Map(), missed: new Map(), waiting: 0, lastTurn: 0 };
+    lookups.set(ip, mine);
+  }
+  dropOld(mine.missed, now - WINDOW_MS);
+  dropOld(mine.open, now - LOOKUP_MAX_MS);
+  return mine;
+}
+
+/** Lets this code be looked up now, and counts it; false when it has to wait. */
+function takeTurn(ip: string, token: string): boolean {
+  if (known.has(token)) return true;
+  const now = Date.now();
+  const mine = lookupsOf(ip, now);
+  // Counted already: asking for it again finds out nothing new.
+  if (mine.missed.has(token) || mine.open.has(token)) return true;
+  if (mine.missed.size + mine.open.size >= MAX_UNKNOWN_CODES) {
+    if (now - mine.lastTurn < TURN_MS) return false;
+    mine.lastTurn = now;
+  }
+  mine.open.set(token, now);
+  return true;
+}
+
+async function waitForTurn(ip: string, token: string): Promise<boolean> {
+  if (takeTurn(ip, token)) return true;
+  const mine = lookupsOf(ip, Date.now());
+  if (mine.waiting >= WAITING_MAX) return false;
+  mine.waiting += 1;
+  try {
+    for (const until = Date.now() + WAIT_MAX_MS; Date.now() < until; ) {
+      await new Promise((r) => setTimeout(r, WAIT_POLL_MS * (0.5 + Math.random())));
+      if (takeTurn(ip, token)) return true;
+    }
+    return false;
+  } finally {
+    mine.waiting -= 1;
+  }
+}
+
+/**
+ * What the lookup `limitPublicReceipt` let through found out: the receipt exists, it does not (or no longer), or
+ * `unknown` when the DB did not answer or was not asked after all.
+ */
+export function settlePublicReceipt(request: Request, token: string, found: 'exists' | 'missing' | 'unknown'): void {
+  const now = Date.now();
+  const mine = lookupsOf(clientIpFromRequest(request), now);
+  mine.open.delete(token);
+  if (found === 'unknown') return;
+  known.delete(token);
+  if (found === 'missing') {
+    if (!mine.missed.has(token)) mine.missed.set(token, now);
+    return;
+  }
+  mine.missed.delete(token);
+  known.add(token);
+  if (known.size > KNOWN_MAX) known.delete(known.values().next().value!);
+}
 
 const RETRY_AFTER_S = 30;
 
@@ -41,31 +144,26 @@ const TEXT: Partial<Record<keyof typeof LIMITS, string>> = {
   exchange: '지금 접속이 몰려 저장이 늦어지고 있습니다. 화면을 닫지 말고 기다려 주세요. 잠시 뒤 자동으로 다시 저장합니다.',
 };
 
-/** The 429 answer when this request is over a limit, else null (and the request is counted). */
-export function limitPublicReceipt(
+/**
+ * The 429 answer when this request is over a limit, else null (and the request is counted). After null the caller looks
+ * the receipt up and reports with `settlePublicReceipt`.
+ */
+export async function limitPublicReceipt(
   request: Request,
   kind: keyof typeof LIMITS,
   token: string,
   headers: Record<string, string>,
-): Response | null {
+): Promise<Response | null> {
   const ip = clientIpFromRequest(request);
   const { address, receipt } = LIMITS[kind];
-  if (
-    !isRateLimited(`pub:miss:${ip}`, MAX_MISSED_CODES, WINDOW_MS) &&
-    // The receipt first: what one client sends over its own limit does not use up the school's.
-    checkRateLimit(`pub:${kind}:${ip}:${token}`, receipt, WINDOW_MS) &&
-    checkRateLimit(`pub:${kind}:${ip}`, address, WINDOW_MS)
-  ) {
-    return null;
+  // Guesses first, so they do not use up what the school may do; then the receipt, so that what one client sends over
+  // its own limit does not either.
+  if (await waitForTurn(ip, token)) {
+    if (checkRateLimit(`pub:${kind}:${ip}:${token}`, receipt, WINDOW_MS) && checkRateLimit(`pub:${kind}:${ip}`, address, WINDOW_MS)) return null;
+    settlePublicReceipt(request, token, 'unknown');
   }
   return jsonResponse({ error: TEXT[kind] ?? '요청이 너무 많습니다. 1분쯤 뒤에 다시 시도해 주세요.' }, 429, {
     ...headers,
     'Retry-After': String(RETRY_AFTER_S),
   });
-}
-
-/** This address asked for a receipt that does not exist (or no longer does). */
-export function countMissedReceipt(request: Request, token: string): void {
-  const ip = clientIpFromRequest(request);
-  if (checkRateLimit(`pub:miss:${ip}:${token}`, 1, WINDOW_MS)) checkRateLimit(`pub:miss:${ip}`, MAX_MISSED_CODES, WINDOW_MS);
 }

@@ -16,6 +16,10 @@ const STUDENTS = 600;
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const code = (i: number) => '2' + [4, 3, 2, 1, 0].map((p) => ALPHABET[Math.floor(i / 32 ** p) % 32]).join('');
 
+/** 한 번도 있은 적 없는 코드. (앞의 시험이 연 영수증의 코드는 이 격리가 아는 코드라서 추측으로 세지 않는다.) */
+let guessed = 100_000;
+const nextGuess = () => code((guessed += 1));
+
 let school = 0;
 const nextSchool = () => `198.51.100.${(school += 1)}`;
 
@@ -54,6 +58,16 @@ const join = (be: FakeBackend, ip: string, token: string) => {
   const env = { ...be.env, RECEIPT_ROOM: { idFromName: (n: string) => n, get: () => ({ fetch: async () => new Response('joined') }) } };
   return handlePublicLiveRoute(request as unknown as Request, env as never, token);
 };
+
+/** DB 왕복에 걸리는 시간을 넣는다. */
+function slowDb(ms: number) {
+  const real = globalThis.fetch;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    await new Promise((r) => setTimeout(r, ms));
+    return real(input, init);
+  });
+}
+const lookups = (be: FakeBackend) => be.requests.filter((r) => r.url.includes('share_token=eq.')).length;
 
 describe('한 학교가 주소 하나로 접속할 때 (META-39)', { timeout: 60_000 }, () => {
   it(`같은 1분에 ${STUDENTS}명이 열고 실시간으로 이어도 모두 들어온다`, async () => {
@@ -104,23 +118,91 @@ describe('한 사람이 마구 두드릴 때 (META-39)', { timeout: 60_000 }, ()
     expect((await save(be, ip, code(1))).status).toBe(200);
   });
 
-  it('없는 코드를 차례로 넣어 보는 주소는 DB 를 읽기 전에 막힌다', async () => {
+  it('없는 코드를 차례로 넣어 보는 주소는 처음 120개 뒤로는 1초에 두 개씩만 DB 에 묻는다', async () => {
     const be = backend(1);
     const ip = nextSchool();
-    let looked = 0;
-    for (let i = 1; i <= 400; i += 1) if ((await open(be, ip, code(i))).status !== 429) looked += 1;
-    expect(looked).toBeLessThanOrEqual(120);
-    const reads = be.requests.length;
-    expect((await join(be, ip, code(1_000))).status).toBe(429);
-    expect((await save(be, ip, code(1_001))).status).toBe(429);
-    expect(be.requests.length).toBe(reads);
+    const from = Date.now();
+    for (let i = 1; i <= 126; i += 1) expect((await open(be, ip, nextGuess())).status).toBe(404);
+    expect(Date.now() - from).toBeGreaterThanOrEqual(2_000);
   });
 
   it('기한이 지난 영수증을 반 전체가 거듭 열어도 같은 학교의 다른 반은 열 수 있다', async () => {
     const be = backend(1);
     const ip = nextSchool();
-    for (let again = 0; again < 8; again += 1) for (let i = 1; i <= 30; i += 1) await open(be, ip, code(i));
+    const expired = Array.from({ length: 30 }, nextGuess);
+    for (let again = 0; again < 8; again += 1) for (const token of expired) await open(be, ip, token);
     expect((await open(be, ip, code(0))).status).toBe(200);
+  });
+
+  it('모르는 코드를 한꺼번에 쏟아부어도 DB 에 묻는 수는 한도를 넘지 않는다 (P4B-03)', async () => {
+    const be = backend(0);
+    const ip = nextSchool();
+    slowDb(30);
+    const from = Date.now();
+    const asks = [open, join, save];
+    const statuses = await Promise.all(Array.from({ length: 4_000 }, async (_, i) => (await asks[i % 3](be, ip, nextGuess())).status));
+    const seconds = (Date.now() - from) / 1_000;
+    // Before: 4,000 on the save route and 2,400 on the open route. Two a second are let through while the rest wait.
+    expect(lookups(be)).toBeLessThanOrEqual(120 + Math.ceil(seconds * 2) + 1);
+    expect(statuses.filter((s) => s === 404).length).toBe(lookups(be));
+    expect(statuses.filter((s) => s === 429).length).toBe(4_000 - lookups(be));
+  });
+
+  it('종이 울려 600명이 같은 순간에 처음 열어도, 아직 모르는 코드라고 막지 않는다 (P4B-03)', async () => {
+    const be = backend(STUDENTS);
+    const ip = nextSchool();
+    const first = be.tables.receipts.map((r) => (r.share_token = nextGuess()) as string);
+    slowDb(60);
+    const statuses = await Promise.all(first.map(async (token) => (await open(be, ip, token)).status));
+    expect(statuses.filter((s) => s !== 200)).toEqual([]);
+  });
+
+  it('DB 가 잠깐 답하지 못한 것은 없는 코드로 세지 않는다 (P4B-03)', async () => {
+    const be = backend(200);
+    const ip = nextSchool();
+    const real = globalThis.fetch;
+    let down = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => (down ? new Response('{}', { status: 503 }) : real(input, init)));
+    const first = be.tables.receipts.map((r) => (r.share_token = nextGuess()) as string);
+    for (const token of first.slice(1)) await open(be, ip, token);
+    down = false;
+    const from = Date.now();
+    expect((await open(be, ip, first[0])).status).toBe(200);
+    expect(Date.now() - from).toBeLessThan(200);
+  });
+
+  it('없는 코드가 쏟아지는 학교에서도 쓰던 영수증은 열리고 이어지고 저장된다 (P4B-04)', async () => {
+    const be = backend(3);
+    const ip = nextSchool();
+    for (let i = 0; i < 3; i += 1) await open(be, ip, code(i));
+    slowDb(5);
+    const flood = Array.from({ length: 1_500 }, () => save(be, ip, nextGuess()));
+    const from = Date.now();
+    for (let i = 0; i < 3; i += 1) {
+      expect((await open(be, ip, code(i))).status).toBe(200);
+      expect((await join(be, ip, code(i))).status).toBe(200);
+      expect((await save(be, ip, code(i))).status).toBe(200);
+    }
+    expect(Date.now() - from).toBeLessThan(1_000);
+    await Promise.all(flood);
+  });
+
+  it('네 반이 지난달 영수증을 연 뒤에도, 다른 반은 처음 여는 영수증을 열 수 있다 (P4B-04)', async () => {
+    const be = backend(4);
+    const ip = nextSchool();
+    for (let i = 0; i < 125; i += 1) await open(be, ip, nextGuess());
+    // First openings: codes this isolate has not seen.
+    const first = be.tables.receipts.map((r) => (r.share_token = nextGuess()) as string);
+    const statuses = await Promise.all(first.map(async (token) => (await open(be, ip, token)).status));
+    expect(statuses).toEqual([200, 200, 200, 200]);
+  });
+
+  it('공유가 끝난 영수증은 더는 아는 영수증이 아니다 (P4B-04)', async () => {
+    const be = backend(1);
+    const ip = nextSchool();
+    expect((await open(be, ip, code(0))).status).toBe(200);
+    be.tables.receipts[0].share_enabled = false;
+    for (let i = 0; i < 3; i += 1) expect((await open(be, ip, code(0))).status).toBe(404);
   });
 
   it('막힌 까닭과 할 일을 알리고, 언제 다시 오면 되는지 적는다', async () => {

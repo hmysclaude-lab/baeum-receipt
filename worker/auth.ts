@@ -194,11 +194,6 @@ function rateHits(key: string, windowMs: number, now: number): number[] {
   return hits;
 }
 
-/** Whether a key is at its limit, without counting a hit. */
-export function isRateLimited(key: string, maxHits: number, windowMs: number): boolean {
-  return rateHits(key, windowMs, Date.now()).length >= maxHits;
-}
-
 export function checkRateLimit(key: string, maxHits: number, windowMs: number): boolean {
   const now = Date.now();
   const hits = rateHits(key, windowMs, now);

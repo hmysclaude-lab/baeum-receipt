@@ -1,6 +1,6 @@
 import type { WorkerEnv } from '../env.ts';
 import { checkRateLimit, hasSupabaseConfig, sbAdminFetch, type AuthUser } from '../auth.ts';
-import { countMissedReceipt, limitPublicReceipt } from '../publicLimits.ts';
+import { limitPublicReceipt, settlePublicReceipt } from '../publicLimits.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { signLiveTicket, verifyLiveTicket } from '../live/ticket.ts';
 import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
@@ -274,19 +274,18 @@ export async function handlePublicLiveRoute(request: Request, env: WorkerEnv, to
   } else if (request.method !== 'POST') {
     return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
   }
-  const limited = limitPublicReceipt(request, isSocket ? 'socket' : 'exchange', token, NO_STORE);
+  const limited = await limitPublicReceipt(request, isSocket ? 'socket' : 'exchange', token, NO_STORE);
   if (limited) return limited;
 
   let row: LiveReceiptRow | null;
   try {
     row = await loadReceiptByToken(env, token);
   } catch {
+    settlePublicReceipt(request, token, 'unknown');
     return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 503, NO_STORE);
   }
-  if (!row) {
-    countMissedReceipt(request, token);
-    return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
-  }
+  settlePublicReceipt(request, token, row ? 'exists' : 'missing');
+  if (!row) return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
   if (!row.memo_enabled) return jsonResponse({ error: '이 영수증은 풀이 메모장이 꺼져 있습니다.' }, 403, NO_STORE);
 
   if (isSocket) return callRoom(env, row, '/connect', { role: 'student', upgrade: request });

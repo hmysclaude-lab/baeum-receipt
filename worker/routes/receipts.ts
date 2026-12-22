@@ -5,7 +5,7 @@ import {
   sbAdminFetch,
   verifyTeacherAuth,
 } from '../auth.ts';
-import { countMissedReceipt, limitPublicReceipt } from '../publicLimits.ts';
+import { limitPublicReceipt, settlePublicReceipt } from '../publicLimits.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { gateFigure } from '../../src/lib/figure/gate.ts';
 import { readFigurePresentation } from '../../src/lib/figure/presentation.ts';
@@ -407,6 +407,16 @@ export async function loadSheetItemForReceipt(env: WorkerEnv, receiptId: string,
   return items[slot] ?? null;
 }
 
+/** The lookup of a code on a public route. A DB that does not answer says nothing about the code. */
+async function lookUpPublicReceipt(env: WorkerEnv, request: Request, token: string, path: string): Promise<Response> {
+  const res = await sbAdminFetch(env, path).catch((err: unknown) => {
+    settlePublicReceipt(request, token, 'unknown');
+    throw err;
+  });
+  if (!res.ok) settlePublicReceipt(request, token, 'unknown');
+  return res;
+}
+
 const PUBLIC_RECEIPT_HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow, noarchive',
   'Referrer-Policy': 'no-referrer',
@@ -431,11 +441,13 @@ export async function handlePublicReceiptRoute(
     if (!hasSupabaseConfig(env)) {
       return jsonResponse({ error: '공유 영수증 서버가 연결되지 않았습니다.' }, 503, PUBLIC_RECEIPT_HEADERS);
     }
-    const limited = limitPublicReceipt(request, 'art', token, PUBLIC_RECEIPT_HEADERS);
+    const limited = await limitPublicReceipt(request, 'art', token, PUBLIC_RECEIPT_HEADERS);
     if (limited) return limited;
     const nowIso = encodeURIComponent(new Date().toISOString());
-    const res = await sbAdminFetch(
+    const res = await lookUpPublicReceipt(
       env,
+      request,
+      token,
       `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,snapshot`,
     );
     if (!res.ok) {
@@ -443,8 +455,8 @@ export async function handlePublicReceiptRoute(
     }
     const rows = (await res.json().catch(() => [])) as Array<{ id: string; snapshot: unknown }>;
     const row = rows[0];
+    settlePublicReceipt(request, token, row ? 'exists' : 'missing');
     if (!row) {
-      countMissedReceipt(request, token);
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
     return await servePublicReceiptIllustration(env, row.snapshot, illustrationId);
@@ -462,12 +474,14 @@ export async function handlePublicReceiptRoute(
 
   // GET /api/public/receipts/:token — Student read-only snapshot (non-expired & share_enabled only)
   if (request.method === 'GET') {
-    const limited = limitPublicReceipt(request, 'open', token, PUBLIC_RECEIPT_HEADERS);
+    const limited = await limitPublicReceipt(request, 'open', token, PUBLIC_RECEIPT_HEADERS);
     if (limited) return limited;
     // The ATIMATH columns exist only after migration 0010, so they are asked for only while the link is on.
     const atiOn = atiEnabled(env);
-    const res = await sbAdminFetch(
+    const res = await lookUpPublicReceipt(
       env,
+      request,
+      token,
       `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,case_id,live_scope,serial_no,stage,snapshot,student_checks,expires_at,created_at,memo_enabled,reveal_answers${atiOn ? ',teacher_id,ati_enabled' : ''}`,
     );
     if (!res.ok) return jsonResponse({ error: '영수증을 불러오지 못했습니다.' }, 500, PUBLIC_RECEIPT_HEADERS);
@@ -487,8 +501,8 @@ export async function handlePublicReceiptRoute(
       ati_enabled?: boolean;
     }>;
     const row = rows[0];
+    settlePublicReceipt(request, token, row ? 'exists' : 'missing');
     if (!row) {
-      countMissedReceipt(request, token);
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
     // Defense-in-depth (M9): allowlist-filter snapshot on READ as well as WRITE
@@ -543,10 +557,11 @@ export async function handlePublicReceiptRoute(
 
   // PATCH /api/public/receipts/:token — Student self-check toggle on tablet (validated against checklist IDs + expiry)
   if (request.method === 'PATCH') {
-    const limited = limitPublicReceipt(request, 'check', token, PUBLIC_RECEIPT_HEADERS);
+    const limited = await limitPublicReceipt(request, 'check', token, PUBLIC_RECEIPT_HEADERS);
     if (limited) return limited;
     const bodyRes = await readBodyCapped(request, 4_096);
     if (!bodyRes.ok) {
+      settlePublicReceipt(request, token, 'unknown');
       return jsonResponse({ error: '요청 본문이 너무 큽니다.' }, 413, PUBLIC_RECEIPT_HEADERS);
     }
     const rawBody = bodyRes.text;
@@ -557,12 +572,15 @@ export async function handlePublicReceiptRoute(
       body = null;
     }
     if (!body?.checks || typeof body.checks !== 'object' || Array.isArray(body.checks)) {
+      settlePublicReceipt(request, token, 'unknown');
       return jsonResponse({ error: '체크 형식이 올바르지 않습니다.' }, 400, PUBLIC_RECEIPT_HEADERS);
     }
 
     // Load active receipt first to validate allowed checklist question IDs & merge safely
-    const existingRes = await sbAdminFetch(
+    const existingRes = await lookUpPublicReceipt(
       env,
+      request,
+      token,
       `/rest/v1/receipts?share_token=eq.${encodeURIComponent(token)}&share_enabled=eq.true&expires_at=gt.${nowIso}&select=id,snapshot,student_checks`,
     );
     if (!existingRes.ok) {
@@ -574,8 +592,8 @@ export async function handlePublicReceiptRoute(
       student_checks?: Record<string, boolean>;
     }>;
     const existing = existingRows[0];
+    settlePublicReceipt(request, token, existing ? 'exists' : 'missing');
     if (!existing) {
-      countMissedReceipt(request, token);
       return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, PUBLIC_RECEIPT_HEADERS);
     }
 

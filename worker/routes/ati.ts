@@ -1,5 +1,5 @@
 import { checkRateLimit, hasSupabaseConfig, sbAdminFetch, type AuthUser } from '../auth.ts';
-import { countMissedReceipt, limitPublicReceipt } from '../publicLimits.ts';
+import { limitPublicReceipt, settlePublicReceipt } from '../publicLimits.ts';
 import { jsonResponse, readBodyCapped } from '../securityHeaders.ts';
 import { buildRoomMeta, callRoom, type LiveReceiptRow } from './live.ts';
 import type { LiveItemKey } from '../../src/lib/live/protocol.ts';
@@ -205,7 +205,7 @@ export async function publicAtiInfo(env: AtiWorkerEnv, row: AtiFacts): Promise<P
 export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, token: string): Promise<Response> {
   if (!atiEnabled(env) || !hasSupabaseConfig(env)) return notFound();
   if (request.method !== 'POST') return jsonResponse({ error: '허용되지 않은 메서드입니다.' }, 405, NO_STORE);
-  const limited = limitPublicReceipt(request, 'ati', token, NO_STORE);
+  const limited = await limitPublicReceipt(request, 'ati', token, NO_STORE);
   if (limited) return limited;
   const body = await readBodyCapped(request, 2_000);
   let wanted: unknown = null;
@@ -217,11 +217,12 @@ export async function handlePublicAtiOpen(request: Request, env: AtiWorkerEnv, t
     }
   }
   try {
-    const row = await loadSharedReceipt(env, token);
-    if (!row) {
-      countMissedReceipt(request, token);
-      return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
-    }
+    const row = await loadSharedReceipt(env, token).catch((err: unknown) => {
+      settlePublicReceipt(request, token, 'unknown');
+      throw err;
+    });
+    settlePublicReceipt(request, token, row ? 'exists' : 'missing');
+    if (!row) return jsonResponse({ error: '만료되었거나 비공개로 전환된 영수증입니다.' }, 404, NO_STORE);
     const items = buildRoomMeta(row).items;
     if (!row.ati_enabled || !row.memo_enabled || !items.length) return notFound();
     const slot = items.find((i) => i === wanted) ?? items[0];
