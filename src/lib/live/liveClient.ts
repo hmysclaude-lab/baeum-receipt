@@ -27,6 +27,9 @@ const FALLBACK_POLL_MS = 3_000;
 /** At most two exchanges a second from one tab, however fast the student writes (worker/publicLimits.ts counts on it). */
 const FALLBACK_MIN_GAP_MS = 500;
 const FALLBACK_RETRY_MAX_MS = 30_000;
+/** The server takes 200 messages and 512 KB at once. */
+const FALLBACK_BATCH = 200;
+const FALLBACK_BATCH_BYTES = 400 * 1024;
 
 /** Around `ms` (half to one and a half), so a school that lost its connection together does not come back together. */
 const spread = (ms: number) => ms * (0.5 + Math.random());
@@ -56,6 +59,8 @@ export class LiveClient {
   /** Exchanges that failed in a row; while there are any, new edits wait for the next try. */
   private fallbackFailures = 0;
   private lastExchangeAt = 0;
+  /** Halved each time the server finds a batch too large (413), and grows back. */
+  private batchLimit = FALLBACK_BATCH;
 
   constructor(private readonly opts: LiveClientOptions) {}
 
@@ -233,6 +238,17 @@ export class LiveClient {
     return spread(Math.min(FALLBACK_RETRY_MAX_MS, 1_000 * 2 ** this.fallbackFailures));
   }
 
+  private takeBatch(): ClientMsg[] {
+    const batch: ClientMsg[] = [];
+    let bytes = 0;
+    while (this.queue.length && batch.length < this.batchLimit) {
+      bytes += new TextEncoder().encode(JSON.stringify(this.queue[0])).length + 1;
+      if (batch.length && bytes > FALLBACK_BATCH_BYTES) break;
+      batch.push(this.queue.shift()!);
+    }
+    return batch;
+  }
+
   private async runFallback(): Promise<void> {
     this.fallbackTimer = null;
     if (this.closed || this.status !== 'fallback' || !this.opts.httpExchange) return;
@@ -242,10 +258,11 @@ export class LiveClient {
     }
     this.fallbackBusy = true;
     this.lastExchangeAt = Date.now();
-    const batch = this.queue.splice(0, 200);
+    const batch = this.takeBatch();
     try {
       const replies = await this.opts.httpExchange(batch);
       this.fallbackFailures = 0;
+      this.batchLimit = Math.min(FALLBACK_BATCH, this.batchLimit * 2);
       for (const r of replies) this.opts.onMessage(r);
     } catch (err) {
       this.queue.unshift(...batch);
@@ -253,6 +270,13 @@ export class LiveClient {
       if (status === 403 || status === 404 || status === 410) {
         // The pad was turned off, or the receipt is no longer shared: asking again cannot change that.
         this.end(status === 403 ? 'disabled' : 'expired');
+      } else if (status === 413 && batch.length > 1) {
+        this.batchLimit = Math.floor(batch.length / 2);
+      } else if (status === 413 && batch.length) {
+        // Too large even alone: it can never be saved, and must not hold back what was written after it.
+        this.queue.shift();
+        const cid = cidOf(batch[0]);
+        this.opts.onMessage(cid ? { t: 'reject', cid, reason: 'too_big' } : { t: 'error', reason: 'too_big' });
       } else {
         this.fallbackFailures += 1;
         this.opts.onMessage({ t: 'error', reason: 'busy' });

@@ -25,6 +25,8 @@ export const LIVE_MAX_POINTS_PER_STROKE = 4_000;
 export const LIVE_MAX_POINTS_PER_ITEM = 80_000;
 export const LIVE_MAX_LOG_ENTRIES = 40_000;
 export const LIVE_MAX_MESSAGE_BYTES = 256 * 1024;
+/** How large a client makes one op: well under a message, and several fit into one HTTP batch. */
+export const LIVE_OP_CHARS = 128 * 1024;
 export const LIVE_MAX_TEXT_CHARS = 500;
 export const LIVE_MAX_ANSWER_CHARS = 300;
 
@@ -263,6 +265,30 @@ export function sanitizeAnswer(raw: unknown): StudentAnswer | null {
   if (typeof a.choiceId === 'string' && ID_RE.test(a.choiceId)) out.choiceId = a.choiceId;
   if (typeof a.text === 'string') out.text = a.text.slice(0, LIVE_MAX_ANSWER_CHARS);
   return out.choiceId !== undefined || out.text !== undefined ? out : null;
+}
+
+/**
+ * The number of a message `parseClientMsg` refused, so its sender hears which one it was. Clients write it before the
+ * body, so a message that is too large is not parsed for it.
+ */
+export function refusedMsgId(raw: string): string | null {
+  return /"cid"\s*:\s*"([A-Za-z0-9_-]{1,64})"/.exec(raw.slice(0, 256))?.[1] ?? null;
+}
+
+/** Splits a list into runs whose JSON stays within `maxChars` (one item alone may exceed it). */
+export function chunkByJsonSize<T>(list: readonly T[], maxChars: number): T[][] {
+  const out: T[][] = [];
+  let size = Infinity;
+  for (const item of list) {
+    const chars = JSON.stringify(item).length + 1;
+    if (size + chars > maxChars) {
+      out.push([]);
+      size = 0;
+    }
+    out[out.length - 1].push(item);
+    size += chars;
+  }
+  return out;
 }
 
 /** Parses and validates one client message. Unknown or malformed messages return null. */

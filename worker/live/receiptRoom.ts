@@ -2,9 +2,12 @@ import type { WorkerEnv } from '../env.ts';
 import { hasSupabaseConfig, sbAdminFetch } from '../auth.ts';
 import {
   LIVE_MAX_LOG_ENTRIES,
+  LIVE_MAX_MESSAGE_BYTES,
   emptyItemState,
+  chunkByJsonSize,
   isLiveItemKey,
   parseClientMsg,
+  refusedMsgId,
   type ClientMsg,
   type LiveItemKey,
   type LiveItemState,
@@ -121,18 +124,15 @@ const chunkKey = (note: string, n: number) => `l:${note}:${String(n).padStart(6,
 function splitLogEntry(entry: LiveLogEntry): LiveLogEntry[] {
   const op = entry.op;
   if (op.kind !== 'update') return [entry];
-  const parts: LiveStroke[][] = [];
-  let size = Infinity;
-  for (const s of op.strokes) {
-    const chars = JSON.stringify(s).length;
-    if (size + chars > LOG_CHUNK_CHARS / 2) {
-      parts.push([]);
-      size = 0;
-    }
-    parts[parts.length - 1].push(s);
-    size += chars;
-  }
+  const parts = chunkByJsonSize(op.strokes, LOG_CHUNK_CHARS / 2);
   return parts.length > 1 ? parts.map((strokes) => ({ ...entry, op: { ...op, strokes } })) : [entry];
+}
+
+/** The answer to a message the room cannot read; with its number, when it has one, so the sender stops waiting. */
+function refusal(raw: string): ServerMsg {
+  const cid = refusedMsgId(raw);
+  if (!cid) return { t: 'error', reason: 'bad_message' };
+  return { t: 'reject', cid, reason: raw.length > LIVE_MAX_MESSAGE_BYTES ? 'too_big' : 'bad_message' };
 }
 
 function newClientId(role: LiveRole): string {
@@ -247,8 +247,10 @@ export class ReceiptRoom {
     const tag: SocketTag = { role: 'student', clientId: 'http-student', receiptId };
     const replies: ServerMsg[] = [];
     for (const raw of msgs) {
-      const msg = parseClientMsg(JSON.stringify(raw));
+      const text = JSON.stringify(raw) ?? '';
+      const msg = parseClientMsg(text);
       if (msg) await this.handle(tag, msg, (m) => replies.push(m));
+      else if (refusedMsgId(text)) replies.push(refusal(text));
     }
     const hello: ServerMsg = {
       t: 'hello',
@@ -275,7 +277,7 @@ export class ReceiptRoom {
     }
     const msg = typeof message === 'string' ? parseClientMsg(message) : null;
     if (!msg) {
-      this.safeSend(ws, { t: 'error', reason: 'bad_message' });
+      this.safeSend(ws, refusal(typeof message === 'string' ? message : ''));
       return;
     }
     if (!this.allow(tag.clientId)) {

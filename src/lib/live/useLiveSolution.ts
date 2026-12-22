@@ -3,6 +3,8 @@ import type { VariantStroke } from '../../types/domain.ts';
 import { exchangeStudentLive, fetchTeacherLiveUrl } from '../liveApi.ts';
 import { LiveClient, type LiveClientOptions, type LiveStatus } from './liveClient.ts';
 import {
+  LIVE_OP_CHARS,
+  chunkByJsonSize,
   emptyItemState,
   sanitizeAnswer,
   type ClientMsg,
@@ -160,6 +162,7 @@ const REJECT_TEXT: Record<string, string> = {
   rate: '너무 빠르게 보내고 있어요. 잠시 후 다시 써 주세요.',
   /** The note has a sheet this tab does not draw (contract 4.7). */
   reload: '화면을 새로 고친 뒤 다시 써 주세요.',
+  too_big: '한 번에 보낸 필기가 너무 커서 저장하지 못했어요. 나누어서 다시 해 주세요.',
   /** The HTTP fallback could not save (LiveClient): it keeps everything and tries again by itself. */
   busy: '저장이 늦어지고 있어요. 화면을 닫지 말고 기다려 주세요. 연결되는 대로 저장할게요.',
 };
@@ -518,7 +521,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
         if (!ok) refused = true;
         return ok;
       });
-      if (erase.length) ops.push({ kind: 'erase', item, ids: erase });
+      for (const ids of chunkByJsonSize(erase, LIVE_OP_CHARS)) ops.push({ kind: 'erase', item, ids });
       const updates: LiveStroke[] = [];
       for (const s of diff.updated) {
         const cur = prevById.get(s.id);
@@ -528,7 +531,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
         }
         updates.push({ ...s, author: cur?.author ?? role, t0: cur?.t0 ?? 0, t1: cur?.t1 ?? 0 });
       }
-      if (updates.length) ops.push({ kind: 'update', item, strokes: updates });
+      for (const strokes of chunkByJsonSize(updates, LIVE_OP_CHARS)) ops.push({ kind: 'update', item, strokes });
       for (const s of diff.added) {
         const raw = s as Partial<LiveStroke>;
         const duration = typeof raw.t0 === 'number' && typeof raw.t1 === 'number' && raw.t1 >= raw.t0 ? raw.t1 - raw.t0 : 0;

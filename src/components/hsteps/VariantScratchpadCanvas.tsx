@@ -83,9 +83,11 @@ import {
 import {
   cloneHistoryOp,
   redoLiveHistoryOp,
+  splitLongStroke,
   undoLiveHistoryOp,
   type LiveHistoryOp,
 } from '../../lib/scratchpad/liveHistory.ts';
+import { LIVE_MAX_POINTS_PER_STROKE } from '../../lib/live/protocol.ts';
 import {
   CORNERS,
   LEGACY_HIGHLIGHTER_MAX_WIDTH,
@@ -2067,7 +2069,8 @@ export function VariantScratchpadCanvas({
       }
       const now = Date.now();
       const stamped: VariantStroke = { ...s, t0: s.t0 ?? now, t1: Math.max(s.t0 ?? now, now) };
-      commit([...strokesRef.current, stamped], { kind: 'add', strokes: [stamped] });
+      const pieces = liveMode ? splitLongStroke(stamped, LIVE_MAX_POINTS_PER_STROKE, newId) : [stamped];
+      commit([...strokesRef.current, ...pieces], { kind: 'add', strokes: pieces });
       if (!keepToolActive && AUTO_SWITCH_TOOLS.includes(stamped.tool as PadTool) && SHAPE_TOOLS.includes(stamped.tool as PadTool)) {
         setTool('select');
         setPanel(null);

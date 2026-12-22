@@ -71,3 +71,26 @@ export function redoLiveHistoryOp(
     return next && isEditable(s) ? cloneStroke(next) : s;
   });
 }
+
+/**
+ * A stroke with more points than the room takes (the pen stayed down for a long time), as several that look like one:
+ * each starts at the point where the one before ended, and they share its writing time.
+ */
+export function splitLongStroke(stroke: VariantStroke, maxPoints: number, newId: () => string): VariantStroke[] {
+  const total = stroke.points.length;
+  if (total <= maxPoints) return [stroke];
+  const t0 = stroke.t0 ?? 0;
+  const span = (stroke.t1 ?? t0) - t0;
+  const pieces: VariantStroke[] = [];
+  for (let from = 0; from < total - 1; from += maxPoints - 1) {
+    const to = Math.min(total, from + maxPoints);
+    pieces.push({
+      ...stroke,
+      id: pieces.length ? newId() : stroke.id,
+      points: stroke.points.slice(from, to),
+      t0: Math.round(t0 + (span * from) / (total - 1)),
+      t1: Math.round(t0 + (span * (to - 1)) / (total - 1)),
+    });
+  }
+  return pieces;
+}
