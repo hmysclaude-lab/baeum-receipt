@@ -50,6 +50,7 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
  *   xe:<note>                  last ATIMATH submission event ids (idempotency)
+ *   sc:<note>                  last submission numbers of the student's own screen (idempotency)
  * Retention: a note lives while any active receipt maps it; when the last one is revoked or expires the note is
  * deleted (its sheet with it), and an empty room deletes everything. Case receipts register at issuance; before
  * deleting a note a case room re-reads the case's active receipts from the DB (and keeps everything if it cannot). Supabase
@@ -85,6 +86,7 @@ interface ExtInkState {
 const EXT_EVENT_RE = /^[A-Za-z0-9:_-]{1,128}$/;
 const EXT_EVENTS_KEPT = 50;
 const EXT_SENDER = 'atimath';
+const SUBMIT_CIDS_KEPT = 50;
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
@@ -221,6 +223,7 @@ export class ReceiptRoom {
       serverNow: Date.now(),
       state: this.roomState(receiptId, 'student'),
       presence: this.presence(),
+      acks: true,
     };
     return Response.json({ replies: [hello, ...replies] });
   }
@@ -255,6 +258,8 @@ export class ReceiptRoom {
       } else if (msg.t === 'sheet') {
         // A proposal must get an answer or its sender waits for ever: "try again" is what it can act on.
         this.safeSend(ws, { t: 'sheet', item: msg.item, sheet: null, reason: 'unavailable' });
+      } else if ((msg.t === 'answer' || msg.t === 'submit') && msg.cid) {
+        this.safeSend(ws, { t: 'reject', cid: msg.cid, reason: 'rate', item: msg.item });
       } else if (msg.t !== 'cursor') {
         this.safeSend(ws, { t: 'error', reason: 'rate' });
       }
@@ -347,15 +352,29 @@ export class ReceiptRoom {
         await this.proposeSheet(tag, msg, reply, origin);
         return;
       case 'answer': {
-        if (tag.role !== 'student' || !allowedSlot(msg.item)) return;
+        if (tag.role !== 'student' || !allowedSlot(msg.item)) {
+          if (msg.cid) reply({ t: 'reject', cid: msg.cid, reason: 'disabled', item: msg.item });
+          return;
+        }
         const note = noteOf(ref, msg.item);
         const cur = this.notes[note] ?? emptyItemState();
         await this.updateNote(note, { ...cur, answer: msg.answer, lastStudentAt: now }, tag, reply, !origin);
+        if (msg.cid) reply({ t: 'ack', cid: msg.cid, item: msg.item });
         return;
       }
       case 'submit': {
-        if (tag.role !== 'student' || !allowedSlot(msg.item)) return;
+        if (tag.role !== 'student' || !allowedSlot(msg.item)) {
+          if (msg.cid) reply({ t: 'reject', cid: msg.cid, reason: 'disabled', item: msg.item });
+          return;
+        }
         const note = noteOf(ref, msg.item);
+        // The student's screen sends a submission again until it hears `ack`: one that is already counted is only
+        // acknowledged.
+        const seen = msg.cid ? ((await this.state.storage.get<string[]>(`sc:${note}`)) ?? []) : [];
+        if (msg.cid && seen.includes(msg.cid)) {
+          reply({ t: 'ack', cid: msg.cid, item: msg.item });
+          return;
+        }
         const cur = this.notes[note] ?? emptyItemState();
         const result = gradeStudentAnswer(ref.answerKey, msg.item, cur.answer);
         await this.updateNote(
@@ -364,7 +383,9 @@ export class ReceiptRoom {
           tag,
           reply,
           !origin,
+          msg.cid ? { [`sc:${note}`]: [...seen, msg.cid].slice(-SUBMIT_CIDS_KEPT) } : {},
         );
+        if (msg.cid) reply({ t: 'ack', cid: msg.cid, item: msg.item });
         await this.flushNow();
         return;
       }
@@ -393,10 +414,12 @@ export class ReceiptRoom {
     tag: SocketTag,
     reply: (m: ServerMsg) => void,
     replyToo: boolean,
+    /** Stored in the same write as the note's fields. */
+    alongside: Record<string, unknown> = {},
   ): Promise<void> {
     this.notes[note] = next;
     const { strokes: _s, ...fields } = next;
-    await this.state.storage.put(`i:${note}`, fields satisfies ItemFields);
+    await this.state.storage.put({ [`i:${note}`]: fields satisfies ItemFields, ...alongside });
     this.markDirty(note);
     this.forEachSocket((ws, t) => {
       const slot = this.slotFor(t, note);
@@ -907,6 +930,7 @@ export class ReceiptRoom {
       serverNow: Date.now(),
       state: this.roomState(tag.receiptId, tag.role),
       presence: this.presence(),
+      acks: true,
     });
   }
 
@@ -1055,7 +1079,7 @@ export class ReceiptRoom {
     for (const note of known) {
       if (used.has(note)) continue;
       // The sheet is a copy of the item, deleted with the note by the rule the note already has (contract 4.9).
-      const keys = [`i:${note}`, `ln:${note}`, `x:${note}`, `xe:${note}`, `sh:${note}`];
+      const keys = [`i:${note}`, `ln:${note}`, `x:${note}`, `xe:${note}`, `sc:${note}`, `sh:${note}`];
       for (const prefix of [`s:${note}:`, `l:${note}:`]) {
         for (const k of (await this.state.storage.list({ prefix })).keys()) keys.push(k);
       }

@@ -194,6 +194,8 @@ export function StudentSolutionPad({
   const [draftText, setDraftText] = useState<string>(itemState.answer?.text ?? '');
   const [focused, setFocused] = useState(false);
   const [justSubmitted, setJustSubmitted] = useState(false);
+  /** 「제출」을 눌렀을 때의 제출 횟수(아직 모르면 null). 서버의 횟수가 이보다 늘면 제출이 도착한 것이다. */
+  const [awaiting, setAwaiting] = useState<{ from: number | null } | null>(null);
   const [problemExpanded, setProblemExpanded] = useState(false);
   const [changedExpanded, setChangedExpanded] = useState(false);
   const [simplePadOpen, setSimplePadOpenState] = useState<boolean>(() =>
@@ -355,11 +357,24 @@ export function StudentSolutionPad({
   const handleSubmit = () => {
     if (isClosed) return;
     flushAnswerNow();
+    setJustSubmitted(false);
+    setAwaiting((prev) => prev ?? { from: live.state ? itemState.submitCount : null });
     live.submit(item);
+  };
+
+  const submitPending = !isClosed && live.isSubmitPending(item);
+  const stateKnown = live.state !== null;
+  useEffect(() => {
+    if (!awaiting) return;
+    if (awaiting.from === null && stateKnown && submitPending) setAwaiting({ from: itemState.submitCount });
+    if (submitPending) return;
+    setAwaiting(null);
+    // 거절된 제출도 기다림이 끝나지만 횟수는 늘지 않는다. 이유는 화면 위쪽 안내에 나온다.
+    if (itemState.submitCount <= (awaiting.from ?? 0)) return;
     setJustSubmitted(true);
     if (submittedTimerRef.current) clearTimeout(submittedTimerRef.current);
     submittedTimerRef.current = setTimeout(() => setJustSubmitted(false), 2600);
-  };
+  }, [awaiting, submitPending, stateKnown, itemState.submitCount]);
 
   const handleOpenAti = async () => {
     if (!atiToken || atiPhase !== 'idle' || isClosed) return;
@@ -735,8 +750,8 @@ export function StudentSolutionPad({
               <Cloud size={14} aria-hidden="true" />
               <span>{submitStatusText}</span>
             </span>
-            {justSubmitted && (
-              <span className="sr-answer-sent-pill">제출 완료</span>
+            {(justSubmitted || submitPending) && (
+              <span className={`sr-answer-sent-pill${justSubmitted ? '' : ' is-waiting'}`}>{justSubmitted ? '제출 완료' : '제출을 보내는 중'}</span>
             )}
             {hasChoices && (
               <div className="sr-answer-submit-btn">

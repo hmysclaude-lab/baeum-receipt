@@ -26,12 +26,15 @@ const FALLBACK_AFTER_FAILURES = 3;
 const FALLBACK_POLL_MS = 3_000;
 
 /**
- * Messages worth keeping while offline (cursor moves are not). Edit ops are also owned by the hook's pending
- * list, which re-sends anything unacknowledged after each `hello`; ops are idempotent on the server. A sheet
+ * Messages worth keeping while offline (cursor moves are not). Numbered ones (ops, a student's answers and
+ * submissions) are owned by the hook's pending list, which re-sends anything unacknowledged after each `hello`;
+ * they are idempotent on the server. A sheet
  * proposal is too (the room answers a repeated one with the sheet it already decided), and it has to be queueable
  * to travel over the HTTP fallback at all.
  */
 const QUEUEABLE = new Set<ClientMsg['t']>(['op', 'sheet', 'answer', 'submit', 'verdict', 'reveal']);
+
+const cidOf = (msg: ClientMsg): string | undefined => ('cid' in msg ? msg.cid : undefined);
 
 export class LiveClient {
   private ws: WebSocket | null = null;
@@ -70,7 +73,8 @@ export class LiveClient {
   send(msg: ClientMsg): void {
     if (this.status === 'fallback') {
       if (QUEUEABLE.has(msg.t)) {
-        this.queue.push(msg);
+        const cid = cidOf(msg);
+        if (!cid || !this.queue.some((m) => cidOf(m) === cid)) this.queue.push(msg);
         this.scheduleFallback(0);
       }
       return;
@@ -134,7 +138,9 @@ export class LiveClient {
       this.failures = 0;
       this.lastMessageAt = Date.now();
       this.setStatus('live');
-      const pending = this.queue.splice(0);
+      // Numbered messages left over from the fallback go out again after `hello`; sent here too they would count twice
+      // on a server that does not know their numbers.
+      const pending = this.queue.splice(0).filter((m) => !cidOf(m));
       for (const m of pending) ws.send(JSON.stringify(m));
       if (this.heartbeat) clearInterval(this.heartbeat);
       this.heartbeat = setInterval(() => {

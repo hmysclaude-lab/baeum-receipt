@@ -408,6 +408,13 @@
   font-weight: 800;
 }
 
+/* 서버가 아직 받았다고 하지 않은 제출 */
+.sr-answer-sent-pill.is-waiting {
+  background: var(--surface-subtle);
+  border-color: var(--line);
+  color: var(--muted);
+}
+
 .sr-answer-input-row {
   display: flex;
   align-items: stretch;

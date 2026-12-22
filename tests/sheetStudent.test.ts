@@ -128,6 +128,7 @@ function fakeLive(over: Partial<LiveSolutionApi> = {}): LiveSolutionApi {
     hideCursor: noop,
     setAnswer: noop,
     submit: noop,
+    isSubmitPending: () => false,
     setVerdict: noop,
     setReveal: noop,
     sheetOf: () => null,

@@ -113,10 +113,16 @@ export type ClientMsg =
   | { t: 'sheet'; item: LiveItemKey; v: number; hash: string; layout: SheetLayout }
   | { t: 'cursor'; item: LiveItemKey; x: number; y: number }
   | { t: 'cursor-hide' }
-  /** Student only. */
-  | { t: 'answer'; item: LiveItemKey; answer: StudentAnswer }
-  /** Student only. Grades on the server and stamps submittedAt (re-submission allowed). */
-  | { t: 'submit'; item: LiveItemKey }
+  /**
+   * Student only. With a `cid` the room answers `ack` once it is stored, or `reject`; a tab running old code sends
+   * none and hears only the `item` update, as before.
+   */
+  | { t: 'answer'; item: LiveItemKey; answer: StudentAnswer; cid?: string }
+  /**
+   * Student only. Grades on the server and stamps submittedAt (re-submission allowed). `cid` as for `answer`; the
+   * same one sent again (its `ack` was lost) is acknowledged without counting a second submission.
+   */
+  | { t: 'submit'; item: LiveItemKey; cid?: string }
   /** Teacher only. */
   | { t: 'verdict'; item: LiveItemKey; verdict: 'correct' | 'wrong' | null }
   /** Teacher only. */
@@ -131,10 +137,13 @@ export interface LivePresence {
 }
 
 export type ServerMsg =
-  | { t: 'hello'; role: LiveRole; clientId: string; serverNow: number; state: LiveRoomState; presence: LivePresence }
+  /** `acks`: this room answers a numbered `answer` or `submit` with `ack` (left out by rooms running old code). */
+  | { t: 'hello'; role: LiveRole; clientId: string; serverNow: number; state: LiveRoomState; presence: LivePresence; acks?: true }
   | { t: 'op'; ts: number; by: LiveRole; from: string; cid?: string; op: LiveOp }
   /** The server refused an op; the client must drop its optimistic change and adopt `item`. */
   | { t: 'reject'; cid: string; reason: string; item?: LiveItemKey; state?: LiveItemState }
+  /** The room stored the `answer` or `submit` of this number. */
+  | { t: 'ack'; cid: string; item: LiveItemKey }
   | { t: 'item'; item: LiveItemKey; state: LiveItemState }
   | { t: 'presence'; presence: LivePresence }
   | { t: 'cursor'; from: string; by: LiveRole; item: LiveItemKey; x: number; y: number }
@@ -276,10 +285,10 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     case 'answer': {
       const answer = sanitizeAnswer(m.answer);
       if (!isLiveItemKey(m.item) || !answer) return null;
-      return { t: 'answer', item: m.item, answer };
+      return { t: 'answer', item: m.item, answer, ...parseCid(m.cid) };
     }
     case 'submit':
-      return isLiveItemKey(m.item) ? { t: 'submit', item: m.item } : null;
+      return isLiveItemKey(m.item) ? { t: 'submit', item: m.item, ...parseCid(m.cid) } : null;
     case 'verdict':
       if (!isLiveItemKey(m.item)) return null;
       if (m.verdict !== 'correct' && m.verdict !== 'wrong' && m.verdict !== null) return null;
@@ -298,6 +307,11 @@ export function parseClientMsg(raw: string): ClientMsg | null {
     default:
       return null;
   }
+}
+
+/** The number of an `answer` or `submit`; none for a tab running old code. */
+function parseCid(raw: unknown): { cid?: string } {
+  return typeof raw === 'string' && ID_RE.test(raw) ? { cid: raw } : {};
 }
 
 /** `sv` of an op: a layout version (a whole number 1..999); anything else counts as "draws no sheet". */

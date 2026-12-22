@@ -358,6 +358,7 @@ function fakeLive(state: LiveRoomState | null, patch: Partial<LiveSolutionApi> =
     hideCursor: vi.fn(),
     setAnswer: vi.fn(),
     submit: vi.fn(),
+    isSubmitPending: () => false,
     setVerdict: vi.fn(),
     setReveal: vi.fn(),
     sheetOf: (k) => state?.sheets?.[k] ?? null,

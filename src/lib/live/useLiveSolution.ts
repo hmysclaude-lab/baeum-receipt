@@ -4,6 +4,8 @@ import { exchangeStudentLive, fetchTeacherLiveUrl } from '../liveApi.ts';
 import { LiveClient, type LiveClientOptions, type LiveStatus } from './liveClient.ts';
 import {
   emptyItemState,
+  sanitizeAnswer,
+  type ClientMsg,
   type LiveItemKey,
   type LiveItemState,
   type LiveOp,
@@ -88,6 +90,8 @@ export interface LiveSolutionApi {
   setAnswer: (item: LiveItemKey, answer: StudentAnswer) => void;
   /** Student only. Result arrives as an `item` update (graded on the server). */
   submit: (item: LiveItemKey) => void;
+  /** Student only. A submission of this slot is on its way: the room has not said yet that it has it. */
+  isSubmitPending: (item: LiveItemKey) => boolean;
   /** Teacher only. */
   setVerdict: (item: LiveItemKey, verdict: 'correct' | 'wrong' | null) => void;
   /** Teacher only. */
@@ -116,13 +120,33 @@ export interface LiveSolutionApi {
   sheetRefusalOf: (item: LiveItemKey) => SheetRefusal | null;
 }
 
-interface PendingOp {
-  cid: string;
-  op: LiveOp;
-  /** The version of the sheet the op was written on (`sv`); undefined on blank paper. */
-  sv?: number;
+/** What the room has to confirm: my edits, and a student's answers and submissions. Kept, in order, until it does. */
+type NumberedMsg = Extract<ClientMsg, { t: 'op' | 'answer' | 'submit' }> & { cid: string };
+
+interface PendingMsg {
+  msg: NumberedMsg;
   /** Connection epoch it was sent on; -1 = not sent yet. */
   sentEpoch: number;
+  /** A submission: how many the slot counts before it (unknown until the first `hello`). */
+  countBefore?: number;
+}
+
+const slotOfPending = (p: PendingMsg): LiveItemKey => (p.msg.t === 'op' ? p.msg.op.item : p.msg.item);
+
+function sameAnswer(a: StudentAnswer | null, b: StudentAnswer | null): boolean {
+  return (a?.choiceId ?? null) === (b?.choiceId ?? null) && (a?.text ?? null) === (b?.text ?? null);
+}
+
+/**
+ * What a slot's state from the room already proves about my waiting messages. An answer it shows needs no second
+ * copy. A room that does not acknowledge (`acks` false: old code) shows that a submission arrived only by its count.
+ */
+function withoutProven(pending: PendingMsg[], item: LiveItemKey, state: LiveItemState, acks: boolean): PendingMsg[] {
+  return pending.filter((p) => {
+    if (p.sentEpoch < 0 || slotOfPending(p) !== item) return true;
+    if (p.msg.t === 'answer') return !sameAnswer(sanitizeAnswer(p.msg.answer), state.answer);
+    return p.msg.t !== 'submit' || acks || state.submitCount <= (p.countBefore ?? 0);
+  });
 }
 
 const CURSOR_THROTTLE_MS = 60;
@@ -137,6 +161,9 @@ const REJECT_TEXT: Record<string, string> = {
   /** The note has a sheet this tab does not draw (contract 4.7). */
   reload: '화면을 새로 고친 뒤 다시 써 주세요.',
 };
+
+/** The room refused a submission for a reason the student can do something about. */
+const SUBMIT_REJECT_TEXT = '제출을 보내지 못했어요. 잠시 후 [제출]을 다시 눌러 주세요.';
 
 let cidSeq = 0;
 const newCid = () => `c${Date.now().toString(36)}${(cidSeq++).toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -208,6 +235,8 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
   const role: LiveRole = opts.mode;
   const enabled = opts.enabled && (opts.mode === 'teacher' ? Boolean(opts.receiptId) : Boolean(opts.wsUrl));
   const key = opts.mode === 'teacher' ? `t:${opts.receiptId}` : `s:${opts.token}:${opts.wsUrl}`;
+  /** The room itself, whatever address its socket has: what waits for this room outlives a connection to it. */
+  const roomKey = opts.mode === 'teacher' ? `t:${opts.receiptId}` : `s:${opts.token}`;
 
   const [reported, setReported] = useState<ReportedLiveStatus | null>(null);
   const status = liveSolutionStatus(enabled, key, reported);
@@ -221,7 +250,11 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
 
   const clientRef = useRef<LiveClient | null>(null);
   const confirmedRef = useRef<LiveRoomState | null>(null);
-  const pendingRef = useRef<PendingOp[]>([]);
+  const pendingRef = useRef<PendingMsg[]>([]);
+  /** The room `pendingRef` belongs to. */
+  const pendingRoomRef = useRef(roomKey);
+  /** Whether the room answers numbered messages with `ack` (from its `hello`). */
+  const acksRef = useRef(false);
   const clientIdRef = useRef<string>('');
   const epochRef = useRef(0);
   const statusRef = useRef<LiveSolutionStatus>(status);
@@ -261,8 +294,14 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     for (const p of pendingRef.current) {
       if (onlyUnsent && p.sentEpoch === epochRef.current) continue;
       p.sentEpoch = epochRef.current;
-      client.send(p.sv === undefined ? { t: 'op', cid: p.cid, op: p.op } : { t: 'op', cid: p.cid, op: p.op, sv: p.sv });
+      client.send(p.msg);
     }
+  }, []);
+
+  const setPending = useCallback((next: PendingMsg[]) => {
+    if (next.length === pendingRef.current.length) return;
+    pendingRef.current = next;
+    setPendingTick((n) => n + 1);
   }, []);
 
   const handleMessage = useCallback(
@@ -274,7 +313,17 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
           setPresence(msg.presence);
           const next = readRoomState(msg.state, cur);
           commitConfirmed(next);
-          // Anything sent on an earlier connection may have been lost with it: send again (ops are idempotent).
+          acksRef.current = msg.acks === true;
+          let waiting = pendingRef.current;
+          for (const p of waiting) {
+            if (p.msg.t === 'submit' && p.countBefore === undefined) p.countBefore = next.items[p.msg.item]?.submitCount ?? 0;
+          }
+          for (const [item, state] of Object.entries(next.items) as Array<[LiveItemKey, LiveItemState]>) {
+            waiting = withoutProven(waiting, item, state, acksRef.current);
+          }
+          setPending(waiting);
+          // Anything sent on an earlier connection may have been lost with it: send again (the room knows a repeated
+          // one by its number).
           sendPending(true);
           proposalsRef.current?.hello(next);
           break;
@@ -285,23 +334,30 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
             const res = applyLiveOp(item, msg.op, msg.by, msg.ts);
             if (res.ok) commitConfirmed({ ...cur, items: { ...cur.items, [msg.op.item]: res.state } });
           }
-          if (msg.cid && msg.from === clientIdRef.current) {
-            pendingRef.current = pendingRef.current.filter((p) => p.cid !== msg.cid);
-            setPendingTick((n) => n + 1);
-          }
+          if (msg.cid && msg.from === clientIdRef.current) setPending(pendingRef.current.filter((p) => p.msg.cid !== msg.cid));
           if (msg.by === role) setLastError(null);
           break;
         }
-        case 'reject':
-          pendingRef.current = pendingRef.current.filter((p) => p.cid !== msg.cid);
-          setPendingTick((n) => n + 1);
+        case 'reject': {
+          const refused = pendingRef.current.find((p) => p.msg.cid === msg.cid)?.msg.t;
+          setPending(pendingRef.current.filter((p) => p.msg.cid !== msg.cid));
           if (cur && msg.item && msg.state) {
             commitConfirmed({ ...cur, items: { ...cur.items, [msg.item]: msg.state } });
           }
-          setLastError(REJECT_TEXT[msg.reason] || '변경 내용을 저장하지 못했어요. 다시 시도해 주세요.');
+          setLastError(
+            refused === 'submit' && msg.reason !== 'disabled'
+              ? SUBMIT_REJECT_TEXT
+              : REJECT_TEXT[msg.reason] || '변경 내용을 저장하지 못했어요. 다시 시도해 주세요.',
+          );
+          break;
+        }
+        case 'ack':
+          setPending(pendingRef.current.filter((p) => p.msg.cid !== msg.cid));
+          setLastError(null);
           break;
         case 'item':
           if (cur) commitConfirmed({ ...cur, items: { ...cur.items, [msg.item]: msg.state } });
+          setPending(withoutProven(pendingRef.current, msg.item, msg.state, acksRef.current));
           break;
         case 'presence':
           setPresence(msg.presence);
@@ -329,7 +385,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
           break;
       }
     },
-    [commitConfirmed, role, sendPending],
+    [commitConfirmed, role, sendPending, setPending],
   );
 
   useEffect(() => {
@@ -337,7 +393,11 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
       statusRef.current = 'disabled';
       return;
     }
-    pendingRef.current = [];
+    // Joining the same room again (back from another page): what it has not confirmed still has to reach it.
+    if (pendingRoomRef.current !== roomKey) {
+      pendingRoomRef.current = roomKey;
+      pendingRef.current = [];
+    }
     commitConfirmed(null);
     proposalsRef.current?.reset();
     const o = optsRef.current;
@@ -359,7 +419,8 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
       },
       onMessage: handleMessage,
       onStatus: (s) => {
-        if (s === 'live') epochRef.current += 1;
+        // The fallback is a new connection too: what went out on the socket that died goes out again on it.
+        if (s === 'live' || s === 'fallback') epochRef.current += 1;
         if (s === 'fallback') {
           sendPending(true);
           proposalsRef.current?.flush();
@@ -388,15 +449,21 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     return () => clearInterval(id);
   }, [cursors.length]);
 
-  /** Server state with my unacknowledged ops applied on top. */
+  /** Server state with my unacknowledged edits and answers applied on top. */
   const state = useMemo<LiveRoomState | null>(() => {
     if (!confirmed) return null;
     if (!pendingRef.current.length) return confirmed;
     const items = { ...confirmed.items };
     const now = Date.now();
     for (const p of pendingRef.current) {
-      const res = applyLiveOp(items[p.op.item] ?? emptyItemState(), p.op, role, now);
-      if (res.ok) items[p.op.item] = res.state;
+      const item = slotOfPending(p);
+      const cur = items[item] ?? emptyItemState();
+      if (p.msg.t === 'op') {
+        const res = applyLiveOp(cur, p.msg.op, role, now);
+        if (res.ok) items[item] = res.state;
+      } else if (p.msg.t === 'answer') {
+        items[item] = { ...cur, answer: p.msg.answer };
+      }
     }
     return { ...confirmed, items };
     // pendingTick re-runs this when the pending list changes.
@@ -421,7 +488,8 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
       // note gets its sheet before the op goes out (the room then refuses it rather than put it on the item).
       for (const op of ops) {
         const sv = sheetVersionFor(confirmedRef.current, op.item);
-        pendingRef.current.push(sv === undefined ? { cid: newCid(), op, sentEpoch: -1 } : { cid: newCid(), op, sv, sentEpoch: -1 });
+        const msg: NumberedMsg = sv === undefined ? { t: 'op', cid: newCid(), op } : { t: 'op', cid: newCid(), op, sv };
+        pendingRef.current.push({ msg, sentEpoch: -1 });
       }
       setPendingTick((n) => n + 1);
       sendPending(true);
@@ -489,23 +557,35 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
   const setAnswer = useCallback(
     (item: LiveItemKey, answer: StudentAnswer) => {
       if (role !== 'student') return;
-      const cur = confirmedRef.current;
-      if (cur) {
-        const it = cur.items[item] ?? emptyItemState();
-        commitConfirmed({ ...cur, items: { ...cur.items, [item]: { ...it, answer } } });
-      }
-      clientRef.current?.send({ t: 'answer', item, answer });
+      // A newer answer replaces one still waiting, unless a submission of that one comes after it.
+      const last = pendingRef.current.filter((p) => p.msg.t !== 'op' && slotOfPending(p) === item).at(-1);
+      if (last?.msg.t === 'answer') pendingRef.current = pendingRef.current.filter((p) => p !== last);
+      pendingRef.current.push({ msg: { t: 'answer', cid: newCid(), item, answer }, sentEpoch: -1 });
+      setPendingTick((n) => n + 1);
+      sendPending(true);
     },
-    [commitConfirmed, role],
+    [role, sendPending],
   );
 
   const submit = useCallback(
     (item: LiveItemKey) => {
       if (role !== 'student') return;
+      const mine = pendingRef.current.filter((p) => slotOfPending(p) === item);
+      // Pressed again while the same work is still on its way: that one submission covers it.
+      if (mine.at(-1)?.msg.t === 'submit') return;
+      const cur = confirmedRef.current;
+      const countBefore = cur ? (cur.items[item]?.submitCount ?? 0) + mine.filter((p) => p.msg.t === 'submit').length : undefined;
+      pendingRef.current.push({ msg: { t: 'submit', cid: newCid(), item }, sentEpoch: -1, countBefore });
+      setPendingTick((n) => n + 1);
       sendPending(true);
-      clientRef.current?.send({ t: 'submit', item });
     },
     [role, sendPending],
+  );
+
+  const isSubmitPending = useCallback(
+    (item: LiveItemKey) => pendingRef.current.some((p) => p.msg.t === 'submit' && slotOfPending(p) === item),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [pendingTick],
   );
 
   const setVerdict = useCallback(
@@ -533,7 +613,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
       sheetStateFor(stateRef.current, item, {
         refused: proposals.refusalOf(item) !== null,
         // My own ink on the slot (sent or not) closes the note when it lands.
-        wrote: (stateRef.current?.items[item]?.strokes.length ?? 0) > 0 || pendingRef.current.some((p) => p.op.item === item),
+        wrote: (stateRef.current?.items[item]?.strokes.length ?? 0) > 0 || pendingRef.current.some((p) => p.msg.t === 'op' && p.msg.op.item === item),
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [state, sheetTick, proposals],
@@ -567,6 +647,7 @@ export function useLiveSolution(opts: LiveSolutionOptions): LiveSolutionApi {
     hideCursor,
     setAnswer,
     submit,
+    isSubmitPending,
     setVerdict,
     setReveal,
     sheetOf,
