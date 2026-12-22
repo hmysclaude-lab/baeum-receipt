@@ -20,10 +20,14 @@ export interface LiveClientOptions {
 }
 
 const BACKOFF_MS = [500, 1_000, 2_000, 4_000, 8_000];
+/** A socket that has not opened by then is given up: a firewall that drops it silently would hold it for minutes. */
+const CONNECT_LIMIT_MS = 8_000;
 const HEARTBEAT_MS = 25_000;
 const SILENCE_LIMIT_MS = 60_000;
 const FALLBACK_AFTER_FAILURES = 3;
 const FALLBACK_POLL_MS = 3_000;
+/** While the fallback runs, the socket is tried again about this often. */
+const PROBE_MS = 30_000;
 /** At most two exchanges a second from one tab, however fast the student writes (worker/publicLimits.ts counts on it). */
 const FALLBACK_MIN_GAP_MS = 500;
 const FALLBACK_RETRY_MAX_MS = 30_000;
@@ -110,12 +114,16 @@ export class LiveClient {
     this.opts.onStatus(s);
   }
 
-  private later(fn: () => void, ms: number): void {
+  private later(fn: () => void, ms: number): () => void {
     const id = setTimeout(() => {
       this.timers.delete(id);
       fn();
     }, ms);
     this.timers.add(id);
+    return () => {
+      this.timers.delete(id);
+      clearTimeout(id);
+    };
   }
 
   private clearTimers(): void {
@@ -127,29 +135,58 @@ export class LiveClient {
     this.fallbackTimer = null;
   }
 
-  private async open(): Promise<void> {
+  /** `probe`: tried while the HTTP fallback goes on; only a socket that opens changes anything. */
+  private async open(probe = false): Promise<void> {
     if (this.closed) return;
-    this.setStatus(this.failures === 0 ? 'connecting' : 'reconnecting');
-    let url: string;
+    if (!probe) this.setStatus(this.failures === 0 ? 'connecting' : 'reconnecting');
+    let settled = false;
+    let ws: WebSocket | null = null;
+    /** This try is over without a socket (once, however many ways it fails). */
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      stopWaiting();
+      if (ws) {
+        ws.onopen = ws.onmessage = ws.onclose = null;
+        if (this.ws === ws) this.ws = null;
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (probe) this.probeLater();
+      else this.onFailure();
+    };
+    const stopWaiting = this.later(fail, CONNECT_LIMIT_MS);
     try {
-      url = await this.opts.resolveUrl();
-    } catch {
-      this.onFailure();
-      return;
-    }
-    if (this.closed) return;
-    let ws: WebSocket;
-    try {
+      const url = await this.opts.resolveUrl();
+      if (this.closed || settled) return;
       ws = new WebSocket(url);
     } catch {
-      this.onFailure();
+      fail();
       return;
     }
+    this.attach(ws, fail, () => {
+      settled = true;
+      stopWaiting();
+    });
+  }
+
+  private probeLater(): void {
+    this.later(() => void this.open(true), spread(PROBE_MS));
+  }
+
+  private attach(ws: WebSocket, fail: () => void, onOpened: () => void): void {
     this.ws = ws;
     let opened = false;
     ws.onopen = () => {
       opened = true;
+      onOpened();
       this.failures = 0;
+      this.fallbackFailures = 0;
+      if (this.fallbackTimer) clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
       this.lastMessageAt = Date.now();
       this.setStatus('live');
       // Numbered messages left over from the fallback go out again after `hello`; sent here too they would count twice
@@ -189,7 +226,7 @@ export class LiveClient {
         this.end(ev.reason || 'closed');
         return;
       }
-      if (!opened) this.onFailure();
+      if (!opened) fail();
       else this.later(() => void this.open(), spread(BACKOFF_MS[0]));
     };
   }
@@ -209,20 +246,12 @@ export class LiveClient {
       this.setStatus('fallback');
       this.scheduleFallback(this.fallbackFailures ? this.fallbackRetryDelay() : 0);
       // Keep trying the socket in the background; it wins as soon as it opens.
-      this.later(() => {
-        if (this.status === 'fallback') void this.tryUpgradeFromFallback();
-      }, 30_000);
+      this.probeLater();
       return;
     }
     const delay = BACKOFF_MS[Math.min(this.failures - 1, BACKOFF_MS.length - 1)];
     this.setStatus('reconnecting');
     this.later(() => void this.open(), spread(delay));
-  }
-
-  private async tryUpgradeFromFallback(): Promise<void> {
-    if (this.closed) return;
-    this.failures = 0;
-    await this.open();
   }
 
   private scheduleFallback(delay: number): void {
@@ -261,10 +290,13 @@ export class LiveClient {
     const batch = this.takeBatch();
     try {
       const replies = await this.opts.httpExchange(batch);
+      // The socket opened meanwhile: its state is newer than these answers, and what they confirm is sent there again.
+      if (this.status !== 'fallback') return;
       this.fallbackFailures = 0;
       this.batchLimit = Math.min(FALLBACK_BATCH, this.batchLimit * 2);
       for (const r of replies) this.opts.onMessage(r);
     } catch (err) {
+      if (this.status !== 'fallback') return;
       this.queue.unshift(...batch);
       const status = (err as { status?: unknown } | null)?.status;
       if (status === 403 || status === 404 || status === 410) {

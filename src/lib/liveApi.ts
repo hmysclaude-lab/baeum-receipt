@@ -110,11 +110,14 @@ export function patchReceiptLive(
   return call(`/api/receipts/${encodeURIComponent(receiptId)}`, { method: 'PATCH', body: JSON.stringify(patch) });
 }
 
+const EXCHANGE_LIMIT_MS = 20_000;
+
 /** Student HTTP fallback when WebSockets are blocked: send queued messages, receive what the room would push. */
 export async function exchangeStudentLive(token: string, msgs: ClientMsg[]): Promise<ServerMsg[]> {
   const res = await call<{ replies: ServerMsg[] }>(
     `/api/public/receipts/${encodeURIComponent(token)}/live`,
-    { method: 'POST', body: JSON.stringify({ msgs }) },
+    // A request that hangs must not hold back the ones after it; what it carried is sent again.
+    { method: 'POST', body: JSON.stringify({ msgs }), signal: AbortSignal.timeout(EXCHANGE_LIMIT_MS) },
     false,
   );
   return res.replies || [];
