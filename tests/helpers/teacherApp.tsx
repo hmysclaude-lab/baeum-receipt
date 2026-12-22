@@ -123,6 +123,8 @@ export async function mountTeacherApp(
       const among = cond.startsWith('in.') ? cond.slice(4, -1).split(',') : null;
       const single = new Headers(i?.headers).get('Accept')?.includes('pgrst.object') === true;
       const now = new Date().toISOString();
+      // As the database writes it; the app's own times end in `Z`, so the two are never the same text.
+      const touched = now.replace('Z', '+00:00');
       if (method === 'GET') {
         const rows = app.cases
           .filter((r) => (!id || r.id === id) && (!among || among.includes(String(r.id))) && (url.searchParams.get('archived') !== 'eq.false' || !r.archived))
@@ -135,8 +137,8 @@ export async function mountTeacherApp(
       }
       const row = body as Record<string, unknown>;
       let kept = app.cases.find((r) => r.id === (id ?? row.id));
-      if (kept) Object.assign(kept, row, { updated_at: now });
-      else if (method === 'POST') app.cases.push((kept = { created_at: now, case_followups: [], ...row, updated_at: now }));
+      if (kept) Object.assign(kept, row, { updated_at: touched });
+      else if (method === 'POST') app.cases.push((kept = { created_at: now, case_followups: [], ...row, updated_at: touched }));
       if (!kept) return single ? Response.json({ code: 'PGRST116' }, { status: 406 }) : Response.json([]);
       return Response.json(single ? kept : [kept]);
     }

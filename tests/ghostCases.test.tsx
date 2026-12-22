@@ -58,13 +58,62 @@ describe('다른 기기에서 지운 사례 (META-38)', { timeout: 20_000 }, () 
     app = await mountTeacherApp({ cases: [], device: device(copy(4, '올릴 사례', 'device')) });
     await list();
     const { saveCaseRecord, loadCases } = await import('../src/lib/api.ts');
-    // The stand-in server answers with `Z` times, so only the device's own note says that it was saved.
+    // The stand-in server's `created_at` ends in `Z`, so only the device's own note says that it was saved.
     await saveCaseRecord(copy(4, '올릴 사례', 'device'));
     expect(app.cases.map((r) => r.id)).toEqual([id(4)]);
     expect((await loadCases()).map((c) => c.id)).toEqual([id(4)]);
     app.cases = [];
     expect(await loadCases()).toEqual([]);
     expect(onDevice()).toEqual([]);
+  });
+
+  it('서버에 없어도 이 기기에서 고치고 아직 올리지 못한 사례는 남기고 알린다 (P4B-05)', async () => {
+    const edited = { ...copy(7, '더 고친 사례', 'server'), updatedAt: '2026-12-22T05:00:00.000Z' };
+    app = await mountTeacherApp({ cases: [row(2, '남은 사례')], device: device(edited, copy(1, '고치지 않은 사본', 'server')) });
+    await app.until(() => app.toasts.length > 0);
+    expect(app.toasts).toContain('다른 기기에서 지운 사례 1건에 아직 올리지 못한 수정이 있어 이 기기에 남겨 두었습니다. 필요 없으면 목록에서 삭제해 주세요.');
+    const text = await list();
+    expect(text).toContain('더 고친 사례');
+    expect(text).not.toContain('고치지 않은 사본');
+    expect(onDevice()).toEqual([id(7)]);
+    // Kept on this device only: it goes to the server again when the teacher edits it, not by itself.
+    expect(app.cases.map((r) => r.id)).toEqual([id(2)]);
+  });
+
+  it('올린 뒤에 고친 것이 저장되지 못했으면, 그 사이 다른 기기에서 지워도 남긴다 (P4B-05)', async () => {
+    let down = false;
+    app = await mountTeacherApp({
+      cases: [row(2, '남은 사례')],
+      device: device(copy(8, '올릴 사례', 'device')),
+      respond: ({ method, path }) => (down && path === '/rest/v1/cases' && method !== 'GET' ? Response.json({ message: 'down' }, { status: 503 }) : undefined),
+    });
+    await list();
+    const { saveCaseRecord, loadCases } = await import('../src/lib/api.ts');
+    const saved = await saveCaseRecord(copy(8, '올린 사례', 'device'));
+    down = true;
+    await expect(saveCaseRecord({ ...saved, title: '올리지 못한 수정' }, () => true, saved)).rejects.toThrow();
+    app.cases = app.cases.filter((r) => r.id !== id(8)); // deleted on another device
+    const notices: string[] = [];
+    const after = await loadCases(undefined, (text) => notices.push(text));
+    expect(after.find((c) => c.id === id(8))?.title).toBe('올리지 못한 수정');
+    expect(onDevice()).toContain(id(8));
+    expect(notices).toHaveLength(1);
+  });
+
+  it('서버가 사례를 하나도 모른다고 하면 여러 사본을 지우지 않고 알린다 (P4B-05)', async () => {
+    app = await mountTeacherApp({ cases: [], device: device(copy(10, '사본 하나', 'server'), copy(11, '사본 둘', 'server')) });
+    await app.until(() => app.toasts.length > 0);
+    expect(app.toasts).toContain('서버에서 사례를 찾지 못해 이 기기에 있던 사례 2건을 그대로 두었습니다. 다른 기기에서 지운 것이면 목록에서 삭제해 주세요.');
+    expect(await list()).toContain('사본 둘');
+    expect(onDevice()).toEqual([id(10), id(11)]);
+  });
+
+  it('목록이 비어 있지 않아도 한꺼번에 여러 건이 없어졌으면 지우지 않고 알린다 (P4B-05)', async () => {
+    const copies = [12, 13, 14].map((n) => copy(n, `백업 뒤에 만든 사례 ${n}`, 'server'));
+    app = await mountTeacherApp({ cases: [row(2, '남은 사례')], device: device(...copies) });
+    await app.until(() => app.toasts.length > 0);
+    expect(app.toasts.some((t) => t.includes('사례 3건을 그대로 두었습니다'))).toBe(true);
+    expect(onDevice()).toEqual([id(12), id(13), id(14)]);
   });
 
   it('최근 100개에 들지 않는 오래된 사례는 지운 것으로 보지 않는다', async () => {

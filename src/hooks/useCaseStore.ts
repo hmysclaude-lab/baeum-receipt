@@ -157,7 +157,7 @@ export function useCaseStore(onToast: (msg: string) => void) {
           if (seqs.get(c.id) !== latestSeqRef.current.get(c.id) || pendingRef.current.has(c.id)) continue;
           if (c.id !== activeRef.current.id || !synced.current.has(c.id)) synced.current.set(c.id,c);
         }
-      });
+      }, onToast);
       if (generation !== authGeneration.current) return;
       // Preserve any locally-pending unsaved edits over older remote snapshots
       const merged = list.map((rc) => pendingRef.current.get(rc.id)?.latest ?? rc);
