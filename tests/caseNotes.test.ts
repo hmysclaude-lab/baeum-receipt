@@ -553,6 +553,9 @@ describe('case room flush: changes made while a write is in flight are not lost'
       if (url.includes('/rest/v1/receipts?case_id=eq.') && url.includes('live_scope=eq.case')) {
         return new Response(JSON.stringify([E]), { status: 200 }); // E is active but never reached the room
       }
+      if (url.includes('/rest/v1/receipts?id=in.')) {
+        return new Response(JSON.stringify([{ id: E.id, share_enabled: true }]), { status: 200 }); // the room asks who is still shared
+      }
       if (url.includes('/rest/v1/receipt_solutions?on_conflict') && init?.method === 'POST') {
         const rows = JSON.parse(String(init.body)) as Array<{ receipt_id: string; stroke_count: number }>;
         if (rows[0].receipt_id === S.id) {

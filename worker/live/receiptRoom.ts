@@ -47,12 +47,15 @@ import { loadSheetItemForReceipt, saveCaseVariant } from '../routes/receipts.ts'
  *   s:<note>:<strokeId>        one stroke each
  *   sh:<note>                  the sheet printed on the note's paper (SheetNote), written once, never replaced
  *   ln:<note>                  log length;  l:<note>:<chunk6>  up to 200 entries (op.item = note key)
+ *   ck                         when the DB was last asked whether the receipts are still shared
  *   gc                         caseId whose note cleanup waits for a DB read that failed (retried by alarm)
  *   x:<note>                   ATIMATH exchange state { seq, known: strokeId → hash } (worker/ati/inkMerge.ts)
  *   xe:<note>                  last ATIMATH submission event ids (idempotency)
  *   sc:<note>                  last submission numbers of the student's own screen (idempotency)
  * Retention: a note lives while any active receipt maps it; when the last one is revoked or expires the note is
- * deleted (its sheet with it), and an empty room deletes everything. Case receipts register at issuance; before
+ * deleted (its sheet with it), and an empty room deletes everything. The Worker says when a receipt stops being
+ * shared; the room also asks the DB itself, a minute after a change and once a day (`dropUnshared`), because a case
+ * can be deleted in the DB without the Worker. Case receipts register at issuance; before
  * deleting a note a case room re-reads the case's active receipts from the DB (and keeps everything if it cannot). Supabase
  * `receipt_solutions` keeps one summary row per (receipt, slot) for the teacher inbox and recovery (no sheet:
  * a note rebuilt from it comes back as ink on blank paper).
@@ -99,6 +102,8 @@ const LOG_CHUNK = 200;
 const FLUSH_DEBOUNCE_MS = 5_000;
 const FLUSH_MAX_DELAY_MS = 30_000;
 const GC_RETRY_MS = 5 * 60_000;
+const SHARE_CHECK_MS = 60_000;
+const SHARE_CHECK_IDLE_MS = 24 * 60 * 60_000;
 // A paste of a few hundred strokes arrives as one op each; allow that burst, then ~60 msgs/s sustained.
 const RATE_PER_SEC = 60;
 const RATE_BURST = 600;
@@ -138,6 +143,9 @@ export class ReceiptRoom {
   private lastChangeAt = 0;
   private flushFailures = 0;
   private gcCaseId: string | null = null;
+  private shareCheckedAt = 0;
+  private shareCheckFailedAt = 0;
+  private changedSinceShareCheck = false;
   private buckets = new Map<string, { tokens: number; at: number }>();
 
   constructor(
@@ -165,8 +173,8 @@ export class ReceiptRoom {
     }
     await this.ensureLoaded();
     if (url.pathname === '/purge') {
-      await this.dropReceipt(meta.receiptId, 'revoked', meta.caseId);
-      return Response.json({ ok: true });
+      const done = await this.dropReceipt(meta.receiptId, 'revoked', meta.caseId);
+      return Response.json({ ok: done }, { status: done ? 200 : 503 });
     }
     await this.upsertReceipt(meta);
 
@@ -761,6 +769,7 @@ export class ReceiptRoom {
       this.logTail[note] = n ? ((await this.state.storage.get<LiveLogEntry[]>(chunkKey(note, tail))) ?? []) : [];
     }
     this.gcCaseId = (await this.state.storage.get<string>('gc')) ?? null;
+    this.shareCheckedAt = (await this.state.storage.get<number>('ck')) ?? 0;
     this.loaded = true;
   }
 
@@ -988,8 +997,11 @@ export class ReceiptRoom {
 
   /* ------------------------------------------------------------ retention */
 
-  /** A receipt stopped sharing or expired: close its sockets, drop its Supabase rows, delete notes nobody shows. */
-  private async dropReceipt(receiptId: string, reason: 'expired' | 'revoked', caseHint?: string): Promise<void> {
+  /**
+   * A receipt stopped sharing or expired: close its sockets, drop its Supabase rows, delete notes nobody shows.
+   * False when some of it is left for later (the DB could not be reached).
+   */
+  private async dropReceipt(receiptId: string, reason: 'expired' | 'revoked', caseHint?: string): Promise<boolean> {
     const dropped = this.receipts.get(receiptId);
     this.forEachSocket((ws, tag) => {
       if (tag.receiptId !== receiptId) return;
@@ -1001,13 +1013,16 @@ export class ReceiptRoom {
     });
     this.receipts.delete(receiptId);
     await this.state.storage.delete(`r:${receiptId}`);
+    let copyGone = true;
     if (hasSupabaseConfig(this.env)) {
       try {
-        await sbAdminFetch(this.env, `/rest/v1/receipt_solutions?receipt_id=eq.${encodeURIComponent(receiptId)}`, {
+        const res = await sbAdminFetch(this.env, `/rest/v1/receipt_solutions?receipt_id=eq.${encodeURIComponent(receiptId)}`, {
           method: 'DELETE',
           headers: { Prefer: 'return=minimal' },
         });
+        copyGone = res.ok;
       } catch (err) {
+        copyGone = false;
         console.error('live_purge_supabase_failed', err);
       }
     }
@@ -1017,9 +1032,45 @@ export class ReceiptRoom {
       this.gcCaseId = caseId;
       await this.state.storage.put('gc', caseId);
       await this.scheduleAlarm();
-      return;
+      return false;
     }
     await this.collectGarbage();
+    return copyGone;
+  }
+
+  /**
+   * Drops the receipts the DB no longer shares (or no longer has). The Worker normally tells the room; this finds what
+   * it could not tell: a case deleted straight in the DB, or a purge that failed. Asks at most once a minute.
+   */
+  private async dropUnshared(now: number): Promise<void> {
+    if (!hasSupabaseConfig(this.env) || !this.receipts.size) return;
+    if (now < this.shareCheckedAt + SHARE_CHECK_MS || now < this.shareCheckFailedAt + GC_RETRY_MS) return;
+    const ids = [...this.receipts.keys()];
+    const shared = new Set<string>();
+    try {
+      for (let i = 0; i < ids.length; i += 100) {
+        const res = await sbAdminFetch(
+          this.env,
+          `/rest/v1/receipts?id=in.(${ids.slice(i, i + 100).map(encodeURIComponent).join(',')})&select=id,share_enabled`,
+        );
+        const rows = res.ok ? ((await res.json()) as unknown) : null;
+        if (!Array.isArray(rows)) throw new Error(`share state ${res.status}`);
+        for (const r of rows as Array<{ id?: unknown; share_enabled?: unknown }>) if (r.share_enabled !== false) shared.add(String(r.id));
+      }
+    } catch (err) {
+      this.shareCheckFailedAt = now;
+      console.error('live_share_check_failed', err instanceof Error ? err.message : 'error');
+      return;
+    }
+    this.shareCheckFailedAt = 0;
+    this.shareCheckedAt = now;
+    this.changedSinceShareCheck = false;
+    await this.state.storage.put('ck', now);
+    for (const id of ids) {
+      if (shared.has(id) || !this.receipts.has(id)) continue;
+      await this.dropReceipt(id, 'revoked');
+      if (!this.loaded) return; // room emptied
+    }
   }
 
   /** Deletes notes no registered receipt maps; an empty room deletes everything. */
@@ -1037,6 +1088,9 @@ export class ReceiptRoom {
       this.logTail = {};
       this.dirty.clear();
       this.dirtyGen.clear();
+      this.shareCheckedAt = 0;
+      this.shareCheckFailedAt = 0;
+      this.changedSinceShareCheck = false;
       this.loaded = false;
       return;
     }
@@ -1101,6 +1155,7 @@ export class ReceiptRoom {
     this.dirty.add(note);
     this.dirtyGen.set(note, (this.dirtyGen.get(note) ?? 0) + 1);
     this.lastChangeAt = now;
+    this.changedSinceShareCheck = true;
   }
 
   private async scheduleAlarm(): Promise<void> {
@@ -1116,6 +1171,12 @@ export class ReceiptRoom {
       if (Number.isFinite(exp)) times.push(exp);
     }
     if (this.gcCaseId) times.push(Date.now() + GC_RETRY_MS);
+    if (this.receipts.size && hasSupabaseConfig(this.env)) {
+      const wait = this.changedSinceShareCheck ? SHARE_CHECK_MS : SHARE_CHECK_IDLE_MS;
+      // A room that was never asked counts from now.
+      const due = (this.shareCheckedAt || Date.now()) + wait;
+      times.push(this.shareCheckFailedAt ? Math.max(due, this.shareCheckFailedAt + GC_RETRY_MS) : due);
+    }
     if (!times.length) return;
     const when = Math.max(Date.now() + 50, Math.min(...times));
     const current = await this.state.storage.getAlarm();
@@ -1130,6 +1191,8 @@ export class ReceiptRoom {
       if (Number.isFinite(exp) && now >= exp) await this.dropReceipt(r.receiptId, 'expired');
     }
     if (!this.loaded) return; // room emptied
+    await this.dropUnshared(now);
+    if (!this.loaded) return;
     if (this.gcCaseId && (await this.adoptActiveCaseReceipts(this.gcCaseId))) {
       await this.collectGarbage();
       if (!this.loaded) return;

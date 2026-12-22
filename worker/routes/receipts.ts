@@ -20,6 +20,7 @@ import {
   loadOwnedReceipt,
   loadReceiptSiblings,
   publicLiveInfo,
+  purgeReceiptInk,
   sanitizeAnswerKey,
 } from './live.ts';
 import { liveItemsForSnapshot } from '../../src/lib/live/answerKey.ts';
@@ -875,13 +876,13 @@ export async function handleTeacherReceiptsRoute(
     if (body.shareEnabled === false) {
       // Retention rule: stopping the share deletes the student's solution (room storage + Supabase copy).
       const row = await loadOwnedReceipt(env, id, user.id).catch(() => null);
-      if (row) await callRoom(env, row, '/purge', { method: 'POST' }).catch(() => null);
-      await sbAdminFetch(env, `/rest/v1/receipt_solutions?receipt_id=eq.${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { Prefer: 'return=minimal' },
-      }).catch(() => null);
+      const purged = row ? await purgeReceiptInk(env, row) : false;
       // ATIMATH link: once no receipt of this student's unit is shared any more, the ATIMATH run is closed too.
       if (row && atiEnabled(env)) await closeAtiLinkIfUnused(env, atiUnitOf(row), 'revoked').catch(() => false);
+      if (!purged) {
+        // Pressing it again repeats the deletion. (The room also finds out by itself within a day.)
+        return jsonResponse({ error: '공유는 껐지만 학생 풀이 기록을 지우지 못했습니다. 잠시 뒤 한 번 더 눌러 주세요.' }, 503);
+      }
     }
     const origin = resolvePublicReceiptOrigin(request, env);
     return jsonResponse({

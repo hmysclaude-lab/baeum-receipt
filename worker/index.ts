@@ -8,6 +8,7 @@ import { handleSettingsRoute } from './routes/settings.ts';
 import { handleAccessRoute, handleAdminMembersRoute } from './routes/members.ts';
 import { handlePublicReceiptRoute, handleTeacherReceiptsRoute, normalizeReceiptToken } from './routes/receipts.ts';
 import { handlePublicLiveRoute, handleTeacherLiveSocket, purgeStaleLiveSolutions } from './routes/live.ts';
+import { handleCasesRoute } from './routes/cases.ts';
 import { handlePhotosRoute, purgeExpiredPhotos } from './routes/photos.ts';
 import { handleIllustrationsRoute } from './routes/illustrations.ts';
 import { handleLocalWorkerRoute } from './routes/localWorker.ts';
@@ -150,6 +151,11 @@ export default {
         const receiptsSub = matchPrefix(pathname, '/api/receipts');
         if (receiptsSub !== null) {
           return await handleTeacherReceiptsRoute(request, env, receiptsSub);
+        }
+
+        const casesSub = matchPrefix(pathname, '/api/cases');
+        if (casesSub !== null) {
+          return await handleCasesRoute(request, env, casesSub);
         }
 
         if (pathname === '/api/voice/live') {

@@ -206,6 +206,41 @@ export async function callRoom(
   return stub.fetch(`https://room${path}`, { method: init.method || 'GET', headers, body: init.body });
 }
 
+/** Every receipt of a teacher's case, shared or not, for deleting the case. Throws when the DB cannot be read. */
+export async function loadCaseReceipts(env: WorkerEnv, caseId: string, teacherId: string): Promise<LiveReceiptRow[]> {
+  const res = await sbAdminFetch(
+    env,
+    `/rest/v1/receipts?case_id=eq.${encodeURIComponent(caseId)}&teacher_id=eq.${encodeURIComponent(teacherId)}&select=${LIVE_ROW_SELECT}&order=created_at.asc&limit=1000`,
+  );
+  if (!res.ok) throw new Error(`case receipts lookup ${res.status}`);
+  return (await res.json()) as LiveReceiptRow[];
+}
+
+/**
+ * Deletes what the student wrote on a receipt that is no longer shared: the room's notes (kept while another receipt
+ * of the case shows them) and the DB copy. False when any of it may still be there.
+ */
+export async function purgeReceiptInk(env: WorkerEnv, row: LiveReceiptRow): Promise<boolean> {
+  const done = (what: string, request: Promise<Response>) =>
+    request.then(
+      (res) => {
+        if (!res.ok) console.error('live_purge_incomplete', what, res.status);
+        return res.ok;
+      },
+      (err) => {
+        console.error('live_purge_incomplete', what, err instanceof Error ? err.message : 'error');
+        return false;
+      },
+    );
+  // One failing does not keep the other from being deleted.
+  const room = await done('room', callRoom(env, row, '/purge', { method: 'POST' }));
+  const copy = await done(
+    'copy',
+    sbAdminFetch(env, `/rest/v1/receipt_solutions?receipt_id=eq.${encodeURIComponent(row.id)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } }),
+  );
+  return room && copy;
+}
+
 async function loadReceiptByToken(env: WorkerEnv, token: string): Promise<LiveReceiptRow | null> {
   const nowIso = encodeURIComponent(new Date().toISOString());
   const res = await sbAdminFetch(

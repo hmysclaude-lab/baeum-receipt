@@ -325,6 +325,8 @@ export function useCaseStore(onToast: (msg: string) => void) {
       const pending = pendingRef.current.get(id);
       if (pending?.timer) clearTimeout(pending.timer);
       pendingRef.current.delete(id);
+      const target = casesRef.current.find((x) => x.id === id);
+      const base = synced.current.get(id);
       deletedIdsRef.current.add(id);
       synced.current.delete(id);
 
@@ -335,14 +337,22 @@ export function useCaseStore(onToast: (msg: string) => void) {
         setActiveCaseState(blank);
         clearPhotos();
       }
+      let recordGone = false;
       try {
         await inFlightRef.current.get(id);
         if (generation !== authGeneration.current) return;
         await deleteCaseRecord(id);
+        recordGone = true;
         if (generation !== authGeneration.current) return;
         await deleteCaseAiJobs(id);
         onToast('사례를 삭제했습니다.');
       } catch (err) {
+        if (generation === authGeneration.current && target && !recordGone) {
+          // It is still there: back into the list, so it can be deleted again.
+          deletedIdsRef.current.delete(id);
+          if (base) synced.current.set(id, base);
+          setCases((prev) => (prev.some((x) => x.id === id) ? prev : [target, ...prev]));
+        }
         onToast(err instanceof Error ? err.message : '사례 삭제 중 오류가 발생했습니다.');
       }
     },

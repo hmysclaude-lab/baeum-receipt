@@ -495,19 +495,30 @@ export async function saveCaseRecord(c: StudentCase, isCurrent = () => true, bas
   return updated;
 }
 
+/**
+ * Deletes a case. The server empties the students' pads first (the database cannot reach them) and says so when it
+ * could not; then the case is still there and this throws.
+ */
 export async function deleteCaseRecord(id: string): Promise<void> {
-  writeLocalCases(readLocalCases().filter((x) => x.id !== id));
   const sb = getSupabase();
   if (sb && UUID_RE.test(id)) {
     const { data: sess } = await sb.auth.getSession();
     if (sess.session?.user) {
-      const { error } = await sb.from('cases').delete().eq('id', id);
-      if (error) {
-        console.error('delete_case_remote_failed', error.message);
-        throw new Error(`서버 사례 삭제 실패: ${error.message}`);
+      try {
+        await apiFetch(`/api/cases/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (err) {
+        // A server without this route, or an account that is not approved (the route is for teachers): delete the row
+        // itself, which stops its receipts. The rooms find that out by themselves.
+        if (!(err instanceof ApiHttpError) || ![401, 403, 404, 405].includes(err.status)) throw err;
+        const { error } = await sb.from('cases').delete().eq('id', id);
+        if (error) {
+          console.error('delete_case_remote_failed', error.message);
+          throw new Error(`서버 사례 삭제 실패: ${error.message}`);
+        }
       }
     }
   }
+  writeLocalCases(readLocalCases().filter((x) => x.id !== id));
 }
 
 /** Live solution pad options chosen at issuance (memo pad + co-writing, answer reveal, server-only answer key). */
